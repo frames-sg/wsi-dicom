@@ -164,9 +164,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--max-pixel-frames` flags, the GUI decoder field, and the
   `htj2k_decoder_template` fuzz target. Intrinsic checks and the DICOM
   conformance validators are unchanged. Persisted options that still carry the
-  removed fields load as before. Independent decoding of sampled frames now
-  runs in the [WSI-DICOM Bench](https://github.com/frames-sg/wsi-dicom-bench)
-  workbench.
+  removed fields load as before.
 
 ### Fixed
 
@@ -205,9 +203,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads use the typed WSI APIs. JPEG sources retain canonical CPU decoding with
   required-device encoding through the existing host-input pipeline.
 
-- Moved the GDC converter benchmark and the format-coverage runner to
-  [`wsi-dicom-bench`](https://github.com/frames-sg/wsi-dicom-bench), which already owned their
-  rule catalog, workbench, and shared bounded-process evidence. The published crate is unchanged.
+- Moved the GDC converter benchmark and format-coverage runner out of this repository.
+  The published crate is unchanged.
 - Size the automatic lossless route probe to at least four CPU encode waves in whole device
   chunks. The 16-frame probe timed one device submission against a fully parallel CPU wave and
   usually chose CPU encoding, about twice as slow as Metal encoding at level scale.

@@ -23,17 +23,6 @@ ICC validation uses `moxcms`; LZW, DEFLATE, and Zstd use `j2k-tilecodec`. Native
 CZI reading belongs to `wsi-rs`. The reader uses the `image` crate for PNG/BMP
 decoding, public RGB/RGBA display buffers, and image saving.
 
-## Validation benchmark
-
-The validation challenge is maintained in
-[`wsi-dicom-bench`](https://github.com/frames-sg/wsi-dicom-bench). Its v7 suite
-contains 66 controls and 861 file, JSON, HTTP and advisory cases, with witnesses
-for all 886 cataloged checked statements. Seven requirements remain unimplemented
-across 16 IOD scope pairs, so the full-coverage acceptance policy fails even when
-the implemented checks satisfy every case. Earlier sealed studies remain
-historical evidence; this challenge does not claim certification or exhaustive
-normative DICOM coverage.
-
 ## Install
 
 Install the [latest published release](https://crates.io/crates/wsi-dicom) with:
@@ -289,30 +278,6 @@ wsi-dicom validate dicom-out --strict --json
 wsi-dicom coverage slide.ndpi --json
 wsi-dicom requirements --json
 ```
-
-For the cataloged DICOM checks and one per-slide evidence bundle, install
-the independently versioned [WSI-DICOM Bench](https://github.com/frames-sg/wsi-dicom-bench) package:
-
-```sh
-python -m pip wheel \
-  "git+https://github.com/frames-sg/wsi-dicom-bench@08f848d217849dbf5013eb429e7a6a129fc14eda" \
-  --wheel-dir .benchmark-wheel
-python -m pip install .benchmark-wheel/wsi_dicom_bench-*.whl
-catalog="$(python -c 'from importlib.resources import files; print(files("wsi_dicom_bench").joinpath("rules/wsi-dicom-bench-rules-v7.json"))')"
-wsi-dicom-bench-workbench dicom-out \
-  --output evidence/slide-id \
-  --wsi-dicom target/release/wsi-dicom \
-  --catalog "${catalog}"
-```
-
-To run the locked v7 challenge from this checkout, select its manifest explicitly:
-
-```sh
-suite="$(python -c 'from importlib.resources import files; print(files("wsi_dicom_bench").joinpath("negative_bench/manifest-v7.json"))')"
-cargo xtask benchmark --suite "${suite}" --output evidence/challenge-v7
-```
-
-The command builds the candidate with DICOMweb support.
 
 Validation never runs an external codec. Every validation run performs
 intrinsic checks before the optional external DICOM conformance validators
@@ -808,13 +773,6 @@ performance, conformance, or accelerator behavior, run these gates against
 published dependencies and a representative real-slide corpus covering the
 affected routes, metadata modes, color-management policies, validator checks,
 and GPU backends.
-
-Speed evidence and source-format coverage come from the GDC benchmark and
-format-coverage harnesses in
-[`wsi-dicom-bench`](https://github.com/frames-sg/wsi-dicom-bench#converter-speed-and-format-coverage).
-Install that package and run its `wsi-dicom-bench-gdc` or
-`wsi-dicom-bench-format-coverage` command from this checkout, so results record
-this source revision and use its `target/release/wsi-dicom`.
 
 ## Stability
 
