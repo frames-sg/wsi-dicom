@@ -130,7 +130,8 @@ fn j2k_copies(raw: &RawCompressedTile, frame: FrameExtent) -> bool {
 }
 
 fn j2k_recodes(raw: &RawCompressedTile, frame: FrameExtent) -> bool {
-    let profile = RawJ2kInspection::new(raw).and_then(|inspection| inspection.profile());
+    let profile =
+        RawJ2kInspection::new(raw).and_then(|inspection| inspection.coefficient_recode_profile());
     j2k_direct_htj2k::frame(raw.clone(), frame, TransferSyntax::Htj2kLossless, profile).is_some()
 }
 
@@ -373,6 +374,45 @@ fn monochrome1_raw_tiles_are_decoded_never_copied_as_monochrome2() {
     let monochrome1 = gray_j2k(EncodedTilePhotometricInterpretation::Monochrome1);
     assert!(!j2k_copies(&monochrome1, frame));
     assert!(!j2k_recodes(&monochrome1, frame));
+}
+
+#[test]
+fn native_lossy_j2k_tiles_reencode_to_lossless_htj2k() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source.svs");
+    let pixels: Vec<u8> = (0..32 * 32 * 3).map(|i| (i * 37 % 251) as u8).collect();
+    let encoded = j2k::encode_j2k_lossy(
+        j2k::J2kLossySamples::new(&pixels, 32, 32, 3, 8, false).unwrap(),
+        &j2k::J2kLossyEncodeOptions::default(),
+    )
+    .unwrap();
+    let expected =
+        crate::test_support::decode_j2k_frame_for_test(&encoded.codestream, 32, 32, 3, 8);
+    write_tiled_jp2k_rgb_tiff(&source, 32, 32, 32, 32, &[encoded.codestream]);
+
+    let report = export_for_test(
+        &source,
+        tmp.path().join("out"),
+        TransferSyntax::Htj2kLosslessRpcl,
+        PixelReencodePolicy::Lossless,
+    );
+    assert_eq!(report.metrics.routes.compressed_source_reencoded_frames, 1);
+    let path = &report.instances[0].path;
+    assert_eq!(
+        lossy_compression_method(path).as_deref(),
+        Some("ISO_15444_1")
+    );
+    let output = dicom_object::open_file(path).unwrap();
+    let frame = &output
+        .element(tags::PIXEL_DATA)
+        .unwrap()
+        .value()
+        .fragments()
+        .unwrap()[0];
+    assert_eq!(
+        crate::test_support::decode_j2k_frame_for_test(frame, 32, 32, 3, 8),
+        expected
+    );
 }
 
 #[test]

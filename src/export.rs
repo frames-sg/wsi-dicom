@@ -28,7 +28,7 @@ use crate::api::Export;
 use crate::calibration::ColorManagement;
 use crate::coordinate::InstanceCoordinate;
 use crate::encode::DicomJ2kEncoder;
-use crate::error::Error;
+use crate::error::{io_error, Error};
 use crate::metadata::DicomMetadata;
 #[cfg(test)]
 use crate::metadata::MetadataSource;
@@ -154,8 +154,9 @@ use route_cache::{
 };
 
 #[cfg(test)]
+use self::cpu_batch::{read_and_prepare_region, CpuRegionReadRequest};
+#[cfg(test)]
 use self::frame_region::FrameExtent;
-pub(crate) use self::frame_region::FrameRectGrid;
 #[cfg(test)]
 use self::frame_region::OutputFrameRect;
 #[cfg(test)]
@@ -203,6 +204,8 @@ pub(crate) use self::lossless_j2k_plan::{
 #[cfg(test)]
 use self::profiling::{check_route_level_deadline, RouteLevelDeadline};
 use self::transaction::{ExportTransaction, OutputDirectoryLock};
+#[cfg(test)]
+use crate::writer::FrameGrid;
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
 const WSI_RS_JPEG_DEVICE_DECODE_ENV: &str = "WSI_RS_JPEG_DEVICE_DECODE";
@@ -228,6 +231,22 @@ impl InstanceExportContext<'_> {
     /// else every frame of the `dense` grid.
     fn frame_count(self, dense: u32) -> u32 {
         self.per_frame_plan.map_or(dense, |plan| plan.frame_count())
+    }
+
+    fn resolve_icc(
+        self,
+        slide: &Slide,
+        request: &ExportRequest,
+        profile: PixelProfile,
+    ) -> Result<self::icc_profile::ResolvedIccProfile, Error> {
+        self::icc_profile::resolve_icc_profile(
+            slide,
+            request,
+            self.metadata,
+            self.coordinate,
+            self.level,
+            profile,
+        )
     }
 
     fn dicom_context(
@@ -382,10 +401,7 @@ pub(crate) fn export_dicom_prepared(
         &effective_icc_digests,
     )?;
 
-    fs::create_dir_all(&request.output_dir).map_err(|source| Error::Io {
-        path: request.output_dir.clone(),
-        source,
-    })?;
+    fs::create_dir_all(&request.output_dir).map_err(io_error(&request.output_dir))?;
     let _output_lock = OutputDirectoryLock::acquire(&request.output_dir)?;
     let transaction = ExportTransaction::begin(&request.output_dir)?;
     let mut staged_request = request.clone();

@@ -13,7 +13,8 @@ use dicom_dictionary_std::tags;
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
 use super::image_semantics::{
-    color_space, integer, integers, label, string, Findings, Iod, BULK_ANNOTATIONS_RULE, CITATION,
+    color_space, integer, integers, label, string, Findings, Iod, Occurrences,
+    BULK_ANNOTATIONS_RULE, CITATION,
 };
 use super::iod::{dicom_edition, items};
 use super::ValidationCheck;
@@ -678,22 +679,8 @@ pub(super) struct GroupWinding {
     pub(super) item: usize,
     pub(super) graphic_type: String,
     /// Annotations of positive and of negative area.
-    pub(super) positive: Tally,
-    pub(super) negative: Tally,
-}
-
-#[derive(Debug, Default)]
-pub(super) struct Tally {
-    pub(super) count: usize,
-    /// The 1-based Annotation counted first.
-    pub(super) first: Option<usize>,
-}
-
-impl Tally {
-    fn add(&mut self, annotation: usize) {
-        self.count += 1;
-        self.first.get_or_insert(annotation);
-    }
+    pub(super) positive: Occurrences,
+    pub(super) negative: Occurrences,
 }
 
 /// The windings of a 2D object's outlines, for the set check that relates
@@ -724,8 +711,8 @@ pub(super) fn screen_windings(root: &InMemDicomObject) -> Vec<GroupWinding> {
         let mut winding = GroupWinding {
             item: index + 1,
             graphic_type: shapes.graphic_type.clone(),
-            positive: Tally::default(),
-            negative: Tally::default(),
+            positive: Occurrences::default(),
+            negative: Occurrences::default(),
         };
         for (shape, (start, end)) in ranges.iter().enumerate() {
             let (area, extent) = shapes.outline_area(*start, *end);

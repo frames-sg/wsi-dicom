@@ -11,7 +11,9 @@ use dicom_object::mem::InMemElement;
 use dicom_object::InMemDicomObject;
 
 use super::conditions::evaluate;
-use super::engine::{by_tag, flatten_level, ByTag, Definition, Dynamic, Level, Presence, Walk};
+use super::engine::{
+    by_tag, flatten, flatten_level, ByTag, Definition, Dynamic, Level, Presence, Walk,
+};
 use super::model::{AttributeType, FunctionalGroupMacro, Iod, Module, Placement, Usage};
 use super::report::{condition_suffix, tag_text, Findings};
 use super::scope::{
@@ -75,6 +77,13 @@ impl<'m> ModuleRows<'m> {
         &self.flat().1
     }
 
+    /// Whether the object encodes any of the Module's top-level rows.
+    fn encoded_in(&self, root: &InMemDicomObject) -> bool {
+        self.rows()
+            .iter()
+            .any(|definition| has(root, tag_of(definition.attribute.tag)))
+    }
+
     /// Whether the Module's Attributes are the repeating 60xx group.
     fn repeats(&self) -> bool {
         self.module
@@ -94,10 +103,7 @@ impl<'m> ModuleRows<'m> {
 /// in each overlay group the object encodes.
 fn add_rows(definitions: &mut ByTag, module: &ModuleRows<'_>, overlays: &[u16]) {
     let offsets: Vec<u32> = if module.repeats() {
-        overlays
-            .iter()
-            .map(|group| u32::from(group - FIRST_OVERLAY_GROUP) << 16)
-            .collect()
+        overlays.iter().copied().map(overlay_offset).collect()
     } else {
         vec![0]
     };
@@ -109,6 +115,11 @@ fn add_rows(definitions: &mut ByTag, module: &ModuleRows<'_>, overlays: &[u16]) 
                 .push(*definition);
         }
     }
+}
+
+/// What the tags of overlay group `group` add to those of the first, 6000.
+fn overlay_offset(group: u16) -> u32 {
+    u32::from(group - FIRST_OVERLAY_GROUP) << 16
 }
 
 fn is_overlay_tag(tag: u32) -> bool {
@@ -136,7 +147,7 @@ fn present_tags(root: &InMemDicomObject, signature: &[u32], overlays: &[u16]) ->
             present.extend(
                 overlays
                     .iter()
-                    .map(|group| tag + (u32::from(group - FIRST_OVERLAY_GROUP) << 16))
+                    .map(|group| tag + overlay_offset(*group))
                     .filter(|candidate| has(root, tag_of(*candidate))),
             );
         } else if has(root, tag_of(*tag)) {
@@ -156,6 +167,15 @@ fn usage_requirement(
         (_, Some(condition)) => evaluate(condition, scope),
         (_, None) => Requirement::Optional,
     }
+}
+
+/// The violation of a Module or Functional Group, named by `label`, that is
+/// present although its usage condition forbids it.
+fn usage_not_met(label: &str, condition: Option<ConditionId>) -> String {
+    format!(
+        "{label}: present although its usage condition is not met{}",
+        condition_suffix(condition)
+    )
 }
 
 fn module_applies(
@@ -185,11 +205,7 @@ fn module_applies(
                     AttributeType::One | AttributeType::Two
                 )
             });
-            let encoded = rows
-                .rows()
-                .iter()
-                .any(|definition| has(scope.root, tag_of(definition.attribute.tag)));
-            if mandatory && !encoded && !rows.repeats() {
+            if mandatory && !rows.encoded_in(scope.root) && !rows.repeats() {
                 findings.modules.push(|| {
                     format!(
                         "{label}: required by Table {} but none of its Attributes is present",
@@ -209,12 +225,9 @@ fn module_applies(
         }
         Requirement::Forbidden => {
             if present {
-                findings.modules.push(|| {
-                    format!(
-                        "{label}: present although its usage condition is not met{}",
-                        condition_suffix(module.condition)
-                    )
-                });
+                findings
+                    .modules
+                    .push(|| usage_not_met(&label, module.condition));
             }
             false
         }
@@ -243,10 +256,7 @@ fn module_present(root: &InMemDicomObject, module: &ModuleRows<'_>, overlays: &[
     if !signature.is_empty() {
         return signature.iter().any(|tag| has(root, tag_of(*tag)));
     }
-    module
-        .rows()
-        .iter()
-        .any(|definition| has(root, tag_of(definition.attribute.tag)))
+    module.encoded_in(root)
 }
 
 /// Modules the IOD Content Constraints say shall not be present.
@@ -372,16 +382,8 @@ fn standard_group_attributes() -> &'static BTreeMap<u32, StandardAttribute> {
     ATTRIBUTES.get_or_init(|| {
         let mut found = BTreeMap::new();
         for group in tables::IODS.iter().flat_map(|iod| iod.functional_groups) {
-            let (mut sequences, mut ignored) = (Vec::new(), Vec::new());
-            flatten_level(group.table.nodes, group.table, &mut sequences, &mut ignored);
-            for sequence in sequences {
-                let (mut rows, mut ignored) = (Vec::new(), Vec::new());
-                flatten_level(
-                    sequence.attribute.children,
-                    sequence.table,
-                    &mut rows,
-                    &mut ignored,
-                );
+            for sequence in flatten(group.table.nodes, group.table) {
+                let rows = flatten(sequence.attribute.children, sequence.table);
                 for definition in std::iter::once(sequence).chain(rows) {
                     found
                         .entry(definition.attribute.tag)
@@ -524,12 +526,9 @@ fn check_group_usage(
             }
         }
         Requirement::Forbidden if present => {
-            findings.modules.push(|| {
-                format!(
-                    "{label}: present although its usage condition is not met{}",
-                    condition_suffix(group.condition)
-                )
-            });
+            findings
+                .modules
+                .push(|| usage_not_met(&label, group.condition));
         }
         Requirement::Optional => findings.optional.group(label, present),
         Requirement::Undeterminable if !present => {

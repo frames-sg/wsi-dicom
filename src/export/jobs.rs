@@ -4,21 +4,20 @@ use std::path::PathBuf;
 use rayon::prelude::*;
 use wsi_rs::Slide;
 
-use super::frame_region::{FrameRectGrid, FrameRectOverflowReasons, OutputFrameRect};
+use super::frame_region::{FrameRectOverflowReasons, OutputFrameRect};
 use super::jpeg_baseline::jpeg_baseline_route_frame_geometry;
 use super::jpeg_baseline_instance::export_jpeg_passthrough_instance;
 use super::jpeg_lossless_instance::prepare_jpeg_lossless_instance;
-use super::lossless_j2k_instance::{export_instance, prepare_lossless_j2k_instance};
+use super::lossless_j2k_instance::prepare_lossless_j2k_instance;
 use super::pending_instance::PendingLosslessInstance;
 use super::tile_grid::{checked_frame_count_u32, TileGrid};
 use super::{level_pixel_spacing_mm, require_pixel_spacing_mm, InstanceExportContext};
 use crate::coordinate::InstanceCoordinate;
-use crate::error::Error;
+use crate::error::{allocation_error, Error};
 use crate::metadata::DicomMetadata;
 use crate::options::{ConformanceLevel, NormalizedExportOptions, TransferSyntax};
 use crate::report::InstanceReport;
 use crate::request::ExportRequest;
-use crate::routing::j2k_route_tile_size;
 use crate::tile::optical_path_groups;
 use crate::uid::DicomExportIdentity;
 use crate::writer::{
@@ -45,45 +44,43 @@ pub(super) struct DicomRouteProfileJob<'a> {
     pub(super) level: &'a wsi_rs::Level,
 }
 
-pub(super) fn dicom_export_instance_jobs<'a>(
+/// Messages for the two ways planning a slide's planes can fail.
+struct PlanePlanReasons {
+    level_index_overflow: &'static str,
+    out_of_memory: &'static str,
+}
+
+/// One job per exportable plane, in instance order: scene, series, level,
+/// then z, t and optical path group. `level_filter` keeps one level index and
+/// `max_levels` the first levels of each series. `plan_job` receives each
+/// plane's ordinal.
+fn plan_level_planes<'a, T>(
     slide: &'a Slide,
-    request: &ExportRequest,
-) -> Result<Vec<DicomExportInstanceJob<'a>>, Error> {
+    level_filter: Option<u32>,
+    max_levels: Option<usize>,
+    reasons: PlanePlanReasons,
+    mut plan_job: impl FnMut(usize, InstanceCoordinate, &'a wsi_rs::Level) -> Result<T, Error>,
+) -> Result<Vec<T>, Error> {
     let mut jobs = Vec::new();
     for (scene_idx, scene) in slide.dataset().scenes.iter().enumerate() {
         for (series_idx, series) in scene.series.iter().enumerate() {
-            for (level_idx, level) in series.levels.iter().enumerate() {
+            let level_limit = max_levels.unwrap_or(series.levels.len());
+            for (level_idx, level) in series.levels.iter().take(level_limit).enumerate() {
                 let level_idx = u32::try_from(level_idx).map_err(|_| Error::Unsupported {
-                    reason: "export level index exceeds u32".into(),
+                    reason: reasons.level_index_overflow.into(),
                 })?;
-                if request
-                    .level_filter
-                    .is_some_and(|requested_level| requested_level != level_idx)
-                {
+                if level_filter.is_some_and(|requested_level| requested_level != level_idx) {
                     continue;
                 }
                 for z in 0..series.axes.z {
                     for t in 0..series.axes.t {
                         for c in optical_path_groups(series.axes.c) {
-                            let ordinal = jobs.len();
-                            let instance_number = ordinal
-                                .checked_add(1)
-                                .and_then(|value| u32::try_from(value).ok())
-                                .ok_or_else(|| Error::Unsupported {
-                                    reason: "DICOM instance count exceeds u32".into(),
-                                })?;
-                            jobs.try_reserve(1).map_err(|_| Error::Unsupported {
-                                reason: "DICOM instance plan exceeds available memory".into(),
-                            })?;
-                            jobs.push(DicomExportInstanceJob {
-                                ordinal,
-                                instance_number,
-                                coordinate: InstanceCoordinate::new(
-                                    scene_idx, series_idx, level_idx, z, c, t,
-                                ),
-                                level,
-                                per_frame_plan: None,
-                            });
+                            let coordinate =
+                                InstanceCoordinate::new(scene_idx, series_idx, level_idx, z, c, t);
+                            let job = plan_job(jobs.len(), coordinate, level)?;
+                            jobs.try_reserve(1)
+                                .map_err(allocation_error(reasons.out_of_memory))?;
+                            jobs.push(job);
                         }
                     }
                 }
@@ -91,6 +88,36 @@ pub(super) fn dicom_export_instance_jobs<'a>(
         }
     }
     Ok(jobs)
+}
+
+pub(super) fn dicom_export_instance_jobs<'a>(
+    slide: &'a Slide,
+    request: &ExportRequest,
+) -> Result<Vec<DicomExportInstanceJob<'a>>, Error> {
+    plan_level_planes(
+        slide,
+        request.level_filter,
+        None,
+        PlanePlanReasons {
+            level_index_overflow: "export level index exceeds u32",
+            out_of_memory: "DICOM instance plan exceeds available memory",
+        },
+        |ordinal, coordinate, level| {
+            let instance_number = ordinal
+                .checked_add(1)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| Error::Unsupported {
+                    reason: "DICOM instance count exceeds u32".into(),
+                })?;
+            Ok(DicomExportInstanceJob {
+                ordinal,
+                instance_number,
+                coordinate,
+                level,
+                per_frame_plan: None,
+            })
+        },
+    )
 }
 
 pub(super) fn dicom_route_profile_jobs(
@@ -105,38 +132,16 @@ pub(super) fn dicom_route_profile_jobs(
             .map_err(|_| Error::Unsupported {
                 reason: "route profiling max_levels exceeds platform addressable memory".into(),
             })?;
-    let mut jobs = Vec::new();
-    for (scene_idx, scene) in slide.dataset().scenes.iter().enumerate() {
-        for (series_idx, series) in scene.series.iter().enumerate() {
-            let level_limit = max_levels
-                .unwrap_or(series.levels.len())
-                .min(series.levels.len());
-            for (level_idx, level) in series.levels.iter().take(level_limit).enumerate() {
-                let level_idx = u32::try_from(level_idx).map_err(|_| Error::Unsupported {
-                    reason: "route profiling level index exceeds u32".into(),
-                })?;
-                if level_filter.is_some_and(|requested_level| requested_level != level_idx) {
-                    continue;
-                }
-                for z in 0..series.axes.z {
-                    for t in 0..series.axes.t {
-                        for c in optical_path_groups(series.axes.c) {
-                            jobs.try_reserve(1).map_err(|_| Error::Unsupported {
-                                reason: "route profile job plan exceeds available memory".into(),
-                            })?;
-                            jobs.push(DicomRouteProfileJob {
-                                coordinate: InstanceCoordinate::new(
-                                    scene_idx, series_idx, level_idx, z, c, t,
-                                ),
-                                level,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(jobs)
+    plan_level_planes(
+        slide,
+        level_filter,
+        max_levels,
+        PlanePlanReasons {
+            level_index_overflow: "route profiling level index exceeds u32",
+            out_of_memory: "route profile job plan exceeds available memory",
+        },
+        |_, coordinate, level| Ok(DicomRouteProfileJob { coordinate, level }),
+    )
 }
 
 pub(super) fn preflight_output_paths(
@@ -145,11 +150,9 @@ pub(super) fn preflight_output_paths(
     jobs: &[DicomExportInstanceJob<'_>],
 ) -> Result<(), Error> {
     let mut paths = HashSet::new();
-    paths
-        .try_reserve(jobs.len())
-        .map_err(|_| Error::Unsupported {
-            reason: "DICOM output path preflight exceeds available memory".into(),
-        })?;
+    paths.try_reserve(jobs.len()).map_err(allocation_error(
+        "DICOM output path preflight exceeds available memory",
+    ))?;
     for job in jobs {
         let path = job.coordinate.output_path(&request.output_dir);
         if !paths.insert(path.clone()) {
@@ -286,12 +289,6 @@ fn sparse_frame_indices(
     frame_count: u32,
     grid: FrameGrid,
 ) -> Result<Option<Vec<u32>>, Error> {
-    let rect_grid = FrameRectGrid {
-        matrix_columns: grid.matrix_columns,
-        matrix_rows: grid.matrix_rows,
-        frame_columns: grid.frame_columns,
-        frame_rows: grid.frame_rows,
-    };
     let across = grid.frames_across();
     // Present frames, recorded once the first absent frame is found.
     let mut present: Option<Vec<u32>> = None;
@@ -299,7 +296,7 @@ fn sparse_frame_indices(
         let rect = OutputFrameRect::clamped(
             u64::from(index) % across,
             u64::from(index) / across,
-            rect_grid,
+            grid,
             FrameRectOverflowReasons {
                 x: "source frame column position overflow",
                 y: "source frame row position overflow",
@@ -314,9 +311,9 @@ fn sparse_frame_indices(
                 let mut found = Vec::new();
                 found
                     .try_reserve_exact(frame_count as usize)
-                    .map_err(|_| Error::Unsupported {
-                        reason: "sparse frame positions exceed available memory".into(),
-                    })?;
+                    .map_err(allocation_error(
+                        "sparse frame positions exceed available memory",
+                    ))?;
                 found.extend(0..index);
                 present = Some(found);
             }
@@ -361,7 +358,6 @@ pub(super) fn metadata_frame_plan(
     options: &NormalizedExportOptions,
     job: &DicomExportInstanceJob<'_>,
 ) -> Result<(u32, FrameGrid), Error> {
-    let (matrix_columns, matrix_rows) = job.level.dimensions;
     if options.semantics.transfer_syntax == TransferSyntax::JpegBaseline8Bit {
         let geometry = jpeg_baseline_route_frame_geometry(
             slide,
@@ -370,32 +366,10 @@ pub(super) fn metadata_frame_plan(
             options.semantics.tile_size,
         )?;
         let frame_count = checked_frame_count_u32(geometry.tiles_across, geometry.tiles_down)?;
-        Ok((
-            frame_count,
-            FrameGrid {
-                frame_columns: geometry.frame_columns,
-                frame_rows: geometry.frame_rows,
-                matrix_columns,
-                matrix_rows,
-            },
-        ))
+        Ok((frame_count, geometry.frame_grid()))
     } else {
-        let tile_size = j2k_route_tile_size(
-            options.semantics.tile_size,
-            options.semantics.transfer_syntax,
-            job.level,
-        )?;
-        let frame_count =
-            TileGrid::square(matrix_columns, matrix_rows, tile_size)?.frame_count_u32()?;
-        Ok((
-            frame_count,
-            FrameGrid {
-                frame_columns: tile_size,
-                frame_rows: tile_size,
-                matrix_columns,
-                matrix_rows,
-            },
-        ))
+        let grid = TileGrid::for_level(options, job.level)?;
+        Ok((grid.frame_count_u32()?, grid.frame_grid()))
     }
 }
 
@@ -413,7 +387,7 @@ pub(super) fn export_dicom_instance_jobs(
         );
     }
 
-    if let Some(configured) = configured_export_instance_worker_count()? {
+    if let Some(configured) = positive_usize_env(WSI_DICOM_EXPORT_INSTANCE_WORKERS_ENV)? {
         let workers = configured.max(1).min(jobs.len());
         if workers <= 1 {
             return export_dicom_instance_jobs_serial(
@@ -460,32 +434,62 @@ pub(super) fn export_dicom_instance_jobs_serial(
             .collect();
     }
     // Write each prepared instance (spool copy and sync) on a writer thread
-    // while the next instance encodes. At most one prepared instance waits.
+    // while the next instance encodes.
+    prepare_and_write_instances(
+        jobs,
+        |job| {
+            let context = instance_export_context(options, metadata, identity, job);
+            prepare_spooled_instance(slide, request, context)
+        },
+        PendingLosslessInstance::finish,
+        || Error::DicomWrite {
+            path: request.output_dir.clone(),
+            message: "DICOM writer thread panicked".into(),
+        },
+    )
+}
+
+/// Runs `prepare` for each job in order on this thread and `write` for each
+/// prepared instance on a writer thread, so one instance is written while the
+/// next is prepared. At most one prepared instance waits.
+///
+/// The writer stops at its first failed write. Preparation then ends with the
+/// next instance offered to the writer, and the writer's error is returned.
+/// A failed `prepare` also ends preparation; its error is returned even when
+/// a write failed too.
+pub(super) fn prepare_and_write_instances<J, P: Send, R: Send>(
+    jobs: impl IntoIterator<Item = J>,
+    mut prepare: impl FnMut(J) -> Result<P, Error>,
+    write: impl FnMut(P) -> Result<R, Error> + Send,
+    writer_panicked: impl FnOnce() -> Error,
+) -> Result<Vec<R>, Error> {
     std::thread::scope(|scope| {
-        let (writer_tx, writer_rx) = std::sync::mpsc::sync_channel::<PendingLosslessInstance>(1);
-        // Stopping at the first failure drops the receiver, which ends preparation.
+        let (writer_tx, writer_rx) = std::sync::mpsc::sync_channel::<P>(1);
+        // Stopping at the first failure drops the receiver.
         let writer = scope.spawn(move || {
             writer_rx
                 .into_iter()
-                .map(PendingLosslessInstance::finish)
+                .map(write)
                 .collect::<Result<Vec<_>, _>>()
         });
-        let prepared = jobs.iter().try_for_each(|job| {
-            let context = instance_export_context(options, metadata, identity, job);
-            let pending = if options.semantics.transfer_syntax == TransferSyntax::JpegLosslessSv1 {
-                prepare_jpeg_lossless_instance(slide, request, context)?
-            } else {
-                prepare_lossless_j2k_instance(slide, request, context)?
-            };
-            // A closed channel means the writer failed; its error is reported below.
-            let _ = writer_tx.send(pending);
-            Ok::<_, Error>(())
-        });
+        let mut prepared = Ok(());
+        for job in jobs {
+            match prepare(job) {
+                Ok(pending) => {
+                    // A closed channel means the writer failed, which ends
+                    // preparation. Its error is reported below.
+                    if writer_tx.send(pending).is_err() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    prepared = Err(error);
+                    break;
+                }
+            }
+        }
         drop(writer_tx);
-        let written = writer.join().map_err(|_| Error::DicomWrite {
-            path: request.output_dir.clone(),
-            message: "DICOM writer thread panicked".into(),
-        })?;
+        let written = writer.join().map_err(|_| writer_panicked())?;
         prepared?;
         written
     })
@@ -519,18 +523,12 @@ fn export_dicom_instance_jobs_parallel(
     Ok(reports.into_iter().map(|(_, report)| report).collect())
 }
 
-#[cfg_attr(not(all(feature = "metal", target_os = "macos")), allow(dead_code))]
+#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(super) fn dicom_instance_job_frame_count(
     options: &NormalizedExportOptions,
     job: &DicomExportInstanceJob<'_>,
 ) -> Result<u64, Error> {
-    let tile_size = j2k_route_tile_size(
-        options.semantics.tile_size,
-        options.semantics.transfer_syntax,
-        job.level,
-    )?;
-    let (matrix_columns, matrix_rows) = job.level.dimensions;
-    TileGrid::square(matrix_columns, matrix_rows, tile_size)?.frame_count_u64()
+    TileGrid::for_level(options, job.level)?.frame_count_u64()
 }
 
 pub(super) fn export_dicom_instance_job(
@@ -542,18 +540,28 @@ pub(super) fn export_dicom_instance_job(
     job: &DicomExportInstanceJob<'_>,
 ) -> Result<InstanceReport, Error> {
     let context = instance_export_context(options, metadata, identity, job);
-    match options.semantics.transfer_syntax {
-        TransferSyntax::JpegBaseline8Bit => {
-            export_jpeg_passthrough_instance(slide, request, context)
-        }
-        TransferSyntax::JpegLosslessSv1 => {
-            prepare_jpeg_lossless_instance(slide, request, context)?.finish()
-        }
-        _ => export_instance(slide, request, context),
+    if options.semantics.transfer_syntax == TransferSyntax::JpegBaseline8Bit {
+        export_jpeg_passthrough_instance(slide, request, context)
+    } else {
+        prepare_spooled_instance(slide, request, context)?.finish()
     }
 }
 
-fn instance_export_context<'a>(
+/// Encode an instance of any transfer syntax but JPEG Baseline into its
+/// spool, leaving the write to the caller.
+fn prepare_spooled_instance<'a>(
+    slide: &Slide,
+    request: &ExportRequest,
+    context: InstanceExportContext<'a>,
+) -> Result<PendingLosslessInstance<'a>, Error> {
+    if context.options.semantics.transfer_syntax == TransferSyntax::JpegLosslessSv1 {
+        prepare_jpeg_lossless_instance(slide, request, context)
+    } else {
+        prepare_lossless_j2k_instance(slide, request, context)
+    }
+}
+
+pub(super) fn instance_export_context<'a>(
     options: &'a NormalizedExportOptions,
     metadata: &'a DicomMetadata,
     identity: &'a DicomExportIdentity,
@@ -570,15 +578,15 @@ fn instance_export_context<'a>(
     }
 }
 
-fn configured_export_instance_worker_count() -> Result<Option<usize>, Error> {
-    let value = match std::env::var(WSI_DICOM_EXPORT_INSTANCE_WORKERS_ENV) {
+/// The positive integer the environment variable `name` holds, or `None`
+/// when it is unset or blank.
+pub(super) fn positive_usize_env(name: &str) -> Result<Option<usize>, Error> {
+    let value = match std::env::var(name) {
         Ok(value) => value,
         Err(std::env::VarError::NotPresent) => return Ok(None),
         Err(err) => {
             return Err(Error::InvalidOptions {
-                reason: format!(
-                    "{WSI_DICOM_EXPORT_INSTANCE_WORKERS_ENV} is not valid UTF-8: {err}"
-                ),
+                reason: format!("{name} is not valid UTF-8: {err}"),
             });
         }
     };
@@ -586,17 +594,17 @@ fn configured_export_instance_worker_count() -> Result<Option<usize>, Error> {
     if trimmed.is_empty() {
         return Ok(None);
     }
-    let workers = trimmed
+    let count = trimmed
         .parse::<usize>()
         .map_err(|_| Error::InvalidOptions {
-            reason: format!("{WSI_DICOM_EXPORT_INSTANCE_WORKERS_ENV} must be a positive integer"),
+            reason: format!("{name} must be a positive integer"),
         })?;
-    if workers == 0 {
+    if count == 0 {
         return Err(Error::InvalidOptions {
-            reason: format!("{WSI_DICOM_EXPORT_INSTANCE_WORKERS_ENV} must be greater than zero"),
+            reason: format!("{name} must be greater than zero"),
         });
     }
-    Ok(Some(workers))
+    Ok(Some(count))
 }
 
 pub(super) fn default_export_instance_worker_count(

@@ -226,7 +226,6 @@ fn rgb_jpeg_with_component_ids_012_is_copied_with_an_adobe_rgb_marker() {
         assert_eq!(&frame[..4], &[0xFF, 0xD8, 0xFF, 0xEE]);
         assert_eq!(&frame[4..18], b"\x00\x0eAdobe\x00\x64\x00\x00\x00\x00\x00");
         assert_eq!(&frame[18..], &tile[2..]);
-        // A decoder that reads only the bitstream now agrees with wsi-rs.
         let (decoded, _) = j2k_jpeg::Decoder::new(frame)
             .unwrap()
             .decode_request(j2k_jpeg::DecodeRequest::full(j2k_jpeg::PixelFormat::Rgb8))
@@ -1065,6 +1064,407 @@ fn profile_jpeg_baseline_rejects_unsupported_regular_tiff_retiling() {
     assert!(
         error.contains("pixel re-encoding fallback is disabled"),
         "{error}"
+    );
+}
+
+/// Writes a 32x32 reversible JPEG 2000 RGB TIFF of four 16-pixel tiles. With
+/// 16-pixel JPEG Baseline frames every frame is one source tile that has to
+/// be decoded and re-encoded, and the tiles are the kind the device decodes.
+fn write_aligned_reversible_jp2k_tiff_for_test(path: &std::path::Path) {
+    let tiles = (0..4u8)
+        .map(|tile| {
+            let pixels = crate::test_support::patterned_rgb(16, 16, tile * 40);
+            let samples = J2kLosslessSamples::new(&pixels, 16, 16, 3, 8, false).unwrap();
+            encode_dicom_j2k_lossless(samples, EncodeBackendPreference::CpuOnly).unwrap()
+        })
+        .collect::<Vec<_>>();
+    write_tiled_jp2k_rgb_tiff(path, 32, 32, 16, 16, &tiles);
+}
+
+/// Writes a 32x32 uncompressed RGB TIFF of four 16-pixel tiles: frames on the
+/// source grid are decoded and re-encoded, and no device decodes the tiles.
+fn write_aligned_uncompressed_rgb_tiff_for_test(path: &std::path::Path) {
+    let tiles = (0..4u8)
+        .map(|tile| crate::test_support::patterned_rgb(16, 16, tile * 40))
+        .collect::<Vec<_>>();
+    crate::test_support::write_tiled_compressed_tiff(path, 32, 32, 16, 16, 1, 2, 3, &tiles);
+}
+
+fn export_aligned_jpeg_baseline_for_test(
+    source: &std::path::Path,
+    output_dir: std::path::PathBuf,
+    encode_backend: EncodeBackendPreference,
+    source_device_decode: bool,
+) -> Result<ExportReport, Error> {
+    export_dicom(ExportRequest {
+        source_path: source.to_path_buf(),
+        output_dir,
+        options: ExportOptions {
+            tile_size: 16,
+            transfer_syntax: TransferSyntax::JpegBaseline8Bit,
+            pixel_reencode: PixelReencodePolicy::Any,
+            encode_backend,
+            codec_validation: CodecValidation::Disabled,
+            source_device_decode,
+            ..ExportOptions::default()
+        },
+        color_management: ColorManagement::SourceOrSrgb,
+        metadata: MetadataSource::ResearchPlaceholder,
+        level_filter: None,
+    })
+}
+
+fn pixel_data_fragments_for_test(path: &std::path::Path) -> Vec<Vec<u8>> {
+    dicom_object::open_file(path)
+        .unwrap()
+        .element(tags::PIXEL_DATA)
+        .unwrap()
+        .value()
+        .fragments()
+        .unwrap()
+        .to_vec()
+}
+
+/// Asserts `report` encoded every frame on the CPU, with the bytes `cpu_only`
+/// wrote for the same source.
+fn assert_jpeg_baseline_frames_match_cpu_only_for_test(
+    report: &ExportReport,
+    cpu_only: &ExportReport,
+) {
+    assert_eq!(report.instances.len(), 1);
+    assert_eq!(report.metrics.routes.total_frames, 4);
+    assert_eq!(report.metrics.routes.cpu_input_frames, 4);
+    assert_eq!(report.metrics.routes.jpeg_cpu_encode_frames, 4);
+    assert_eq!(report.metrics.routes.gpu_input_decode_frames, 0);
+    assert_eq!(report.metrics.routes.jpeg_metal_encode_frames, 0);
+    let frames = pixel_data_fragments_for_test(&report.instances[0].path);
+    assert_eq!(frames.len(), 4);
+    assert_eq!(
+        frames,
+        pixel_data_fragments_for_test(&cpu_only.instances[0].path)
+    );
+}
+
+#[test]
+fn prefer_device_jpeg_baseline_encodes_on_the_cpu_without_source_device_decode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source.tiff");
+    write_aligned_reversible_jp2k_tiff_for_test(&source);
+    let cpu_only = export_aligned_jpeg_baseline_for_test(
+        &source,
+        tmp.path().join("cpu"),
+        EncodeBackendPreference::CpuOnly,
+        false,
+    )
+    .unwrap();
+
+    // Source device decode is opt-in, and the JPEG Baseline device encoder
+    // takes only device-decoded tiles, so these frames belong to the CPU.
+    let report = export_aligned_jpeg_baseline_for_test(
+        &source,
+        tmp.path().join("prefer"),
+        EncodeBackendPreference::PreferDevice,
+        false,
+    )
+    .expect("prefer-device must fall back to the CPU route");
+
+    assert_jpeg_baseline_frames_match_cpu_only_for_test(&report, &cpu_only);
+}
+
+#[test]
+fn device_jpeg_baseline_encodes_on_the_cpu_when_the_device_cannot_decode_the_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source.tiff");
+    write_aligned_uncompressed_rgb_tiff_for_test(&source);
+    let cpu_only = export_aligned_jpeg_baseline_for_test(
+        &source,
+        tmp.path().join("cpu"),
+        EncodeBackendPreference::CpuOnly,
+        false,
+    )
+    .unwrap();
+
+    // Four square frames with source device decode enabled is what lets Auto
+    // pick the device route, so both preferences reach the same decision.
+    for (name, encode_backend) in [
+        ("prefer", EncodeBackendPreference::PreferDevice),
+        ("auto", EncodeBackendPreference::Auto),
+    ] {
+        let report = export_aligned_jpeg_baseline_for_test(
+            &source,
+            tmp.path().join(name),
+            encode_backend,
+            true,
+        )
+        .unwrap_or_else(|error| panic!("{name} must fall back to the CPU route: {error}"));
+
+        assert_jpeg_baseline_frames_match_cpu_only_for_test(&report, &cpu_only);
+    }
+}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+#[test]
+fn require_device_jpeg_baseline_refuses_sources_the_device_cannot_decode() {
+    if j2k_metal_support::system_default_device().is_err() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let reversible = tmp.path().join("reversible.tiff");
+    write_aligned_reversible_jp2k_tiff_for_test(&reversible);
+    let uncompressed = tmp.path().join("uncompressed.tiff");
+    write_aligned_uncompressed_rgb_tiff_for_test(&uncompressed);
+
+    let not_enabled = export_aligned_jpeg_baseline_for_test(
+        &reversible,
+        tmp.path().join("not-enabled"),
+        EncodeBackendPreference::RequireDevice,
+        false,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        not_enabled.contains("compressed source device decoding is not enabled"),
+        "{not_enabled}"
+    );
+
+    let undecodable = export_aligned_jpeg_baseline_for_test(
+        &uncompressed,
+        tmp.path().join("undecodable"),
+        EncodeBackendPreference::RequireDevice,
+        true,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        undecodable.contains("JPEG Baseline Metal input decode failed"),
+        "{undecodable}"
+    );
+
+    let report = export_aligned_jpeg_baseline_for_test(
+        &reversible,
+        tmp.path().join("device"),
+        EncodeBackendPreference::RequireDevice,
+        true,
+    )
+    .unwrap();
+    assert_eq!(report.metrics.routes.gpu_input_decode_frames, 4);
+    assert_eq!(report.metrics.routes.jpeg_metal_encode_frames, 4);
+    assert_eq!(report.metrics.routes.jpeg_cpu_encode_frames, 0);
+}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+#[test]
+fn prefer_device_jpeg_baseline_uses_the_device_for_sources_it_decodes() {
+    if j2k_metal_support::system_default_device().is_err() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Tiles stored as JPEG 2000.
+    let tiled = tmp.path().join("tiled.tiff");
+    write_aligned_reversible_jp2k_tiff_for_test(&tiled);
+    let report = export_aligned_jpeg_baseline_for_test(
+        &tiled,
+        tmp.path().join("tiled"),
+        EncodeBackendPreference::PreferDevice,
+        true,
+    )
+    .unwrap();
+    assert_eq!(report.metrics.routes.gpu_input_decode_frames, 4);
+    assert_eq!(report.metrics.routes.jpeg_metal_encode_frames, 4);
+    assert_eq!(report.metrics.routes.jpeg_cpu_encode_frames, 0);
+
+    // A raw codestream of one wavelet level. Its full-size level is one
+    // 64-pixel tile, off the 32-pixel frame grid, and its half-size level is
+    // one 32-pixel window of the codestream, which the device decodes.
+    let raw = tmp.path().join("raw.j2k");
+    let pixels = crate::test_support::patterned_rgb(64, 64, 40);
+    let samples = J2kLosslessSamples::new(&pixels, 64, 64, 3, 8, false).unwrap();
+    assert_eq!(dicom_j2k_decomposition_levels(samples), 1);
+    std::fs::write(
+        &raw,
+        encode_dicom_j2k_lossless(samples, EncodeBackendPreference::CpuOnly).unwrap(),
+    )
+    .unwrap();
+    let report = export_dicom(ExportRequest {
+        source_path: raw,
+        output_dir: tmp.path().join("raw"),
+        options: ExportOptions {
+            tile_size: 32,
+            transfer_syntax: TransferSyntax::JpegBaseline8Bit,
+            pixel_reencode: PixelReencodePolicy::Any,
+            encode_backend: EncodeBackendPreference::PreferDevice,
+            codec_validation: CodecValidation::Disabled,
+            source_device_decode: true,
+            source_pixel_spacing_mm: Some(SourcePixelSpacingMm::new(0.0005, 0.0005).unwrap()),
+            ..ExportOptions::default()
+        },
+        color_management: ColorManagement::SourceOrSrgb,
+        metadata: MetadataSource::ResearchPlaceholder,
+        level_filter: None,
+    })
+    .unwrap();
+    let routes = report
+        .instances
+        .iter()
+        .map(|instance| {
+            (
+                instance.level,
+                instance.metrics.routes.gpu_input_decode_frames,
+                instance.metrics.routes.jpeg_cpu_encode_frames,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(routes, [(0, 0, 4), (1, 1, 0)]);
+}
+
+/// Writes a 256x256 raw JPEG 2000 codestream of five wavelet levels. wsi-rs
+/// reads it as six levels, level `n` reduced `n` times and one square tile of
+/// `256 >> n` pixels, so frames of that size align with level `n` alone.
+#[cfg(all(feature = "metal", target_os = "macos"))]
+fn write_raw_codestream_of_five_wavelet_levels_for_test(path: &std::path::Path) {
+    let pixels = crate::test_support::patterned_rgb(256, 256, 40);
+    let codestream = DicomJ2kEncoder::new(
+        EncodeBackendPreference::CpuOnly,
+        TransferSyntax::Jpeg2000Lossless,
+        CodecValidation::Disabled,
+    )
+    .with_j2k_decomposition_levels(Some(5))
+    .encode(J2kLosslessSamples::new(&pixels, 256, 256, 3, 8, false).unwrap())
+    .unwrap()
+    .into_codestream()
+    .unwrap();
+    std::fs::write(path, codestream).unwrap();
+}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+fn export_raw_codestream_as_jpeg_baseline_for_test(
+    source: &std::path::Path,
+    output_dir: std::path::PathBuf,
+    encode_backend: EncodeBackendPreference,
+    tile_size: u32,
+    level_filter: Option<u32>,
+) -> Result<ExportReport, Error> {
+    export_dicom(ExportRequest {
+        source_path: source.to_path_buf(),
+        output_dir,
+        options: ExportOptions {
+            tile_size,
+            transfer_syntax: TransferSyntax::JpegBaseline8Bit,
+            pixel_reencode: PixelReencodePolicy::Any,
+            encode_backend,
+            codec_validation: CodecValidation::Disabled,
+            source_device_decode: true,
+            source_pixel_spacing_mm: Some(SourcePixelSpacingMm::new(0.0005, 0.0005).unwrap()),
+            ..ExportOptions::default()
+        },
+        color_management: ColorManagement::SourceOrSrgb,
+        metadata: MetadataSource::ResearchPlaceholder,
+        level_filter,
+    })
+}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+#[test]
+fn prefer_device_jpeg_baseline_sends_deep_raw_codestream_levels_to_the_cpu() {
+    if j2k_metal_support::system_default_device().is_err() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("raw.j2k");
+    write_raw_codestream_of_five_wavelet_levels_for_test(&source);
+
+    // The device reduces a codestream at most three times, so it decodes
+    // levels 0 to 3 and the CPU decodes levels 4 and 5.
+    for level in 0..=5_u32 {
+        let tile_size = 256 >> level;
+        let report = export_raw_codestream_as_jpeg_baseline_for_test(
+            &source,
+            tmp.path().join(format!("prefer-{level}")),
+            EncodeBackendPreference::PreferDevice,
+            tile_size,
+            None,
+        )
+        .unwrap_or_else(|error| {
+            panic!("level {level}: prefer-device must fall back to the CPU route: {error}")
+        });
+
+        assert_eq!(report.instances.len(), 6, "level {level}");
+        let aligned = &report.instances[level as usize];
+        assert_eq!((aligned.level, aligned.frame_count), (level, 1));
+        let device_frames = u64::from(level <= 3);
+        let routes = &aligned.metrics.routes;
+        assert_eq!(
+            (
+                routes.gpu_input_decode_frames,
+                routes.jpeg_metal_encode_frames,
+                routes.jpeg_cpu_encode_frames,
+            ),
+            (device_frames, device_frames, 1 - device_frames),
+            "level {level}"
+        );
+        // Every other level is off the frame grid and decoded on the CPU.
+        assert_eq!(
+            report.metrics.routes.gpu_input_decode_frames, device_frames,
+            "level {level}"
+        );
+        if device_frames == 0 {
+            let cpu_only = export_raw_codestream_as_jpeg_baseline_for_test(
+                &source,
+                tmp.path().join(format!("cpu-{level}")),
+                EncodeBackendPreference::CpuOnly,
+                tile_size,
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                pixel_data_fragments_for_test(&aligned.path),
+                pixel_data_fragments_for_test(&cpu_only.instances[level as usize].path),
+                "level {level}"
+            );
+        }
+    }
+}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+#[test]
+fn require_device_jpeg_baseline_refuses_raw_codestream_levels_the_device_cannot_reduce() {
+    if j2k_metal_support::system_default_device().is_err() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("raw.j2k");
+    write_raw_codestream_of_five_wavelet_levels_for_test(&source);
+
+    let deepest_device_level = export_raw_codestream_as_jpeg_baseline_for_test(
+        &source,
+        tmp.path().join("level-3"),
+        EncodeBackendPreference::RequireDevice,
+        32,
+        Some(3),
+    )
+    .unwrap();
+    assert_eq!(
+        deepest_device_level.metrics.routes.gpu_input_decode_frames,
+        1
+    );
+    assert_eq!(
+        deepest_device_level.metrics.routes.jpeg_metal_encode_frames,
+        1
+    );
+
+    let refused = export_raw_codestream_as_jpeg_baseline_for_test(
+        &source,
+        tmp.path().join("level-4"),
+        EncodeBackendPreference::RequireDevice,
+        16,
+        Some(4),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        refused.contains("raw JP2K Metal decode reduces at most 3 levels"),
+        "{refused}"
     );
 }
 

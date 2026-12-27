@@ -94,7 +94,7 @@ fn fresh_generation_seed() -> Result<String, Error> {
     getrandom::fill(&mut bytes).map_err(|err| Error::Identity {
         reason: format!("operating-system random source failed: {err}"),
     })?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
 }
 
 fn deterministic_generation_seed(
@@ -144,11 +144,7 @@ fn deterministic_generation_seed(
     })?;
     digest.update([0]);
     digest.update(configuration);
-    Ok(digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 #[derive(Serialize)]

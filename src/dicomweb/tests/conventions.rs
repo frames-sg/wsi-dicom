@@ -12,14 +12,13 @@ fn conventions_run_on_the_series_metadata_and_gate_only_when_asked() {
     let (_root, slide) = slide();
     let ungated = run(Arc::clone(&slide), &[], |options| {
         options.validation.conventions =
-            [ConventionProfile::Wg26, ConventionProfile::IheDpiaDraft].into();
+            [ConventionProfile::Wg26, ConventionProfile::IheDpiaPyramid].into();
     });
     let conventions = &ungated.report.objects.conventions;
     assert_eq!(
         conventions.profiles,
-        [ConventionProfile::Wg26, ConventionProfile::IheDpiaDraft]
+        [ConventionProfile::Wg26, ConventionProfile::IheDpiaPyramid]
     );
-    // Each result is of a Data Set of the Metadata, or of its Series.
     assert!(conventions.checks.iter().all(|check| check
         .path
         .as_ref()
@@ -39,8 +38,7 @@ fn conventions_run_on_the_series_metadata_and_gate_only_when_asked() {
         "{}",
         syntax.message
     );
-    // The Metadata holds the Pixel Data as a BulkDataURI only.
-    let offsets = check("convention-ihe-dpia-draft-offset-table");
+    let offsets = check("convention-ihe-dpia-pyramid-offset-table");
     assert_eq!(offsets.status, ValidationStatus::Skipped);
     assert!(
         offsets.message.contains("BulkDataURI"),

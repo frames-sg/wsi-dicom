@@ -91,9 +91,7 @@ impl Export {
     /// Explicitly set the output transfer syntax.
     #[must_use = "builder methods return the updated Export"]
     pub fn transfer_syntax(mut self, transfer_syntax: TransferSyntax) -> Self {
-        self.options.transfer_syntax = transfer_syntax;
-        self.options.jpeg_direct_htj2k_profile =
-            JpegDirectHtj2kProfile::default_for_transfer_syntax(transfer_syntax);
+        select_transfer_syntax(&mut self.options, transfer_syntax);
         self.transfer_syntax = TransferSyntaxSelection::Explicit;
         self
     }
@@ -247,17 +245,9 @@ impl Export {
         let (mut request, transfer_syntax) = self.into_request()?;
         request.metadata.resolve()?;
         if transfer_syntax == TransferSyntaxSelection::SourceAware {
-            request.options.transfer_syntax =
-                default_transfer_syntax_for_source(DefaultTransferSyntaxRequest {
-                    source_path: request.source_path.clone(),
-                    tile_size: request.options.tile_size,
-                    level_filter: request.level_filter,
-                    max_levels: None,
-                })?;
-            request.options.jpeg_direct_htj2k_profile =
-                JpegDirectHtj2kProfile::default_for_transfer_syntax(
-                    request.options.transfer_syntax,
-                );
+            let source_default =
+                default_transfer_syntax_for_source(source_aware_default_request(&request))?;
+            select_transfer_syntax(&mut request.options, source_default);
         }
         request.validate()?;
         Ok(request)
@@ -301,17 +291,11 @@ impl Export {
 
         let metadata = request.metadata.resolve()?;
         let slide = open_slide(&request.source_path)?;
-        request.options.transfer_syntax = default_transfer_syntax_for_open_slide(
+        let source_default = default_transfer_syntax_for_open_slide(
             &slide,
-            &DefaultTransferSyntaxRequest {
-                source_path: request.source_path.clone(),
-                tile_size: request.options.tile_size,
-                level_filter: request.level_filter,
-                max_levels: None,
-            },
+            &source_aware_default_request(&request),
         )?;
-        request.options.jpeg_direct_htj2k_profile =
-            JpegDirectHtj2kProfile::default_for_transfer_syntax(request.options.transfer_syntax);
+        select_transfer_syntax(&mut request.options, source_default);
         let options = validate_export_request(&request)?;
         export_dicom_prepared(request, slide, metadata, options)
     }
@@ -327,18 +311,30 @@ impl Export {
         self,
         annotations: QuPathAnnotationOptions,
     ) -> Result<ExportReport, Error> {
-        if annotations.coordinate_space == crate::AnnotationCoordinateSpace::Level0Pixels
-            && self.level_filter.is_some_and(|level| level != 0)
-        {
-            return Err(Error::InvalidOptions {
-                reason: "level-zero QuPath coordinates require exporting level 0".into(),
-            });
-        }
-        let prepared = annotations.prepare()?;
+        let prepared = annotations.prepare_for_export(self.level_filter)?;
         let mut report = self.run()?;
         report.annotations = Some(prepared.export_for(&report)?);
         Ok(report)
     }
+}
+
+/// Asks for the source-aware default of an export: its tile size and level
+/// filter, over every level.
+fn source_aware_default_request(request: &ExportRequest) -> DefaultTransferSyntaxRequest {
+    DefaultTransferSyntaxRequest {
+        source_path: request.source_path.clone(),
+        tile_size: request.options.tile_size,
+        level_filter: request.level_filter,
+        max_levels: None,
+    }
+}
+
+/// Sets the transfer syntax together with the direct JPEG-to-HTJ2K profile
+/// normally paired with it.
+fn select_transfer_syntax(options: &mut ExportOptions, transfer_syntax: TransferSyntax) {
+    options.transfer_syntax = transfer_syntax;
+    options.jpeg_direct_htj2k_profile =
+        JpegDirectHtj2kProfile::default_for_transfer_syntax(transfer_syntax);
 }
 
 #[cfg(test)]

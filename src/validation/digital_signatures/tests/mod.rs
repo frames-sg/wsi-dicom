@@ -41,7 +41,6 @@ const JPEG_BASELINE: &str = "1.2.840.10008.1.2.4.50";
 /// Large enough for every DigestInfo in a PKCS #1 v1.5 block, quick to generate.
 const TEST_KEY_BITS: usize = 1024;
 
-/// A change to a Data Set or Item.
 type Edit = fn(&mut InMemDicomObject);
 
 /// A test-only RSA key and its self-signed X.509 certificate (DER).
@@ -50,13 +49,11 @@ struct TestKey {
     certificate: Vec<u8>,
 }
 
-/// The key that signs test objects.
 fn signer() -> &'static TestKey {
     static KEY: OnceLock<TestKey> = OnceLock::new();
     KEY.get_or_init(|| test_key(1, "CN=wsi-dicom test signer (test only)"))
 }
 
-/// The key of the test Time-Stamp Authority.
 fn tsa() -> &'static TestKey {
     static KEY: OnceLock<TestKey> = OnceLock::new();
     KEY.get_or_init(|| test_key(2, "CN=wsi-dicom test TSA (test only)"))
@@ -96,7 +93,6 @@ fn text(tag: Tag, vr: VR, value: &str) -> InMemElement {
     DataElement::new(tag, vr, PrimitiveValue::from(value))
 }
 
-/// An OB Value, padded to even length with a NULL byte.
 fn binary(tag: Tag, mut value: Vec<u8>) -> InMemElement {
     if value.len() % 2 == 1 {
         value.push(0);
@@ -117,7 +113,6 @@ fn code(value: &str, meaning: &str) -> InMemDicomObject {
 }
 
 /// A small VL WSI Data Set with text, a nested Sequence and encapsulated
-/// Pixel Data of two Fragments.
 fn image() -> InMemDicomObject {
     let specimen = InMemDicomObject::from_element_iter([
         text(tags::SPECIMEN_IDENTIFIER, VR::LO, "SPECIMEN-1"),
@@ -150,7 +145,6 @@ fn image() -> InMemDicomObject {
     ])
 }
 
-/// The Tags of `data_set` that a MAC may include.
 fn signable_tags(data_set: &InMemDicomObject) -> Vec<Tag> {
     data_set
         .iter()
@@ -194,7 +188,6 @@ fn assert_violation(object: &DefaultDicomObject, expected: &str) {
     );
 }
 
-/// How a test signature's MAC is calculated.
 struct Mac<'t> {
     algorithm: MacAlgorithm,
     /// MAC Calculation Transfer Syntax UID.
@@ -267,7 +260,6 @@ fn mac_of(data_set: &InMemDicomObject, signature: &InMemDicomObject, mac: &Mac<'
     hasher.finalize()
 }
 
-/// The MAC byte stream of `signature` over `data_set`.
 fn stream_bytes(
     data_set: &InMemDicomObject,
     signature: &InMemDicomObject,
@@ -306,7 +298,6 @@ pub(in crate::validation) fn first_signature_stream(object: &DefaultDicomObject)
     stream_bytes(root, signature, file_syntax, &mac_syntax, &signed)
 }
 
-/// Appends `item` to the Sequence `tag`, creating it.
 fn append(data_set: &mut InMemDicomObject, tag: Tag, item: InMemDicomObject) {
     let mut present = data_set
         .take(tag)
@@ -316,7 +307,6 @@ fn append(data_set: &mut InMemDicomObject, tag: Tag, item: InMemDicomObject) {
     data_set.put(sequence(tag, present));
 }
 
-/// Applies `edit` to the first Item of the Sequence `tag`.
 fn edit_first(data_set: &mut InMemDicomObject, tag: Tag, edit: impl FnOnce(&mut InMemDicomObject)) {
     let mut element = data_set.take(tag).expect("sequence");
     edit(&mut element.items_mut().expect("items")[0]);

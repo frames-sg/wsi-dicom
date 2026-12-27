@@ -1,6 +1,30 @@
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use j2k_jpeg::{JpegBackend, JpegSamples, JpegSubsampling};
+
+use crate::validation::{CommandOutcome, ValidationCommandRunner};
+
+/// A runner that finds no external validator, so validation reports the
+/// crate's own checks alone and never runs a command.
+pub(crate) struct NoExternalTools;
+
+impl ValidationCommandRunner for NoExternalTools {
+    fn find_command(&self, _name: &str) -> Option<PathBuf> {
+        None
+    }
+
+    fn run(
+        &self,
+        _program: &Path,
+        _args: &[OsString],
+        _timeout: Duration,
+        _max_output_bytes: usize,
+    ) -> Result<CommandOutcome, std::io::Error> {
+        Err(std::io::Error::other("no external validator is run"))
+    }
+}
 
 pub(crate) fn find_command_for_test(name: &str) -> Option<String> {
     let command = std::env::var_os("PATH")
@@ -391,7 +415,6 @@ pub(crate) fn write_multi_image_tiff(path: &Path, images: &[TiffImageSpec<'_>]) 
     std::fs::write(path, buf).unwrap();
 }
 
-/// Interleaved 8-bit RGB pixels that differ per pixel and per `seed`.
 pub(crate) fn patterned_rgb(width: u32, height: u32, seed: u8) -> Vec<u8> {
     (0..width * height)
         .flat_map(|pixel| {

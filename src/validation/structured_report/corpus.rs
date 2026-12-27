@@ -22,36 +22,15 @@ use dicom_core::value::Value;
 use dicom_dictionary_std::tags;
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
-use super::tree::{Tree, MAX_ITEMS};
+use super::tree::{with_accompanying, Tree, MAX_ITEMS};
 use super::{
-    constraints, CITATION, KEY_OBJECT_SELECTION, KEY_OBJECT_SELECTION_RULE, MAX_NOTES,
-    STRUCTURED_REPORT_RULE,
+    constraints, listed_instances, CITATION, HIERARCHICAL_SEQUENCES, KEY_OBJECT_SELECTION,
+    KEY_OBJECT_SELECTION_RULE, MAX_NOTES, STRUCTURED_REPORT_RULE,
 };
 use crate::validation::disclosure::{shown, shown_all};
 use crate::validation::image_semantics::{integer, integers, numbers};
-use crate::validation::iod::{dicom_edition, items, string_value, Family, MAX_NESTING};
+use crate::validation::iod::{dicom_edition, items, string_value, unpadded, Family, MAX_NESTING};
 use crate::validation::{intrinsic_check, ValidationCheck, ValidationStatus};
-
-/// The Hierarchical SOP Instance Reference Macro Sequences whose Instances
-/// are compared by SOP Class (Tables C.17-2 and C.17.6-2).
-const EVIDENCE: [(dicom_core::Tag, &str); 4] = [
-    (
-        tags::CURRENT_REQUESTED_PROCEDURE_EVIDENCE_SEQUENCE,
-        "Current Requested Procedure Evidence Sequence (0040,A375)",
-    ),
-    (
-        tags::PERTINENT_OTHER_EVIDENCE_SEQUENCE,
-        "Pertinent Other Evidence Sequence (0040,A385)",
-    ),
-    (
-        tags::IDENTICAL_DOCUMENTS_SEQUENCE,
-        "Identical Documents Sequence (0040,A525)",
-    ),
-    (
-        tags::PREDECESSOR_DOCUMENTS_SEQUENCE,
-        "Predecessor Documents Sequence (0040,A360)",
-    ),
-];
 
 /// What the set checks compare, gathered from each validated object.
 #[derive(Debug, Default)]
@@ -159,10 +138,7 @@ impl StructuredReportCorpus {
             study: string_value(root, tags::STUDY_INSTANCE_UID, 1),
             references,
             regions: regions(&tree),
-            identical: items(root, tags::IDENTICAL_DOCUMENTS_SEQUENCE)
-                .iter()
-                .flat_map(|study| items(study, tags::REFERENCED_SERIES_SEQUENCE))
-                .flat_map(|series| items(series, tags::REFERENCED_SOP_SEQUENCE))
+            identical: listed_instances(root, tags::IDENTICAL_DOCUMENTS_SEQUENCE)
                 .filter_map(|sop| string_value(sop, tags::REFERENCED_SOP_INSTANCE_UID, 1))
                 .collect(),
             content: content_digest(root),
@@ -179,25 +155,13 @@ fn pair(
 }
 
 /// The Instances the IMAGE, WAVEFORM and COMPOSITE Content Items reference,
-/// with the presentation states and Real World Value Mappings an IMAGE
-/// references with its image.
+/// with those that accompany an image (`with_accompanying`).
 fn content_references(tree: &Tree<'_>) -> Vec<Reference> {
     let mut found = Vec::new();
     for (index, node) in tree.nodes.iter().enumerate() {
-        if node.is_by_reference()
-            || !matches!(node.value_type(), Some("IMAGE" | "WAVEFORM" | "COMPOSITE"))
-        {
-            continue;
-        }
         let image = node.value_type() == Some("IMAGE");
-        for reference in items(node.object, tags::REFERENCED_SOP_SEQUENCE) {
-            let accompanying = [
-                tags::REFERENCED_SOP_SEQUENCE,
-                tags::REFERENCED_REAL_WORLD_VALUE_MAPPING_INSTANCE_SEQUENCE,
-            ]
-            .into_iter()
-            .flat_map(|tag| items(reference, tag));
-            for (position, instance) in std::iter::once(reference).chain(accompanying).enumerate() {
+        for reference in tree.instance_references(index) {
+            for (position, instance) in with_accompanying(reference).enumerate() {
                 let Some(uid) = string_value(instance, tags::REFERENCED_SOP_INSTANCE_UID, 1) else {
                     continue;
                 };
@@ -219,12 +183,8 @@ fn content_references(tree: &Tree<'_>) -> Vec<Reference> {
 
 fn evidence_references(root: &InMemDicomObject) -> Vec<Reference> {
     let mut found = Vec::new();
-    for (tag, name) in EVIDENCE {
-        for sop in items(root, tag)
-            .iter()
-            .flat_map(|study| items(study, tags::REFERENCED_SERIES_SEQUENCE))
-            .flat_map(|series| items(series, tags::REFERENCED_SOP_SEQUENCE))
-        {
+    for (tag, name) in HIERARCHICAL_SEQUENCES {
+        for sop in listed_instances(root, tag) {
             if let Some(uid) = string_value(sop, tags::REFERENCED_SOP_INSTANCE_UID, 1) {
                 found.push(Reference {
                     instance: uid,
@@ -260,16 +220,10 @@ fn regions(tree: &Tree<'_>) -> Vec<Region> {
         };
         let extent = (largest(0), largest(1));
         let origin = string_value(node.object, tags::PIXEL_ORIGIN_INTERPRETATION, 1);
-        for child in tree.children(index) {
-            if tree.nodes[child].relationship() != Some("SELECTED FROM") {
-                continue;
-            }
-            let Some(target) = tree
-                .target(child)
-                .filter(|target| tree.nodes[*target].value_type() == Some("IMAGE"))
-            else {
-                continue;
-            };
+        for (target, _) in tree
+            .selected_from(index)
+            .filter(|(_, value_type)| *value_type == "IMAGE")
+        {
             let Some(uid) = items(tree.nodes[target].object, tags::REFERENCED_SOP_SEQUENCE)
                 .first()
                 .and_then(|sop| string_value(sop, tags::REFERENCED_SOP_INSTANCE_UID, 1))
@@ -324,10 +278,7 @@ fn hash_data_set(
                 }
             }
             Value::Primitive(primitive) => {
-                primitive
-                    .to_str()
-                    .trim_end_matches([' ', '\0'])
-                    .hash(hasher);
+                unpadded(&primitive.to_str()).hash(hasher);
             }
             Value::PixelSequence(_) => {}
         }

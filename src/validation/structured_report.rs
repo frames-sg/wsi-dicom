@@ -34,12 +34,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use dicom_core::value::DataSetSequence;
-use dicom_core::{DataElement, VR};
+use dicom_core::{DataElement, Tag, VR};
 use dicom_dictionary_std::tags;
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
 use super::iod::structured_report::{document_constraints_of_sop_class, DocumentConstraints};
-use super::iod::{dicom_edition, string_value, Family, EDITION};
+use super::iod::{dicom_edition, items, validated_sop_class, Family, EDITION};
 use super::ValidationCheck;
 use tree::Tree;
 
@@ -53,6 +53,31 @@ const KEY_OBJECT_SELECTION: &str = "A.35.4";
 
 const CITATION: &str = concat!("PS3.3 ", dicom_edition!());
 const PS3_16: &str = concat!("PS3.16 ", dicom_edition!());
+
+/// The Sequences of current and of other pertinent evidence (C.17.2.3), each
+/// with its name in messages.
+const CURRENT_EVIDENCE: (Tag, &str) = (
+    tags::CURRENT_REQUESTED_PROCEDURE_EVIDENCE_SEQUENCE,
+    "Current Requested Procedure Evidence Sequence (0040,A375)",
+);
+const OTHER_EVIDENCE: (Tag, &str) = (
+    tags::PERTINENT_OTHER_EVIDENCE_SEQUENCE,
+    "Pertinent Other Evidence Sequence (0040,A385)",
+);
+/// The Hierarchical SOP Instance Reference Macro Sequences of the document
+/// IODs (Tables C.17-2 and C.17.6-2).
+const HIERARCHICAL_SEQUENCES: [(Tag, &str); 4] = [
+    CURRENT_EVIDENCE,
+    OTHER_EVIDENCE,
+    (
+        tags::IDENTICAL_DOCUMENTS_SEQUENCE,
+        "Identical Documents Sequence (0040,A525)",
+    ),
+    (
+        tags::PREDECESSOR_DOCUMENTS_SEQUENCE,
+        "Predecessor Documents Sequence (0040,A360)",
+    ),
+];
 
 /// Advisories and not-examined notes a check names; the rest are counted.
 const MAX_NOTES: usize = 20;
@@ -108,22 +133,26 @@ pub(in crate::validation) fn content_item_violations(items: &[InMemDicomObject])
     findings.into_messages()
 }
 
-/// The Content Constraints of the document IOD whose SOP Class the Data Set's
-/// SOP Class UID names, or else the File Meta Information's, as the IOD
-/// checks select it.
+/// The Content Constraints of the document IOD of the SOP Class the object
+/// is validated as (`validated_sop_class`), as the IOD checks select it;
+/// `None` for an object of another IOD.
 fn constraints(object: &DefaultDicomObject) -> Option<&'static DocumentConstraints> {
-    let declared = string_value(object, tags::SOP_CLASS_UID, 1);
-    let meta = Some(
-        object
-            .meta()
-            .media_storage_sop_class_uid()
-            .trim_end_matches(['\0', ' '])
-            .to_string(),
-    );
-    [declared, meta]
-        .into_iter()
-        .flatten()
-        .find_map(|uid| document_constraints_of_sop_class(&uid))
+    validated_sop_class(object).and_then(document_constraints_of_sop_class)
+}
+
+/// The Referenced SOP Sequence Items of `study`, one Item of a Hierarchical
+/// SOP Instance Reference Macro Sequence (Table C.17-3): the Instances it
+/// lists, Series by Series.
+fn study_instances(study: &InMemDicomObject) -> impl Iterator<Item = &InMemDicomObject> {
+    items(study, tags::REFERENCED_SERIES_SEQUENCE)
+        .iter()
+        .flat_map(|series| items(series, tags::REFERENCED_SOP_SEQUENCE))
+}
+
+/// The Instances every Study of the Hierarchical SOP Instance Reference
+/// Macro Sequence `tag` lists.
+fn listed_instances(root: &InMemDicomObject, tag: Tag) -> impl Iterator<Item = &InMemDicomObject> {
+    items(root, tag).iter().flat_map(study_instances)
 }
 
 fn check_document(

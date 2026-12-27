@@ -29,12 +29,13 @@ use serde::{Deserialize, Serialize};
 
 use super::conventions::{ConventionRun, Gaps};
 use super::disclosure::withheld;
-use super::iod::{Family, EDITION, MAX_NESTING};
+use super::iod::{dicom_edition, unpadded, Family, EDITION, MAX_NESTING};
 use super::wsi_conformance::Origin;
 use super::{
     add_set_advisories, intrinsic_check, set_checks, OptionalConformance, SetCorpus,
     ValidationCheck, ValidationOptions, ValidationReport, ValidationStatus,
 };
+use crate::bounded_read::read_at_most;
 use crate::dicomweb::{Client, Url};
 use crate::Error;
 use json::Json;
@@ -42,6 +43,7 @@ pub(crate) use model::{BulkReference, Source};
 use model::{Reader, Stand};
 
 const JSON_MODEL_RULE: &str = "intrinsic-wsi-dicom-json-model";
+const JSON_MODEL_CITATION: &str = concat!("DICOM PS3.18 ", dicom_edition!(), " Annex F");
 const JSON_BULKDATA_RULE: &str = "intrinsic-wsi-dicom-json-bulkdata";
 /// Distinct BulkDataURIs one document may have fetched.
 const MAX_BULK_FETCHES: usize = 64;
@@ -116,22 +118,16 @@ pub fn validate_dicom_json_path(
 }
 
 fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Error> {
-    use std::io::Read;
     let file = std::fs::File::open(path).map_err(|err| Error::Validation {
         reason: format!("cannot open {}: {err}", path.display()),
     })?;
-    let mut bytes = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
+    read_at_most(file, max_bytes)
         .map_err(|err| Error::Validation {
             reason: format!("cannot read {}: {err}", path.display()),
-        })?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(Error::Validation {
+        })?
+        .ok_or_else(|| Error::Validation {
             reason: format!("{} exceeds max_input_bytes={max_bytes}", path.display()),
-        });
-    }
-    Ok(bytes)
+        })
 }
 
 /// The fetched Values by BulkDataURI, and the URIs that could not be fetched.
@@ -259,11 +255,7 @@ pub(crate) fn read_json_data_sets(
     }
     let summary = (!violations.is_empty()).then(|| {
         violations
-            .check(
-                Path::new(""),
-                JSON_MODEL_RULE,
-                &format!("DICOM {}", cite("Annex F")),
-            )
+            .check(Path::new(""), JSON_MODEL_RULE, JSON_MODEL_CITATION)
             .message
     });
     Ok((objects, summary))
@@ -339,7 +331,7 @@ fn instance_uid<'j>(members: &'j [(String, Json<'_>)]) -> Option<&'j str> {
         return None;
     };
     match values.as_slice() {
-        [Json::String(uid)] => Some(uid.trim_end_matches(['\0', ' '])),
+        [Json::String(uid)] => Some(unpadded(uid)),
         _ => None,
     }
 }
@@ -491,13 +483,7 @@ fn document_check(parsed: &Json<'_>, run: &JsonRun<'_>) -> Option<ValidationChec
             cite("10.4.4")
         )),
     }
-    (!document.is_empty()).then(|| {
-        document.check(
-            &run.label,
-            JSON_MODEL_RULE,
-            &format!("DICOM {}", cite("Annex F")),
-        )
-    })
+    (!document.is_empty()).then(|| document.check(&run.label, JSON_MODEL_RULE, JSON_MODEL_CITATION))
 }
 
 /// Which BulkDataURI Values the checks saw, and which only as stand-ins.
@@ -507,7 +493,7 @@ fn bulk_check(label: &Path, bulk: &[BulkReference], run: &JsonRun<'_>) -> Option
     }
     let missing: Vec<&BulkReference> = bulk
         .iter()
-        .filter(|reference| !reference.pixel_data && !run.fetched.contains_key(&reference.uri))
+        .filter(|reference| reference.unresolved(run.fetched))
         .collect();
     if missing.is_empty() {
         return Some(intrinsic_check(

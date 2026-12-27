@@ -1,5 +1,3 @@
-//! What a DICOMweb conformance run reports.
-
 use serde::Serialize;
 
 use crate::ValidationReport;

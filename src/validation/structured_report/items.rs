@@ -15,7 +15,7 @@ use super::tree::{At, Tree};
 use super::{Findings, CITATION};
 use crate::validation::disclosure::Nesting;
 use crate::validation::image_semantics::{integer, integers, multiplicity, numbers, strings};
-use crate::validation::iod::{items, string_value};
+use crate::validation::iod::{items, string_value, unpadded};
 
 /// The largest Icon Image (Table C.18.4-1).
 const MAX_ICON: i64 = 128;
@@ -55,7 +55,7 @@ fn text_value(object: &InMemDicomObject, at: At<'_, '_>, findings: &mut Findings
     else {
         return;
     };
-    let text = text.trim_end_matches([' ', '\0']);
+    let text = unpadded(&text);
     let characters: Vec<char> = text.chars().collect();
     let offending = characters.iter().enumerate().find(|(position, character)| {
         let previous = position.checked_sub(1).map(|before| characters[before]);

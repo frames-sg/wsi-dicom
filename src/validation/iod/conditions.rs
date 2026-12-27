@@ -10,6 +10,7 @@ use dicom_core::Tag;
 use dicom_dictionary_std::{tags, uids};
 use dicom_object::InMemDicomObject;
 
+use super::codes::{code_identifier, is_code, non_human_species};
 use super::scope::{
     absent, forbidden_if, has, has_value, integer_value, is_private, items, permitted_only_if,
     present, required_if, string_value, tag_values, value_in, Otherwise, Requirement, Scope, Tri,
@@ -275,7 +276,7 @@ pub(super) fn evaluate(id: C, scope: &Scope<'_>) -> Requirement {
             let orientation_absent = !has(root, tags::PATIENT_ORIENTATION_CODE_SEQUENCE);
             let listed = scope
                 .sop_class()
-                .is_some_and(|uid| PATIENT_POSITION_SOP_CLASSES.contains(&uid.as_str()));
+                .is_some_and(|uid| PATIENT_POSITION_SOP_CLASSES.contains(&uid));
             match (listed, orientation_absent) {
                 (true, true) => Requirement::Required,
                 (false, true) => Requirement::Optional,
@@ -285,6 +286,9 @@ pub(super) fn evaluate(id: C, scope: &Scope<'_>) -> Requirement {
         // "Required if the Patient is a non-human organism and the anatomical Frame of Reference
         // is not bipedal. May be present otherwise."
         C::AnatomicalOrientationType_a42424 => required_if(non_human(root), MayBePresent),
+
+        // The object does not record where its Conceptual Volume UID was issued.
+        C::OriginatingSOPInstanceReferenceSequence_c21691 => required_if(Tri::Unknown, NotPresent),
 
         // ---- Table 10-9 Request Attributes Macro ----
         // "Required if procedure was scheduled. May be present otherwise."
@@ -301,6 +305,10 @@ pub(super) fn evaluate(id: C, scope: &Scope<'_>) -> Requirement {
         C::TextValue_6d4c4e => value_type(item, &["TEXT"]),
         C::ConceptCodeSequence_52aed2 => value_type(item, &["CODE"]),
         C::NumericValue_8073ae => value_type(item, &["NUMERIC"]),
+        C::NumericValueQualifierCodeSequence_38f102 => required_if(
+            (has(item, tags::NUMERIC_VALUE) && !has_value(item, tags::NUMERIC_VALUE)).into(),
+            NotPresent,
+        ),
         C::ReferencedSOPSequence_fabd0b => value_type(item, &["COMPOSITE", "IMAGE", "WAVEFORM"]),
         // "Required if Numeric Value has insufficient precision to represent the value [a
         // rational value] as a string. May be present otherwise."
@@ -608,24 +616,18 @@ pub(super) fn evaluate(id: C, scope: &Scope<'_>) -> Requirement {
         // ---- Table C.7-22a Palette Color Lookup Table Module ----
         // "Required if segmented data is NOT used in an Image IOD or Section A.58, or if the IOD
         // is a Presentation State IOD or Segmentation IOD."
-        C::RedPaletteColorLookupTableData_219a0b => {
+        C::RedPaletteColorLookupTableData_2395e9 => {
             required_if((!segmented_palette(item)).into(), NotPresent)
         }
         // "Required if segmented data is used in an Image IOD or Section A.58; shall not be
         // present in a Presentation State IOD or Segmentation IOD."
-        C::SegmentedRedPaletteColorLookupTableData_2d20ab => {
+        C::SegmentedRedPaletteColorLookupTableData_2aecd9 => {
             required_if(segmented_palette(item).into(), NotPresent)
         }
 
         // ---- Table C.12-1 SOP Common Module ----
         // "Required if an expanded or replacement character set is used."
-        C::SpecificCharacterSet_2f5b10 => {
-            if has(item, tags::SPECIFIC_CHARACTER_SET) {
-                Requirement::Undeterminable
-            } else {
-                required_if(non_default_characters(root).into(), NotPresent)
-            }
-        }
+        C::SpecificCharacterSet_2f5b10 => specific_character_set(item, root),
         // "Required if Coding Scheme is registered."
         C::CodingSchemeRegistry_fc29b3 => required_if(Tri::Unknown, NotPresent),
         // "Required if Coding Scheme is identified by an ISO 8824 object identifier compatible
@@ -980,8 +982,8 @@ pub(super) fn evaluate(id: C, scope: &Scope<'_>) -> Requirement {
         C::ReferencedImageSequence_89465a => required_if(coordinates_2d(root), MayBePresent),
         // "Required if Annotation Coordinate Type (006A,0001) is 3D."
         C::AnnotationAppliesToAllZPlanes_867724 => required_if(coordinates_3d(root), NotPresent),
-        // "Required if Annotation Generation Type (006A,0007) is AUTOMATIC or SEMIAUTOMATIC."
-        C::AnnotationGroupAlgorithmIdentificationSequence_671dca => required_if(
+        // "Required if Annotation Group Generation Type (006A,0007) is AUTOMATIC or SEMIAUTOMATIC."
+        C::AnnotationGroupAlgorithmIdentificationSequence_906465 => required_if(
             value_in(
                 item,
                 tags::ANNOTATION_GROUP_GENERATION_TYPE,
@@ -1370,8 +1372,8 @@ pub(super) fn evaluate(id: C, scope: &Scope<'_>) -> Requirement {
 
         // ---- Tables F.5-x Record Selection Keys ----
         // "Required if an extended or replacement character set is used in one of the
-        // Keys." As for the SOP Common Module, a present Value is not judged.
-        C::SpecificCharacterSet_ebd0ce => item_character_set(item),
+        // Keys." The Keys are the Item's own.
+        C::SpecificCharacterSet_ebd0ce => specific_character_set(item, item),
         // "Required if Verification Flag (0040,A493) is VERIFIED." (Also Verifying
         // Observer Sequence of Table C.17-2.)
         C::VerifyingObserverSequence_bea66d => required_if(
@@ -1426,7 +1428,7 @@ pub(super) fn evaluate(id: C, scope: &Scope<'_>) -> Requirement {
         | C::GeneralMatchingSequence_e9665b => required_if(Tri::Unknown, NotPresent),
         // "Required if Attributes within the Sequence Item use an expanded or
         // replacement character set."
-        C::SpecificCharacterSet_00ceec => item_character_set(item),
+        C::SpecificCharacterSet_00ceec => specific_character_set(item, item),
         // "Required if Extended Matching Mechanisms (0008,040F) includes Value
         // TIMEZONE_ADJUST."
         C::TimezoneOffsetFromUTC_68b8ba => required_if(
@@ -1717,14 +1719,16 @@ fn includes_value(item: &InMemDicomObject, tag: Tag, value: &str) -> Tri {
     )
 }
 
-/// Specific Character Set of an Item that holds its own Keys: required when
-/// a text Value uses a character outside the default repertoire; a present
-/// Value is not judged, as for the SOP Common Module.
-fn item_character_set(item: &InMemDicomObject) -> Requirement {
+/// Specific Character Set of `item`, which governs the text of `governed`
+/// (the whole Data Set for the SOP Common Module, the Item itself for one
+/// that holds its own Keys): required when a text Value there uses a
+/// character outside the default repertoire; a present Value is not judged.
+fn specific_character_set(item: &InMemDicomObject, governed: &InMemDicomObject) -> Requirement {
     if has(item, tags::SPECIFIC_CHARACTER_SET) {
         Requirement::Undeterminable
     } else {
-        required_if(non_default_characters(item).into(), NotPresent)
+        let extended = super::values::any_text(governed, |text| !text.is_ascii());
+        required_if(extended.into(), NotPresent)
     }
 }
 
@@ -1789,33 +1793,10 @@ fn applies(condition: Tri) -> Requirement {
     required_if(condition, MayBePresent)
 }
 
-/// Homo sapiens in Patient Species Code Sequence (CID 7454), with its legacy
-/// SNOMED-RT and NCBI Taxonomy identifiers.
-const HOMO_SAPIENS: [(&str, &str); 3] = [
-    ("SCT", "337915000"),
-    ("SRT", "L-85B00"),
-    ("NCBITaxon", "9606"),
-];
-
 /// Whether the Patient is a non-human organism, as its Patient Species Code
-/// Sequence states: Homo sapiens is human and any other species is not.
-/// Without a coded species nothing encoded states it, since a Patient Species
-/// Description is free text.
+/// Sequence states (`non_human_species`); unknown without a coded species.
 fn non_human(root: &InMemDicomObject) -> Tri {
-    let Some(species) = items(root, tags::PATIENT_SPECIES_CODE_SEQUENCE).first() else {
-        return Tri::Unknown;
-    };
-    match (
-        string_value(species, tags::CODING_SCHEME_DESIGNATOR, 1),
-        code_identifier(species),
-    ) {
-        (Some(scheme), Some(value)) => {
-            Tri::from(!HOMO_SAPIENS.iter().any(|(human_scheme, human_value)| {
-                *human_scheme == scheme && *human_value == value
-            }))
-        }
-        _ => Tri::Unknown,
-    }
+    non_human_species(root).map_or(Tri::Unknown, Tri::from)
 }
 
 fn value_type(item: &InMemDicomObject, values: &[&str]) -> Requirement {
@@ -1834,17 +1815,6 @@ fn retrieval(item: &InMemDicomObject, own: Tag) -> Requirement {
     .filter(|tag| *tag != own)
     .all(|tag| !has(item, tag));
     required_if(others_absent.into(), MayBePresent)
-}
-
-/// The coded entry's identifier, from whichever of the three Attributes holds it.
-fn code_identifier(item: &InMemDicomObject) -> Option<String> {
-    [
-        tags::CODE_VALUE,
-        tags::LONG_CODE_VALUE,
-        tags::URN_CODE_VALUE,
-    ]
-    .into_iter()
-    .find_map(|tag| string_value(item, tag, 1))
 }
 
 pub(super) fn is_urn_or_url(value: &str) -> bool {
@@ -1869,10 +1839,11 @@ fn code_value_fits_short_form(item: &InMemDicomObject) -> Tri {
 
 /// Whether the first Item of `sequence` is the coded concept (`value`, `scheme`).
 fn code_is(item: &InMemDicomObject, sequence: Tag, value: &str, scheme: &str) -> Tri {
-    Tri::from(items(item, sequence).first().is_some_and(|code| {
-        string_value(code, tags::CODE_VALUE, 1).as_deref() == Some(value)
-            && string_value(code, tags::CODING_SCHEME_DESIGNATOR, 1).as_deref() == Some(scheme)
-    }))
+    Tri::from(
+        items(item, sequence)
+            .first()
+            .is_some_and(|code| is_code(code, scheme, value)),
+    )
 }
 
 fn any_laterality(scope: &Scope<'_>) -> bool {
@@ -1945,11 +1916,6 @@ fn segmented_palette(item: &InMemDicomObject) -> bool {
     .any(|tag| has(item, tag))
 }
 
-/// Whether any text Value uses a character outside the default repertoire.
-fn non_default_characters(root: &InMemDicomObject) -> bool {
-    super::values::any_text(root, |text| !text.is_ascii())
-}
-
 fn references_instances(root: &InMemDicomObject) -> bool {
     root.iter().any(|element| {
         let tag = element.header().tag;
@@ -1988,11 +1954,7 @@ fn private_creator_required(item: &InMemDicomObject, pointer: Tag) -> Requiremen
 }
 
 fn sop_class_in(scope: &Scope<'_>, classes: &[&str]) -> Tri {
-    Tri::from(
-        scope
-            .sop_class()
-            .is_some_and(|uid| classes.contains(&uid.as_str())),
-    )
+    Tri::from(scope.sop_class().is_some_and(|uid| classes.contains(&uid)))
 }
 
 /// The Segmentation and Ophthalmic alternatives shared by Pixel Spacing and Slice Thickness.
@@ -2083,31 +2045,34 @@ fn patient_positioned(scope: &Scope<'_>) -> bool {
         || has(root, tags::IMAGE_ORIENTATION_PATIENT)
 }
 
-/// "the Frame of Reference is defined in the Slide Coordinate System": false
-/// without a Frame of Reference UID, and unknown when no position, or positions
-/// in both systems, are encoded.
-fn slide_frame_of_reference(scope: &Scope<'_>) -> Tri {
+/// "the Frame of Reference is defined in" one of the two coordinate systems,
+/// whose positions `positioned` finds and the other system's `otherwise`:
+/// false without a Frame of Reference UID, and unknown when no position, or
+/// positions in both systems, are encoded.
+fn frame_of_reference_in(
+    scope: &Scope<'_>,
+    positioned: fn(&Scope<'_>) -> bool,
+    otherwise: fn(&Scope<'_>) -> bool,
+) -> Tri {
     if !has(scope.root, tags::FRAME_OF_REFERENCE_UID) {
         return Tri::False;
     }
-    match (slide_positioned(scope), patient_positioned(scope)) {
+    match (positioned(scope), otherwise(scope)) {
         (true, false) => Tri::True,
         (false, true) => Tri::False,
         _ => Tri::Unknown,
     }
 }
 
+/// "the Frame of Reference is defined in the Slide Coordinate System".
+fn slide_frame_of_reference(scope: &Scope<'_>) -> Tri {
+    frame_of_reference_in(scope, slide_positioned, patient_positioned)
+}
+
 /// "the Frame of Reference is defined in the patient-relative Reference
-/// Coordinate System", read as `slide_frame_of_reference` is.
+/// Coordinate System".
 fn patient_frame_of_reference(scope: &Scope<'_>) -> Tri {
-    if !has(scope.root, tags::FRAME_OF_REFERENCE_UID) {
-        return Tri::False;
-    }
-    match (patient_positioned(scope), slide_positioned(scope)) {
-        (true, false) => Tri::True,
-        (false, true) => Tri::False,
-        _ => Tri::Unknown,
-    }
+    frame_of_reference_in(scope, patient_positioned, slide_positioned)
 }
 
 /// Plane Position (Slide) usage of Tables A.51-2 and A.75-2: required when

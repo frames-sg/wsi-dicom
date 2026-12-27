@@ -525,7 +525,6 @@ impl<'r> TextScanner<'r> {
         }
     }
 
-    /// A two-byte character cut by `by`.
     fn cut_character(&mut self, by: &str) {
         if self.pending.is_some() {
             self.incomplete_character(by);

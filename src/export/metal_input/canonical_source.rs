@@ -1,17 +1,16 @@
 //! Select CPU input before dispatch when strict device decoding is unavailable.
 
-use super::super::cpu_batch::frame_batch_len;
+use super::super::cpu_batch::{frame_batch_len, prepare_cpu_input_batch};
 use super::super::frame_region::OutputFrameRect;
-use super::super::lossless_j2k_cpu::{
-    lossless_j2k_samples_from_prepared_region, prepare_cpu_input_batch,
-};
+use super::super::lossless_j2k_cpu::lossless_j2k_samples_from_prepared_region;
+use super::super::metal_route::source_tile_size;
 use super::super::raw_tile::raw_tile_read_declined;
 use super::{
     empty_metal_tile_run, MetalEncodedTileRun, MetalInputTileReader, MetalInputTileRunRequest,
 };
 use crate::encode::DicomJ2kEncoder;
 use crate::{EncodeBackendPreference, Error};
-use wsi_rs::{Compression, Slide, TileLayout};
+use wsi_rs::{Compression, Slide};
 
 pub(super) fn try_encode_canonical_source(
     slide: &Slide,
@@ -19,18 +18,8 @@ pub(super) fn try_encode_canonical_source(
     encoder: &mut DicomJ2kEncoder,
     request: MetalInputTileRunRequest<'_>,
 ) -> Result<Option<MetalEncodedTileRun>, Error> {
-    let (tile_width, tile_height) = match request.level.tile_layout {
-        TileLayout::Regular {
-            tile_width,
-            tile_height,
-            ..
-        }
-        | TileLayout::WholeLevel {
-            virtual_tile_width: tile_width,
-            virtual_tile_height: tile_height,
-            ..
-        } => (tile_width, tile_height),
-        _ => return Ok(None),
+    let Some((tile_width, tile_height)) = source_tile_size(request.level) else {
+        return Ok(None);
     };
     if tile_width == 0 || tile_height == 0 || request.tile_count == 0 {
         return Ok(None);
@@ -144,6 +133,7 @@ pub(super) fn try_encode_canonical_source(
             request.level,
             request.location,
             &frames,
+            request.tile_size,
             request.tile_size,
             reader.max_prepared_frame_bytes,
         )?;

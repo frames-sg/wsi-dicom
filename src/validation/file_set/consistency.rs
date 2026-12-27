@@ -28,13 +28,6 @@ const REFERENCED_SOP_CLASS: Tag = Tag(0x0004, 0x1510);
 const REFERENCED_SOP_INSTANCE: Tag = Tag(0x0004, 0x1511);
 const REFERENCED_TRANSFER_SYNTAX: Tag = Tag(0x0004, 0x1512);
 const DESCRIPTOR_FILE_ID: Tag = Tag(0x0004, 0x1141);
-/// Segmentation, Label Map Segmentation and Parametric Map Storage: IODs
-/// with an Image IE that PS3.6 does not list as Image Storage.
-const IMAGE_IE_SOP_CLASSES: &[&str] = &[
-    "1.2.840.10008.5.1.4.1.1.66.4",
-    "1.2.840.10008.5.1.4.1.1.66.7",
-    "1.2.840.10008.5.1.4.1.1.30",
-];
 /// The PS3.4 Structured Reporting Storage SOP Classes share this root.
 const SR_SOP_CLASS_ROOT: &str = "1.2.840.10008.5.1.4.1.1.88.";
 const KEY_OBJECT_SELECTION: &str = "1.2.840.10008.5.1.4.1.1.88.59";
@@ -301,15 +294,14 @@ fn check_reference_uids(
 }
 
 /// PS3.3 F.5.4, F.5.25, F.5.26 and F.5.47: the SOP Class each Directory
-/// Record Type of the pathology objects shall be used to reference. An
-/// Image SOP Instance is one of a PS3.6 Image Storage SOP Class or of an IOD
-/// with an Image IE that PS3.6 lists apart (Segmentation, Parametric Map).
+/// Record Type of the pathology objects shall be used to reference. PS3.6
+/// Table A-1 identifies the Image Storage SOP Classes.
 /// Other record types reference objects outside the pathology scope.
 pub(super) fn check_record_class(record: &Record, path: &Path, class: &str, family: &mut Family) {
     let record_type = record.record_type();
     let (allowed, section, what) = match record_type.as_str() {
         "IMAGE" => (
-            is_image_storage_sop_class(class) || IMAGE_IE_SOP_CLASSES.contains(&class),
+            is_image_storage_sop_class(class),
             "F.5.4",
             "an Image SOP Instance",
         ),

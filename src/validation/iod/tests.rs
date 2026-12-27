@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::conditions::evaluate;
 use super::model::{Placement, Usage, ValueMultiplicity};
-use super::scope::{Frame, Requirement, Scope};
+use super::scope::{string_value, Frame, Requirement, Scope};
 use super::tables::{ConditionId as C, EDITION, IODS, SOURCE_SHA256};
 use super::values::{check_value, entry};
 
@@ -44,12 +44,28 @@ fn image(flavor: &str) -> InMemDicomObject {
     )])
 }
 
+/// The SOP Class UID of `root`, which these objects are validated as: none
+/// of them has File Meta Information to name another.
+fn sop_class(root: &InMemDicomObject) -> Option<String> {
+    string_value(root, tags::SOP_CLASS_UID, 1)
+}
+
+/// The top-level scope of `root`, an object validated as `sop_class`.
+fn top<'a>(root: &'a InMemDicomObject, sop_class: Option<&'a str>) -> Scope<'a> {
+    let scope = Scope::top(root, EXPLICIT_VR_LITTLE_ENDIAN);
+    match sop_class {
+        Some(uid) => scope.validated_as(uid),
+        None => scope,
+    }
+}
+
 fn at_root(id: C, root: &InMemDicomObject) -> Requirement {
-    evaluate(id, &Scope::top(root, EXPLICIT_VR_LITTLE_ENDIAN))
+    evaluate(id, &top(root, sop_class(root).as_deref()))
 }
 
 fn in_item(id: C, root: &InMemDicomObject, item: &InMemDicomObject) -> Requirement {
-    let top = Scope::top(root, EXPLICIT_VR_LITTLE_ENDIAN);
+    let sop_class = sop_class(root);
+    let top = top(root, sop_class.as_deref());
     evaluate(id, &top.child(item))
 }
 
@@ -103,6 +119,21 @@ fn image_flavor_conditions_follow_image_type_value_three() {
     // A conditional Enumerated Values list "applies" (Required) or not.
     expect(C::NumberOfFrames_8113e0, &label, Requirement::Required);
     expect(C::NumberOfFrames_8113e0, &volume, Requirement::Optional);
+}
+
+#[test]
+fn numeric_content_requires_a_qualifier_only_for_an_empty_value() {
+    let qualifier = C::NumericValueQualifierCodeSequence_38f102;
+    let mut item = data_set(vec![text(tags::VALUE_TYPE, VR::CS, &["NUMERIC"])]);
+    expect(qualifier, &item, Requirement::Forbidden);
+    item.put(DataElement::new(
+        tags::NUMERIC_VALUE,
+        VR::DS,
+        PrimitiveValue::Empty,
+    ));
+    expect(qualifier, &item, Requirement::Required);
+    item.put(text(tags::NUMERIC_VALUE, VR::DS, &["0"]));
+    expect(qualifier, &item, Requirement::Forbidden);
 }
 
 #[test]
@@ -296,6 +327,105 @@ fn a_coded_species_decides_whether_the_patient_is_non_human() {
     }
 }
 
+/// `non_human_species`, which the conditions and the veterinary Patient's
+/// Name rule (PS3.5 6.2) share.
+#[test]
+fn a_species_of_any_coding_scheme_but_homo_sapiens_is_non_human() {
+    use super::codes::non_human_species;
+    let species = |elements: Vec<InMemElement>| {
+        data_set(vec![sequence(
+            tags::PATIENT_SPECIES_CODE_SEQUENCE,
+            vec![data_set(elements)],
+        )])
+    };
+    let coded = |identifier: Tag, scheme: &str, value: &str| {
+        species(vec![
+            text(identifier, VR::SH, &[value]),
+            text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, &[scheme]),
+        ])
+    };
+    for (scheme, value) in [
+        ("SCT", "337915000"),
+        // The SNOMED-RT identifier CID 7454 lists for 337915000.
+        ("SRT", "L-85003"),
+        ("SRT", "L-85B00"),
+        ("NCBITaxon", "9606"),
+    ] {
+        let human = coded(tags::CODE_VALUE, scheme, value);
+        assert_eq!(non_human_species(&human), Some(false), "{scheme} {value}");
+        expect(
+            C::PatientBreedCodeSequence_878016,
+            &human,
+            Requirement::Forbidden,
+        );
+    }
+    for animal in [
+        coded(tags::CODE_VALUE, "SCT", "448771007"),
+        coded(tags::CODE_VALUE, "NCBITaxon", "9615"),
+        coded(tags::CODE_VALUE, "99VET", "DOG"),
+        // A human identifier under another scheme's designator is not that code.
+        coded(tags::CODE_VALUE, "NCBITaxon", "337915000"),
+        coded(tags::LONG_CODE_VALUE, "99VET", "CANIS-LUPUS-FAMILIARIS"),
+        coded(tags::URN_CODE_VALUE, "99VET", "urn:example:dog"),
+    ] {
+        assert_eq!(non_human_species(&animal), Some(true), "{animal:?}");
+        expect(
+            C::PatientBreedCodeSequence_878016,
+            &animal,
+            Requirement::Required,
+        );
+    }
+    for unstated in [
+        data_set(vec![]),
+        species(vec![]),
+        species(vec![text(tags::CODE_VALUE, VR::SH, &["448771007"])]),
+        species(vec![text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, &["SCT"])]),
+    ] {
+        assert_eq!(non_human_species(&unstated), None, "{unstated:?}");
+        expect(
+            C::PatientBreedCodeSequence_878016,
+            &unstated,
+            Requirement::Undeterminable,
+        );
+    }
+}
+
+/// A condition on a coded value reads the code from whichever of Code Value,
+/// Long Code Value and URN Code Value carries its identifier; which of them
+/// should is the representation check's finding (PS3.3 8.1).
+#[test]
+fn a_condition_on_a_code_reads_any_code_value_attribute() {
+    let root = data_set(vec![]);
+    let category = |identifier: Tag, vr: VR, value: &str| {
+        data_set(vec![sequence(
+            tags::SEX_PARAMETERS_FOR_CLINICAL_USE_CATEGORY_CODE_SEQUENCE,
+            vec![data_set(vec![
+                text(identifier, vr, &[value]),
+                text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, &["DCM"]),
+            ])],
+        )])
+    };
+    for (identifier, vr) in [
+        (tags::CODE_VALUE, VR::SH),
+        (tags::LONG_CODE_VALUE, VR::UC),
+        (tags::URN_CODE_VALUE, VR::UR),
+    ] {
+        // (131232, DCM, "Specified") requires the comment; another code does not.
+        expect_in_item(
+            C::SexParametersForClinicalUseCategoryComment_c0a125,
+            &root,
+            &category(identifier, vr, "131232"),
+            Requirement::Required,
+        );
+        expect_in_item(
+            C::SexParametersForClinicalUseCategoryComment_c0a125,
+            &root,
+            &category(identifier, vr, "131230"),
+            Requirement::Optional,
+        );
+    }
+}
+
 #[test]
 fn code_sequence_identifier_conditions_partition_code_values() {
     let root = data_set(vec![]);
@@ -401,7 +531,8 @@ fn frame_conditions_read_this_frame_and_the_sop_class() {
         ])
     };
     let evaluate_in_frame = |root: &InMemDicomObject, shared: &InMemDicomObject| {
-        let top = Scope::top(root, EXPLICIT_VR_LITTLE_ENDIAN);
+        let sop_class = sop_class(root);
+        let top = top(root, sop_class.as_deref());
         let item = data_set(vec![]);
         let scope = top.frame_item(
             &item,
@@ -504,7 +635,7 @@ fn iod(section: &str) -> &'static super::model::Iod {
 
 #[test]
 fn tables_cover_the_iod_module_and_functional_group_tables() {
-    assert_eq!(EDITION, "2026d");
+    assert_eq!(EDITION, "2026e");
     let wsi = iod("A.32.8");
     assert_eq!(wsi.modules.len(), 27);
     assert_eq!(wsi.functional_groups.len(), 9);
@@ -738,6 +869,24 @@ fn frames_of_reference_are_slide_or_patient_by_the_positions_encoded() {
         &patient,
         Requirement::Forbidden,
     );
+    // Positions in both systems leave the Frame of Reference undetermined;
+    // without a Frame of Reference UID it is defined in neither.
+    let plane_orientation = || sequence(tags::PLANE_ORIENTATION_SEQUENCE, vec![data_set(vec![])]);
+    let both = shared_groups(
+        vec![
+            plane_orientation(),
+            sequence(tags::PLANE_POSITION_SLIDE_SEQUENCE, vec![data_set(vec![])]),
+        ],
+        vec![frame_of_reference()],
+    );
+    let without_uid = shared_groups(vec![plane_orientation()], vec![]);
+    for id in [
+        C::FgPlanePositionPatient_183b05,
+        C::FgPlanePositionSlide_c1ecaa,
+    ] {
+        expect(id, &both, Requirement::Undeterminable);
+        expect(id, &without_uid, Requirement::Forbidden);
+    }
     // A patient Frame of Reference orients the image, so Patient Orientation
     // is not required.
     expect(
@@ -1002,21 +1151,14 @@ fn unknown_vr_stands_in_for_a_short_vr_whose_value_exceeds_65534_bytes() {
             dicom_core::Length(length),
             PrimitiveValue::U8(vec![b'A'; length as usize].into()),
         )]);
-        let (mut vr_vm, mut format) = (
-            super::report::Family::default(),
-            super::report::Family::default(),
-        );
-        super::values::ValueChecks {
-            vr_vm: &mut vr_vm,
-            format: &mut format,
-            advisories: &mut super::report::Advisories::default(),
-            encoding: super::values::Encoding {
-                explicit_vr: true,
-                extended_characters: false,
-            },
-        }
-        .data_set(&object, "", 0);
-        vr_vm
+        let mut findings = super::report::Findings::default();
+        let encoding = super::values::Encoding {
+            explicit_vr: true,
+            extended_characters: false,
+        };
+        super::values::ValueChecks::new(&mut findings, encoding).data_set(&object);
+        findings
+            .vr_vm
             .check(std::path::Path::new(""), "vr-vm", "PS3.6")
             .status
     };
@@ -1564,4 +1706,38 @@ fn content_item_macros_follow_the_value_type() {
         &cell("UC", vec![]),
         Requirement::Forbidden,
     );
+}
+
+#[test]
+fn specific_character_set_is_required_by_text_outside_the_default_repertoire() {
+    let named = |name: &str| data_set(vec![text(tags::PATIENT_NAME, VR::PN, &[name])]);
+    let plain = named("Muller^Anna");
+    let extended = named("Müller^Anna");
+    let declared = data_set(vec![
+        text(tags::SPECIFIC_CHARACTER_SET, VR::CS, &["ISO_IR 100"]),
+        text(tags::PATIENT_NAME, VR::PN, &["Müller^Anna"]),
+    ]);
+    // SOP Common Module: the text of the whole Data Set decides, wherever the
+    // condition is evaluated, and a Value already present is not judged.
+    let sop_common = C::SpecificCharacterSet_2f5b10;
+    expect(sop_common, &plain, Requirement::Forbidden);
+    expect(sop_common, &extended, Requirement::Required);
+    expect(sop_common, &declared, Requirement::Undeterminable);
+    expect_in_item(sop_common, &extended, &plain, Requirement::Required);
+    expect_in_item(sop_common, &plain, &extended, Requirement::Forbidden);
+    expect_in_item(
+        sop_common,
+        &extended,
+        &declared,
+        Requirement::Undeterminable,
+    );
+    // An Item that holds its own Keys: its own text decides.
+    for keys in [
+        C::SpecificCharacterSet_ebd0ce,
+        C::SpecificCharacterSet_00ceec,
+    ] {
+        expect_in_item(keys, &extended, &plain, Requirement::Forbidden);
+        expect_in_item(keys, &plain, &extended, Requirement::Required);
+        expect_in_item(keys, &plain, &declared, Requirement::Undeterminable);
+    }
 }

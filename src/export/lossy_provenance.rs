@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use dicom_core::Tag;
+use dicom_core::{header::Header, Tag};
 use dicom_dictionary_std::tags;
 use dicom_object::DefaultDicomObject;
 
@@ -8,13 +8,14 @@ use wsi_rs::{Compression, Slide, SourceEncoding};
 
 use crate::coordinate::InstanceCoordinate;
 use crate::lossy::{
-    lossy_method_for_compression, uncompressed_pixel_bytes, LossyCompressionHistory,
+    lossy_method_for_compression, uncompressed_pixel_bytes, LossyCompressionAccumulator,
+    LossyCompressionHistory,
 };
 use crate::Error;
 
 /// Every attribute read from a source header precedes this tag, so the
 /// Per-Frame Functional Groups and Pixel Data are never parsed.
-const HEADER_END: Tag = Tag(0x0028, 0x2115);
+const HEADER_END: Tag = Tag(0x0048, 0x0304);
 
 /// Lossy history the source declares in its DICOM Lossy Image Compression
 /// attributes, or else the codec a reader reports for the level (Zeiss JPEG
@@ -37,6 +38,24 @@ pub(super) fn source_lossy_history(
             message: format!("level {} encoding: {source}", coordinate.level_idx),
         })?;
     reported_level_history(encoding)
+}
+
+/// Lossy history of an exported instance: the stages its source declares,
+/// or else the ones observed in its source frames, followed by the stages
+/// this export's own lossy encodes added.
+pub(super) fn instance_lossy_history(
+    declared: LossyCompressionHistory,
+    observed_source: LossyCompressionAccumulator,
+    target: LossyCompressionAccumulator,
+) -> Result<LossyCompressionHistory, Error> {
+    let observed = observed_source.into_history()?;
+    let mut history = if declared.is_empty() {
+        observed
+    } else {
+        declared
+    };
+    history.append(target.into_history()?);
+    Ok(history)
 }
 
 /// Lossy history for an associated source image: the declared history of the
@@ -115,10 +134,11 @@ fn dicom_source_paths(slide: &Slide, source: Source<'_>) -> Result<Option<Vec<Pa
 /// stages, so they must name the same methods; each stage's ratio is combined
 /// over the parts, weighted by their decoded size.
 fn declared_lossy_history_for_parts(paths: &[PathBuf]) -> Result<LossyCompressionHistory, Error> {
+    let mut level_optical_path = None;
     let parts = paths
         .iter()
         .map(|path| {
-            let header = read_dicom_header(path)?;
+            let header = read_dicom_header(path, &mut level_optical_path)?;
             let history = declared_lossy_history(&header, path)?;
             Ok((path.as_path(), header, history))
         })
@@ -213,8 +233,11 @@ pub(super) fn reported_encoding_history(
     }
 }
 
-fn read_dicom_header(path: &Path) -> Result<DefaultDicomObject, Error> {
-    dicom_object::OpenFileOptions::new()
+fn read_dicom_header(
+    path: &Path,
+    level_optical_path: &mut Option<String>,
+) -> Result<DefaultDicomObject, Error> {
+    let mut header = dicom_object::OpenFileOptions::new()
         .read_until(HEADER_END)
         .open_file(path)
         .map_err(|err| Error::Metadata {
@@ -222,7 +245,51 @@ fn read_dicom_header(path: &Path) -> Result<DefaultDicomObject, Error> {
                 "cannot read source DICOM {} while preserving lossy compression history: {err}",
                 path.display()
             ),
-        })
+        })?;
+    // The pinned DICOM source reader exposes one optical path per pixel matrix.
+    // Number of Optical Paths is optional for sparse images, so inspect the sequence too.
+    let paths = header
+        .get(tags::OPTICAL_PATH_SEQUENCE)
+        .and_then(|element| element.items())
+        .unwrap_or_default();
+    let declared = header
+        .get(tags::NUMBER_OF_OPTICAL_PATHS)
+        .map(|element| element.to_int::<u32>())
+        .transpose()
+        .map_err(|err| Error::Metadata {
+            reason: format!(
+                "invalid Number of Optical Paths in {}: {err}",
+                path.display()
+            ),
+        })?
+        .unwrap_or(0);
+    if paths.len() > 1 || declared > 1 {
+        return Err(Error::Unsupported {
+            reason: format!("source DICOM {} contains multiple optical paths; this reader can export only a single optical path", path.display()),
+        });
+    }
+    if let Some(id) = paths
+        .first()
+        .and_then(|item| item.get(tags::OPTICAL_PATH_IDENTIFIER))
+    {
+        let id = id.to_str().map_err(|err| Error::Metadata {
+            reason: format!(
+                "invalid Optical Path Identifier in {}: {err}",
+                path.display()
+            ),
+        })?;
+        match level_optical_path {
+            Some(previous) if previous.as_str() != id => return Err(Error::Unsupported {
+                reason: "source DICOM level parts declare different optical paths; this reader combines them into one pixel matrix".into(),
+            }),
+            None => *level_optical_path = Some(id.into_owned()),
+            _ => {}
+        }
+    }
+    // Parts remain in memory while their compression ratios are combined.
+    // Release specimen and optical path metadata, including ICC profiles, now.
+    header.retain(|element| element.tag() <= tags::LOSSY_IMAGE_COMPRESSION_METHOD);
+    Ok(header)
 }
 
 /// The stages a header declares with Lossy Image Compression "01"; empty for
@@ -495,6 +562,34 @@ mod tests {
             );
             assert!(error.contains("part-1.dcm"), "{error}");
         }
+    }
+
+    #[test]
+    fn split_instances_with_different_optical_paths_cannot_share_an_output_matrix() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        for id in ["A", "B"] {
+            let path = dir.path().join(format!("{id}.dcm"));
+            write_declared_history_source(&path, &[4.0]);
+            let mut object = dicom_object::open_file(&path).unwrap();
+            let item = InMemDicomObject::from_element_iter([DataElement::new(
+                tags::OPTICAL_PATH_IDENTIFIER,
+                VR::SH,
+                id,
+            )]);
+            object.put(DataElement::new(
+                tags::OPTICAL_PATH_SEQUENCE,
+                VR::SQ,
+                dicom_core::value::DataSetSequence::from(vec![item]),
+            ));
+            object.write_to_file(&path).unwrap();
+            paths.push(path);
+        }
+        let error = declared_lossy_history_for_parts(&paths).unwrap_err();
+        assert!(
+            error.to_string().contains("different optical paths"),
+            "{error}"
+        );
     }
 
     #[test]

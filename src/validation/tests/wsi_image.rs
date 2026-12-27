@@ -135,6 +135,54 @@ fn wsi_image_constraints_fail_their_violations() {
     }
 }
 
+/// A message names the Shared Functional Groups Sequence Item it found a
+/// violation in by that Item's own number, also where the Sequence holds
+/// more Items than the one it may.
+#[test]
+fn a_violation_names_the_shared_functional_groups_item_it_lies_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = edited_wsi(tmp.path(), "second-shared-item", |object| {
+        let shared = object
+            .take(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE)
+            .unwrap();
+        let mut second = shared.items().unwrap()[0].clone();
+        first_item(
+            &mut second,
+            tags::WHOLE_SLIDE_MICROSCOPY_IMAGE_FRAME_TYPE_SEQUENCE,
+            |item| {
+                item.put(DataElement::new(
+                    tags::FRAME_TYPE,
+                    VR::CS,
+                    PrimitiveValue::Strs(
+                        ["ORIGINAL", "PRIMARY", "VOLUME"]
+                            .map(String::from)
+                            .into_iter()
+                            .collect(),
+                    ),
+                ));
+            },
+        );
+        let items = vec![shared.items().unwrap()[0].clone(), second];
+        object.put(DataElement::new(
+            tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE,
+            VR::SQ,
+            DataSetSequence::from(items),
+        ));
+    });
+    let (status, message) = rule_result(&path, WSI_IMAGE);
+    assert_eq!(status, ValidationStatus::Failed, "{message}");
+    assert!(
+        message.contains(
+            "Shared Functional Groups Sequence[2] > Frame Type (0008,9007) has 3 Values; exactly four are required"
+        ),
+        "{message}"
+    );
+    assert!(
+        !message.contains("Shared Functional Groups Sequence[1] > Frame Type"),
+        "{message}"
+    );
+}
+
 /// The one-row exception of PS3.3 10.7.1.3 is judged on the Total Pixel
 /// Matrix, not on the Frame.
 #[test]

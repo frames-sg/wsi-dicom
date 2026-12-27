@@ -13,14 +13,13 @@ use super::identity::{
     clinical_identity, specimen_identities, ClinicalIdentity, IssuerIdentity, SpecimenIdentity,
 };
 use super::series_set::{self, SeriesFacts};
-use super::{iod_of, rule_check, VL_WSI};
+use super::{iod_of, rule_check, IDENTITY_SET_RULE, SLIDE_COORDINATE_RULE, VL_WSI};
 use crate::uid::is_valid_dicom_uid;
 use crate::validation::disclosure::shown;
 use crate::validation::iod::dicom_edition;
 use crate::validation::{intrinsic_check, ValidationProfile};
 
 pub(super) const SPECIMEN_SET_RULE: &str = "intrinsic-wsi-dicom-specimen-uid-set";
-const IDENTITY_SET_RULE: &str = "intrinsic-wsi-dicom-identity-set";
 const PYRAMID_GEOMETRY_RULE: &str = "intrinsic-wsi-dicom-pyramid-geometry";
 const SOURCE_RELATIONSHIP_RULE: &str = "intrinsic-wsi-dicom-source-relationship";
 const CLINICAL_IDENTITY_SET_RULE: &str = "intrinsic-wsi-dicom-clinical-identity-set";
@@ -209,7 +208,7 @@ fn run_slide_coordinate_set_check(corpus: &WsiConformanceCorpus) -> Option<Valid
     compared.then(|| {
         rule_check(
             Path::new(""),
-            "intrinsic-wsi-dicom-slide-coordinate-system",
+            SLIDE_COORDINATE_RULE,
             concat!("DICOM PS3.3 ", dicom_edition!(), " C.8.12.14"),
             failure.map_or(Ok(()), Err),
         )

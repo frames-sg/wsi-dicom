@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use wsi_rs::Slide;
 
-use super::super::cpu_batch::frame_batch_len;
+use super::super::cpu_batch::{frame_batch_len, prepare_cpu_input_batch};
 use super::super::j2k_policy::{
     lossless_j2k_auto_route_probe_frames, LOSSLESS_J2K_AUTO_PARTIAL_GPU_MIN_FRAMES,
     LOSSLESS_J2K_AUTO_ROUTE_PROBE_DEVICE_CHUNK_FRAMES, LOSSLESS_J2K_AUTO_ROUTE_SPEEDUP_DENOMINATOR,
@@ -11,7 +11,7 @@ use super::super::j2k_policy::{
 use super::super::jpeg_baseline::JpegBaselineFrameLocation;
 use super::super::lossless_j2k_cpu::{
     encode_prepared_lossless_j2k_cpu_batch, lossless_j2k_samples_from_prepared_region,
-    prepare_cpu_input_batch, LosslessJ2kCpuBatchSettings,
+    LosslessJ2kCpuBatchSettings,
 };
 use super::super::lossless_j2k_plan::LosslessJ2kPlannedFrame;
 use super::super::route_cache::AutoLosslessJ2kRouteDecision;
@@ -35,6 +35,42 @@ pub(in crate::export) struct CpuEncodedTileRun {
     pub(in crate::export) tiles: Vec<(Result<EncodedDicomJ2kFrame, Error>, PixelProfile)>,
     pub(in crate::export) input_decode_duration: Duration,
     pub(in crate::export) compose_duration: Duration,
+}
+
+impl CpuEncodedTileRun {
+    fn with_capacity(frames: usize) -> Self {
+        Self {
+            wall_duration: Duration::ZERO,
+            decision_wall_duration: Duration::ZERO,
+            decision_frames: 0,
+            gpu_encode_batches: 0,
+            gpu_encode_stats: Default::default(),
+            tiles: Vec::with_capacity(frames),
+            input_decode_duration: Duration::ZERO,
+            compose_duration: Duration::ZERO,
+        }
+    }
+
+    /// Adds the timings of one batch of `frames` frames; only a batch after
+    /// the warm-up counts towards the route decision.
+    fn record_batch(
+        &mut self,
+        frames: usize,
+        wall_duration: Duration,
+        decision_batch: bool,
+        input_decode_duration: Duration,
+        compose_duration: Duration,
+    ) {
+        self.wall_duration = self.wall_duration.saturating_add(wall_duration);
+        if decision_batch {
+            self.decision_wall_duration = self.decision_wall_duration.saturating_add(wall_duration);
+            self.decision_frames = self.decision_frames.saturating_add(frames);
+        }
+        self.input_decode_duration = self
+            .input_decode_duration
+            .saturating_add(input_decode_duration);
+        self.compose_duration = self.compose_duration.saturating_add(compose_duration);
+    }
 }
 
 pub(in crate::export) struct AutoMetalInputProbeRun {
@@ -100,8 +136,22 @@ impl AutoMetalInputProbeState {
         self.totals.selected_route()
     }
 
-    fn take_partial_gpu_encoder(&mut self) -> Option<DicomJ2kEncoder> {
-        self.partial_gpu_encoder.take()
+    /// Leaves `j2k_encoder` encoding the way the finalized `route` does.
+    fn apply_route_to_encoder(
+        &mut self,
+        route: AutoLosslessJ2kRouteDecision,
+        j2k_encoder: &mut DicomJ2kEncoder,
+    ) {
+        match route {
+            AutoLosslessJ2kRouteDecision::CpuInputDeviceEncode => {
+                if let Some(probe_encoder) = self.partial_gpu_encoder.take() {
+                    j2k_encoder.adopt_auto_probe_encoder(probe_encoder);
+                }
+            }
+            AutoLosslessJ2kRouteDecision::CpuOnly => j2k_encoder.force_cpu_only_for_auto(),
+            AutoLosslessJ2kRouteDecision::GpuInputDeviceEncode
+            | AutoLosslessJ2kRouteDecision::Undecided => {}
+        }
     }
 }
 
@@ -220,13 +270,7 @@ pub(in crate::export) fn finalize_auto_metal_input_probe_scope(
         return;
     }
     let route = probe_state.selected_route();
-    if route == AutoLosslessJ2kRouteDecision::CpuInputDeviceEncode {
-        if let Some(probe_encoder) = probe_state.take_partial_gpu_encoder() {
-            j2k_encoder.adopt_auto_probe_encoder(probe_encoder);
-        }
-    } else if route == AutoLosslessJ2kRouteDecision::CpuOnly {
-        j2k_encoder.force_cpu_only_for_auto();
-    }
+    probe_state.apply_route_to_encoder(route, j2k_encoder);
     metal_input.record_auto_route_probe_decision_uncached(route);
 }
 
@@ -316,9 +360,8 @@ pub(in crate::export) fn probe_auto_metal_input_tile_run(
     let cpu_complete = cpu_run.tiles.iter().all(|(encoded, _)| encoded.is_ok());
     let partial_gpu_duration = partial_gpu_run
         .as_ref()
-        .map(cpu_encoded_tile_run_total_duration)
-        .unwrap_or(Duration::ZERO);
-    let cpu_duration = cpu_encoded_tile_run_total_duration(&cpu_run);
+        .map_or(Duration::ZERO, |run| run.wall_duration);
+    let cpu_duration = cpu_run.wall_duration;
     let steady_frames = partial_gpu_run
         .as_ref()
         .map(|run| run.decision_frames)
@@ -358,15 +401,8 @@ pub(in crate::export) fn probe_auto_metal_input_tile_run(
         )
     });
     if let Some(finalized_route) = finalized_route {
-        if finalized_route == AutoLosslessJ2kRouteDecision::CpuInputDeviceEncode {
-            if let Some(probe_encoder) = probe_state.take_partial_gpu_encoder() {
-                j2k_encoder.adopt_auto_probe_encoder(probe_encoder);
-            }
-        }
+        probe_state.apply_route_to_encoder(finalized_route, j2k_encoder);
         metal_input.record_auto_route_probe_decision(finalized_route);
-        if finalized_route == AutoLosslessJ2kRouteDecision::CpuOnly {
-            j2k_encoder.force_cpu_only_for_auto();
-        }
     } else {
         metal_input.auto_probe_state = Some(probe_state);
     }
@@ -375,14 +411,30 @@ pub(in crate::export) fn probe_auto_metal_input_tile_run(
         .input_decode_batches
         .saturating_add(metal_run.compose_batches)
         .saturating_add(metal_run.encode_batches);
-    let metal_input_decode_duration = metal_run.input_decode_duration;
-    let metal_compose_duration = metal_run.compose_duration;
-    let metal_input_decode_batches = metal_run.input_decode_batches;
-    let metal_compose_batches = metal_run.compose_batches;
-    let metal_encode_batches = metal_run.encode_batches;
-    let metal_gpu_encode_stats = metal_run.gpu_encode_stats;
-    let cpu_input_decode_duration = cpu_run.input_decode_duration;
-    let cpu_compose_duration = cpu_run.compose_duration;
+    // The run a CPU-input candidate reports when its route is selected.
+    let cpu_input_probe_run = |run: CpuEncodedTileRun| AutoMetalInputProbeRun {
+        tiles: run
+            .tiles
+            .into_iter()
+            .map(|(encoded, profile)| {
+                Some(RoutedLosslessJ2kTile {
+                    encoded,
+                    profile,
+                    used_gpu_input: false,
+                })
+            })
+            .collect(),
+        input_decode_duration: run.input_decode_duration,
+        compose_duration: run.compose_duration,
+        gpu_input_decode_batches: 0,
+        gpu_compose_batches: 0,
+        gpu_encode_batches: run.gpu_encode_batches,
+        gpu_encode_stats: run.gpu_encode_stats,
+        probe_cpu_duration: cpu_duration,
+        probe_gpu_duration: resident_gpu_duration,
+        probe_gpu_batches,
+        route,
+    };
     match route {
         AutoLosslessJ2kRouteDecision::GpuInputDeviceEncode => Ok(AutoMetalInputProbeRun {
             tiles: metal_run
@@ -396,12 +448,12 @@ pub(in crate::export) fn probe_auto_metal_input_tile_run(
                     })
                 })
                 .collect(),
-            input_decode_duration: metal_input_decode_duration,
-            compose_duration: metal_compose_duration,
-            gpu_input_decode_batches: metal_input_decode_batches,
-            gpu_compose_batches: metal_compose_batches,
-            gpu_encode_batches: metal_encode_batches,
-            gpu_encode_stats: metal_gpu_encode_stats,
+            input_decode_duration: metal_run.input_decode_duration,
+            compose_duration: metal_run.compose_duration,
+            gpu_input_decode_batches: metal_run.input_decode_batches,
+            gpu_compose_batches: metal_run.compose_batches,
+            gpu_encode_batches: metal_run.encode_batches,
+            gpu_encode_stats: metal_run.gpu_encode_stats,
             probe_cpu_duration: cpu_duration,
             probe_gpu_duration: resident_gpu_duration,
             probe_gpu_batches,
@@ -412,54 +464,11 @@ pub(in crate::export) fn probe_auto_metal_input_tile_run(
                 reason: "auto route selected CPU-input device encode without a completed probe"
                     .into(),
             })?;
-            Ok(AutoMetalInputProbeRun {
-                tiles: partial_gpu_run
-                    .tiles
-                    .into_iter()
-                    .map(|(encoded, profile)| {
-                        Some(RoutedLosslessJ2kTile {
-                            encoded,
-                            profile,
-                            used_gpu_input: false,
-                        })
-                    })
-                    .collect(),
-                input_decode_duration: partial_gpu_run.input_decode_duration,
-                compose_duration: partial_gpu_run.compose_duration,
-                gpu_input_decode_batches: 0,
-                gpu_compose_batches: 0,
-                gpu_encode_batches: partial_gpu_run.gpu_encode_batches,
-                gpu_encode_stats: partial_gpu_run.gpu_encode_stats,
-                probe_cpu_duration: cpu_duration,
-                probe_gpu_duration: resident_gpu_duration,
-                probe_gpu_batches,
-                route,
-            })
+            Ok(cpu_input_probe_run(partial_gpu_run))
         }
+        // The CPU candidate dispatched no device batch.
         AutoLosslessJ2kRouteDecision::CpuOnly | AutoLosslessJ2kRouteDecision::Undecided => {
-            Ok(AutoMetalInputProbeRun {
-                tiles: cpu_run
-                    .tiles
-                    .into_iter()
-                    .map(|(encoded, profile)| {
-                        Some(RoutedLosslessJ2kTile {
-                            encoded,
-                            profile,
-                            used_gpu_input: false,
-                        })
-                    })
-                    .collect(),
-                input_decode_duration: cpu_input_decode_duration,
-                compose_duration: cpu_compose_duration,
-                gpu_input_decode_batches: 0,
-                gpu_compose_batches: 0,
-                gpu_encode_batches: 0,
-                gpu_encode_stats: encode::DicomJ2kGpuEncodeBatchStats::default(),
-                probe_cpu_duration: cpu_duration,
-                probe_gpu_duration: resident_gpu_duration,
-                probe_gpu_batches,
-                route,
-            })
+            Ok(cpu_input_probe_run(cpu_run))
         }
     }
 }
@@ -488,26 +497,10 @@ fn encode_shared_cpu_input_probe_runs(
         tile_size,
     } = request;
     let frames: Vec<_> = planned.iter().map(LosslessJ2kPlannedFrame::rect).collect();
-    let mut cpu_run = CpuEncodedTileRun {
-        tiles: Vec::with_capacity(frames.len()),
-        input_decode_duration: Duration::ZERO,
-        compose_duration: Duration::ZERO,
-        wall_duration: Duration::ZERO,
-        decision_wall_duration: Duration::ZERO,
-        decision_frames: 0,
-        gpu_encode_batches: 0,
-        gpu_encode_stats: Default::default(),
-    };
-    let mut gpu_run = gpu_encoder.as_ref().map(|_| CpuEncodedTileRun {
-        tiles: Vec::with_capacity(frames.len()),
-        input_decode_duration: Duration::ZERO,
-        compose_duration: Duration::ZERO,
-        wall_duration: Duration::ZERO,
-        decision_wall_duration: Duration::ZERO,
-        decision_frames: 0,
-        gpu_encode_batches: 0,
-        gpu_encode_stats: Default::default(),
-    });
+    let mut cpu_run = CpuEncodedTileRun::with_capacity(frames.len());
+    let mut gpu_run = gpu_encoder
+        .as_ref()
+        .map(|_| CpuEncodedTileRun::with_capacity(frames.len()));
     let Some((transfer_syntax, codec_validation, j2k_decomposition_levels, reversible_transform)) =
         cpu_encoder.cpu_batch_settings()
     else {
@@ -532,6 +525,7 @@ fn encode_shared_cpu_input_probe_runs(
             location,
             batch,
             tile_size,
+            tile_size,
             max_prepared_frame_bytes,
         )?;
         let prepare_wall_duration = prepare_started.elapsed();
@@ -544,18 +538,13 @@ fn encode_shared_cpu_input_probe_runs(
 
         let cpu_encode_started = Instant::now();
         let outcomes = encode_prepared_lossless_j2k_cpu_batch(cpu_settings, &prepared, tile_size)?;
-        let cpu_batch_duration = prepare_wall_duration.saturating_add(cpu_encode_started.elapsed());
-        cpu_run.wall_duration = cpu_run.wall_duration.saturating_add(cpu_batch_duration);
-        if decision_batch {
-            cpu_run.decision_wall_duration = cpu_run
-                .decision_wall_duration
-                .saturating_add(cpu_batch_duration);
-            cpu_run.decision_frames = cpu_run.decision_frames.saturating_add(batch.len());
-        }
-        cpu_run.input_decode_duration = cpu_run
-            .input_decode_duration
-            .saturating_add(input_decode_duration);
-        cpu_run.compose_duration = cpu_run.compose_duration.saturating_add(compose_duration);
+        cpu_run.record_batch(
+            batch.len(),
+            prepare_wall_duration.saturating_add(cpu_encode_started.elapsed()),
+            decision_batch,
+            input_decode_duration,
+            compose_duration,
+        );
         for outcome in outcomes {
             cpu_run.tiles.push((outcome.encoded, outcome.profile));
         }
@@ -596,19 +585,13 @@ fn encode_shared_cpu_input_probe_runs(
                     })
                     .collect(),
             };
-            let gpu_batch_duration =
-                prepare_wall_duration.saturating_add(gpu_encode_started.elapsed());
-            run.wall_duration = run.wall_duration.saturating_add(gpu_batch_duration);
-            if decision_batch {
-                run.decision_wall_duration = run
-                    .decision_wall_duration
-                    .saturating_add(gpu_batch_duration);
-                run.decision_frames = run.decision_frames.saturating_add(batch.len());
-            }
-            run.input_decode_duration = run
-                .input_decode_duration
-                .saturating_add(input_decode_duration);
-            run.compose_duration = run.compose_duration.saturating_add(compose_duration);
+            run.record_batch(
+                batch.len(),
+                prepare_wall_duration.saturating_add(gpu_encode_started.elapsed()),
+                decision_batch,
+                input_decode_duration,
+                compose_duration,
+            );
             for (tile, encoded) in prepared.into_iter().zip(encoded) {
                 run.tiles.push((encoded, tile.profile));
             }
@@ -616,10 +599,6 @@ fn encode_shared_cpu_input_probe_runs(
         *warmup_batch_pending = false;
     }
     Ok((cpu_run, gpu_run))
-}
-
-fn cpu_encoded_tile_run_total_duration(run: &CpuEncodedTileRun) -> Duration {
-    run.wall_duration
 }
 
 pub(in crate::export) fn cpu_input_device_encode_profile_allowed(profile: PixelProfile) -> bool {
@@ -689,11 +668,11 @@ fn route_beats_cpu_baseline(route_duration: Duration, cpu_duration: Duration) ->
 mod tests {
     use super::*;
     use crate::coordinate::InstanceCoordinate;
-    use crate::export::frame_region::FrameRectGrid;
     use crate::export::lossless_j2k_plan::{plan_lossless_j2k_frames, LosslessJ2kPlanRequest};
     use crate::options::{
         CodecValidation, EncodeBackendPreference, PixelReencodePolicy, TransferSyntax,
     };
+    use crate::writer::FrameGrid;
 
     #[test]
     fn auto_probe_encoder_handoff_restores_auto_fallback_semantics() {
@@ -783,7 +762,7 @@ mod tests {
                 row_count: 1,
                 start_col: 0,
                 tile_count: 2,
-                grid: FrameRectGrid {
+                grid: FrameGrid {
                     matrix_columns: u64::from(WIDTH),
                     matrix_rows: u64::from(HEIGHT),
                     frame_columns: TILE_SIZE,

@@ -78,12 +78,12 @@ mod enabled {
     use ureq::{Agent, RequestBuilder};
 
     use super::{Failure, Fault, Method, Outgoing, RawResponse};
+    use crate::bounded_read::read_at_most;
     use crate::Error;
 
     /// Bytes of a CA bundle read before it is refused.
     const MAX_CA_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-    /// The message of a response body larger than the policy admits.
     fn too_large(max_response_bytes: u64) -> String {
         format!("the response body exceeds max_response_bytes={max_response_bytes}")
     }
@@ -242,17 +242,15 @@ mod enabled {
     }
 
     fn read_ca_file(path: &Path) -> Result<Vec<ureq::tls::Certificate<'static>>, String> {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|file| file.take(MAX_CA_FILE_BYTES + 1).read_to_end(&mut bytes))
-            .map_err(|err| format!("cannot read CA file {}: {err}", path.display()))?;
-        if bytes.len() as u64 > MAX_CA_FILE_BYTES {
-            return Err(format!(
-                "CA file {} exceeds {MAX_CA_FILE_BYTES} bytes",
-                path.display()
-            ));
-        }
+        let bytes = std::fs::File::open(path)
+            .and_then(|file| read_at_most(file, MAX_CA_FILE_BYTES))
+            .map_err(|err| format!("cannot read CA file {}: {err}", path.display()))?
+            .ok_or_else(|| {
+                format!(
+                    "CA file {} exceeds {MAX_CA_FILE_BYTES} bytes",
+                    path.display()
+                )
+            })?;
         let mut certificates = Vec::new();
         for item in ureq::tls::parse_pem(&bytes) {
             match item {

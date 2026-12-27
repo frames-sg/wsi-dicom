@@ -197,13 +197,32 @@ fn auto_metal_input_routing_ignores_device_decode_env_until_explicitly_preferred
         4,
         true
     ));
-    assert!(jpeg_baseline_auto_allows_metal_batch(
+    // The device encoder takes device-decoded tiles only, so PreferDevice
+    // leaves the frames to the CPU until source device decode is enabled.
+    assert!(!jpeg_baseline_auto_allows_metal_batch(
         EncodeBackendPreference::PreferDevice,
         64,
         64,
         1,
         false
     ));
+    assert!(jpeg_baseline_auto_allows_metal_batch(
+        EncodeBackendPreference::PreferDevice,
+        64,
+        64,
+        1,
+        true
+    ));
+    // RequireDevice has no CPU route; the reader refuses the missing opt-in.
+    for source_device_decode in [false, true] {
+        assert!(jpeg_baseline_auto_allows_metal_batch(
+            EncodeBackendPreference::RequireDevice,
+            64,
+            64,
+            1,
+            source_device_decode
+        ));
+    }
     assert!(!jpeg_baseline_auto_allows_metal_batch(
         EncodeBackendPreference::CpuOnly,
         1024,

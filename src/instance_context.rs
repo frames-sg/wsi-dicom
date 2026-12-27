@@ -42,22 +42,8 @@ impl DicomInstanceContext {
             series_uid: plane_series_uid(identity, coordinate),
             sop_instance_uid: level_instance_uid(identity, coordinate),
             frame_of_reference_uid: frame_of_reference_uid(identity, coordinate),
-            pyramid_uid: identity.uid(&format!(
-                "pyramid:{}:{}:{}:{}:{}",
-                coordinate.scene_idx,
-                coordinate.series_idx,
-                coordinate.z,
-                coordinate.c,
-                coordinate.t
-            )),
-            dimension_organization_uid: identity.uid(&format!(
-                "dimension-organization:{}:{}:{}:{}:{}",
-                coordinate.scene_idx,
-                coordinate.series_idx,
-                coordinate.z,
-                coordinate.c,
-                coordinate.t
-            )),
+            pyramid_uid: plane_uid(identity, "pyramid", coordinate),
+            dimension_organization_uid: plane_uid(identity, "dimension-organization", coordinate),
             pyramid_label: format!(
                 "WSI pyramid s{} ser{} z{} c{} t{}",
                 coordinate.scene_idx,
@@ -203,8 +189,14 @@ pub(crate) fn vl_wsi_file_meta(
 }
 
 fn plane_series_uid(identity: &DicomExportIdentity, coordinate: InstanceCoordinate) -> String {
+    plane_uid(identity, "series", coordinate)
+}
+
+/// UID of `role` for the plane of `coordinate`: its scene, series, z, c and
+/// t, shared by every level.
+fn plane_uid(identity: &DicomExportIdentity, role: &str, coordinate: InstanceCoordinate) -> String {
     identity.uid(&format!(
-        "series:{}:{}:{}:{}:{}",
+        "{role}:{}:{}:{}:{}:{}",
         coordinate.scene_idx, coordinate.series_idx, coordinate.z, coordinate.c, coordinate.t
     ))
 }

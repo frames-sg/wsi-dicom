@@ -54,7 +54,6 @@ fn optional_conformance_writes_truthful_optional_attributes() {
         assert_eq!(text(&volume, tag), value, "{tag}");
     }
     assert_eq!(text(optical_path(&volume), tags::COLOR_SPACE), "SRGB");
-    // The fixture declares AppMag = 20.
     assert_eq!(
         text(optical_path(&volume), tags::OBJECTIVE_LENS_POWER),
         "20"

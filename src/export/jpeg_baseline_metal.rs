@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use wsi_rs::{PlaneSelection, TileRequest};
+use wsi_rs::{Compression, NotAddressableReason, Slide, TileLocation, TileRequest};
 
 use super::jpeg_baseline::{
     encode_jpeg_baseline_metal_device_tile_batch, JpegBaselineFallbackFrame,
@@ -11,10 +11,15 @@ use super::jpeg_baseline_pipeline::{
 };
 use super::metal_input::MetalInputTileReader;
 use super::metal_route::output_frame_maps_to_wsi_rs_tile;
-use crate::error::Error;
+use crate::error::{allocation_error, Error};
 use crate::options::EncodeBackendPreference;
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
+/// Whether the JPEG Baseline device route may take a run of frames.
+///
+/// Its encoder takes only tiles decoded on the device, so without source
+/// device decode the route does not exist and the frames belong to the CPU.
+/// `RequireDevice` is admitted regardless: it has no CPU route, and the
+/// reader's refusal names the missing opt-in.
 pub(super) fn jpeg_baseline_auto_allows_metal_batch(
     preference: EncodeBackendPreference,
     frame_columns: u32,
@@ -24,16 +29,51 @@ pub(super) fn jpeg_baseline_auto_allows_metal_batch(
 ) -> bool {
     match preference {
         EncodeBackendPreference::CpuOnly => false,
-        EncodeBackendPreference::PreferDevice | EncodeBackendPreference::RequireDevice => {
-            frame_count > 0
-        }
+        EncodeBackendPreference::RequireDevice => frame_count > 0,
+        EncodeBackendPreference::PreferDevice => source_device_decode && frame_count > 0,
         EncodeBackendPreference::Auto => {
             source_device_decode && frame_columns == frame_rows && frame_count >= 4
         }
     }
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
+/// The deepest level whose codestream windows the device decodes.
+///
+/// wsi-rs's device decode reduces a codestream at most three times, and a raw
+/// codestream level's index is its reduction count. wsi-rs refuses the device
+/// read of a deeper level and names the CPU as its decoder.
+const DEVICE_CODESTREAM_WINDOW_MAX_LEVEL: u32 = 3;
+
+/// Whether the slide's index shows every tile of `requests` as one the device
+/// decodes: stored as JPEG 2000, or a window of one codestream no deeper than
+/// [`DEVICE_CODESTREAM_WINDOW_MAX_LEVEL`], which is how wsi-rs serves a raw
+/// JPEG 2000 file. wsi-rs decodes nothing else on the device.
+///
+/// One refused read is not caught. wsi-rs also reports an NDPI level whose
+/// JPEG cannot be framed as a codestream window, and the index gives a window
+/// no codec, so this admits that level's run at the same depths and its
+/// device read fails. Telling the two apart needs a per-tile device-decode
+/// capability from wsi-rs.
+///
+/// A tile the index cannot place counts as undecodable. The CPU route then
+/// reads it and reports a failed read itself.
+fn device_decodes_source_tiles(slide: &Slide, requests: &[TileRequest]) -> bool {
+    requests
+        .iter()
+        .all(|request| match slide.tile_location(request) {
+            Ok(TileLocation::Stored(stored)) => stored.units().iter().all(|unit| {
+                matches!(
+                    unit.codec().compression(),
+                    Compression::Jp2kRgb | Compression::Jp2kYcbcr
+                )
+            }),
+            Ok(TileLocation::NotAddressable(NotAddressableReason::CodestreamWindow)) => {
+                request.level.get() <= DEVICE_CODESTREAM_WINDOW_MAX_LEVEL
+            }
+            _ => false,
+        })
+}
+
 pub(super) fn try_encode_jpeg_baseline_metal_input_tile_run(
     request: JpegBaselineFallbackBatchRequest<'_>,
     metal_input: &mut MetalInputTileReader,
@@ -67,7 +107,10 @@ pub(super) fn try_encode_jpeg_baseline_metal_input_tile_run(
                 metal_input.source_device_decode,
             )
         {
-            return Ok(empty_jpeg_baseline_metal_run(frames.len()));
+            return Ok(JpegBaselineMetalEncodedRun::empty(
+                frames.len(),
+                Duration::ZERO,
+            ));
         }
         if !output_frame_maps_to_wsi_rs_tile(level, frame_columns, frame_rows) {
             if metal_input.preference == EncodeBackendPreference::RequireDevice {
@@ -77,7 +120,10 @@ pub(super) fn try_encode_jpeg_baseline_metal_input_tile_run(
                             .into(),
                 });
             }
-            return Ok(empty_jpeg_baseline_metal_run(frames.len()));
+            return Ok(JpegBaselineMetalEncodedRun::empty(
+                frames.len(),
+                Duration::ZERO,
+            ));
         }
 
         let row_i64 = i64::try_from(row).map_err(|_| Error::Unsupported {
@@ -86,24 +132,26 @@ pub(super) fn try_encode_jpeg_baseline_metal_input_tile_run(
         let mut requests = Vec::new();
         requests
             .try_reserve_exact(frames.len())
-            .map_err(|_| Error::Unsupported {
-                reason: "JPEG Baseline Metal request batch exceeds available memory".into(),
-            })?;
+            .map_err(allocation_error(
+                "JPEG Baseline Metal request batch exceeds available memory",
+            ))?;
         for frame in frames {
-            requests.push(
-                TileRequest::new(
-                    location.scene_idx,
-                    location.series_idx,
-                    location.level_idx,
-                    i64::try_from(frame.x / u64::from(frame_columns)).map_err(|_| {
-                        Error::Unsupported {
-                            reason: "JPEG Baseline Metal tile column exceeds i64".into(),
-                        }
-                    })?,
-                    row_i64,
-                )
-                .with_plane(PlaneSelection::new(location.z, location.c, location.t)),
-            );
+            let col = i64::try_from(frame.x / u64::from(frame_columns)).map_err(|_| {
+                Error::Unsupported {
+                    reason: "JPEG Baseline Metal tile column exceeds i64".into(),
+                }
+            })?;
+            requests.push(location.tile_request(col, row_i64));
+        }
+        // Choose the CPU before dispatch for sources the device cannot
+        // decode. `RequireDevice` has no CPU route: its read below refuses.
+        if metal_input.preference != EncodeBackendPreference::RequireDevice
+            && !device_decodes_source_tiles(slide, &requests)
+        {
+            return Ok(JpegBaselineMetalEncodedRun::empty(
+                frames.len(),
+                Duration::ZERO,
+            ));
         }
         let input_decode_started = Instant::now();
         let pixels = metal_input
@@ -122,23 +170,18 @@ pub(super) fn try_encode_jpeg_baseline_metal_input_tile_run(
         }
         let input_decode_duration = input_decode_started.elapsed();
 
-        let tile_entries = jpeg_baseline_metal_tile_entries(pixels, frames)?;
-        let batch_tiles: Vec<_> = tile_entries
-            .iter()
-            .filter_map(|entry| entry.as_ref().cloned())
-            .collect();
-        if batch_tiles.is_empty() {
-            return Ok(empty_jpeg_baseline_metal_run_with_input_duration(
+        let tiles = jpeg_baseline_metal_tile_entries(pixels, frames)?;
+        let Some(first) = tiles.first() else {
+            return Ok(JpegBaselineMetalEncodedRun::empty(
                 frames.len(),
                 input_decode_duration,
             ));
-        }
-        let bytes_per_pixel =
-            u64::try_from(batch_tiles[0].format.bytes_per_pixel()).map_err(|_| {
-                Error::UnsupportedPixelData {
-                    reason: "JPEG Baseline Metal bytes-per-pixel exceeds u64".into(),
-                }
-            })?;
+        };
+        let bytes_per_pixel = u64::try_from(first.format.bytes_per_pixel()).map_err(|_| {
+            Error::UnsupportedPixelData {
+                reason: "JPEG Baseline Metal bytes-per-pixel exceeds u64".into(),
+            }
+        })?;
         let prepared_frame_bytes = u64::from(frame_columns)
             .checked_mul(u64::from(frame_rows))
             .and_then(|pixels| pixels.checked_mul(bytes_per_pixel))
@@ -155,44 +198,24 @@ pub(super) fn try_encode_jpeg_baseline_metal_input_tile_run(
 
         let encode_started = Instant::now();
         let encoded = encode_jpeg_baseline_metal_device_tile_batch(
-            &batch_tiles,
+            &tiles,
             frame_columns,
             frame_rows,
             jpeg_quality,
             metal_input.jpeg_encode_session()?,
         )?;
-        if encoded.len() != batch_tiles.len() {
+        if encoded.len() != tiles.len() {
             return Err(Error::Encode {
                 message: format!(
                     "JPEG Baseline Metal encode returned {} frame(s), expected {}",
                     encoded.len(),
-                    batch_tiles.len()
+                    tiles.len()
                 ),
             });
         }
         let encode_duration = encode_started.elapsed();
-        let mut encoded = encoded.into_iter();
-        let mut output_frames = Vec::new();
-        output_frames
-            .try_reserve_exact(frames.len())
-            .map_err(|_| Error::Unsupported {
-                reason: "JPEG Baseline Metal output batch exceeds available memory".into(),
-            })?;
-        for entry in tile_entries {
-            if entry.is_some() {
-                output_frames.push(Some(encoded.next().ok_or_else(|| {
-                    Error::Encode {
-                        message:
-                            "JPEG Baseline Metal encoded frame count did not match input tile count"
-                                .into(),
-                    }
-                })?));
-            } else {
-                output_frames.push(None);
-            }
-        }
         Ok(JpegBaselineMetalEncodedRun {
-            frames: output_frames,
+            frames: encoded.into_iter().map(Some).collect(),
             input_decode_duration,
             encode_duration,
             input_decode_batches: 1,
@@ -201,18 +224,12 @@ pub(super) fn try_encode_jpeg_baseline_metal_input_tile_run(
     })
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
+/// Returns `pixels` once each tile has the geometry of its frame.
 pub(super) fn jpeg_baseline_metal_tile_entries(
     pixels: Vec<wsi_rs::output::metal::MetalDeviceTile>,
     frames: &[JpegBaselineFallbackFrame],
-) -> Result<Vec<Option<wsi_rs::output::metal::MetalDeviceTile>>, Error> {
-    let mut entries = Vec::new();
-    entries
-        .try_reserve_exact(frames.len())
-        .map_err(|_| Error::Unsupported {
-            reason: "JPEG Baseline Metal tile batch exceeds available memory".into(),
-        })?;
-    for (tile, frame) in pixels.into_iter().zip(frames.iter()) {
+) -> Result<Vec<wsi_rs::output::metal::MetalDeviceTile>, Error> {
+    for (tile, frame) in pixels.iter().zip(frames) {
         if tile.width != frame.width || tile.height != frame.height {
             return Err(Error::Unsupported {
                 reason: format!(
@@ -221,26 +238,6 @@ pub(super) fn jpeg_baseline_metal_tile_entries(
                 ),
             });
         }
-        entries.push(Some(tile));
     }
-    Ok(entries)
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
-pub(super) fn empty_jpeg_baseline_metal_run(tile_count: usize) -> JpegBaselineMetalEncodedRun {
-    empty_jpeg_baseline_metal_run_with_input_duration(tile_count, Duration::ZERO)
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
-pub(super) fn empty_jpeg_baseline_metal_run_with_input_duration(
-    tile_count: usize,
-    input_decode_duration: Duration,
-) -> JpegBaselineMetalEncodedRun {
-    JpegBaselineMetalEncodedRun {
-        frames: (0..tile_count).map(|_| None).collect(),
-        input_decode_duration,
-        encode_duration: Duration::ZERO,
-        input_decode_batches: u64::from(input_decode_duration > Duration::ZERO),
-        encode_batches: 0,
-    }
+    Ok(pixels)
 }

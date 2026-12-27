@@ -3,6 +3,16 @@
 
 use dicom_dictionary_std::uids;
 
+use super::first_value;
+
+/// The DICOM JSON Model media type: the Default of Search and Metadata
+/// responses (PS3.18 Tables 10.6.4-1 and 10.4.4-1).
+pub(crate) const JSON: &str = "application/dicom+json";
+/// The Native DICOM Model media type, which comes in multipart/related.
+pub(crate) const XML: &str = "application/dicom+xml";
+/// An Accept value for the Native DICOM Model.
+pub(crate) const XML_ACCEPT: &str = "multipart/related; type=\"application/dicom+xml\"";
+
 /// A parsed `type/subtype *(; name=value)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MediaType {
@@ -13,31 +23,42 @@ pub(crate) struct MediaType {
     pub(crate) parameters: Vec<(String, String)>,
 }
 
+/// The essence of a media type as a report shows it: only media types this
+/// checker knows are repeated from an untrusted response header.
+pub(crate) fn reported_essence(essence: &str) -> &str {
+    match essence {
+        "application/dicom"
+        | "application/dicom+json"
+        | "application/dicom+xml"
+        | "application/json"
+        | "application/octet-stream"
+        | "application/vnd.sun.wadl+xml"
+        | "application/x-deflate"
+        | "multipart/related"
+        | "text/html"
+        | "image/dicom-rle"
+        | "image/jls"
+        | "image/jp2"
+        | "image/jpeg"
+        | "image/jph"
+        | "image/jphc"
+        | "image/jpx"
+        | "image/jxl"
+        | "image/png" => essence,
+        _ => "an unrecognized media type",
+    }
+}
+
+/// The media type of a response or part as a report shows it, when it may
+/// have none that parses.
+pub(crate) fn reported_or_absent(media: Option<&MediaType>) -> &str {
+    media.map_or("without Content-Type", MediaType::reported_essence)
+}
+
 impl MediaType {
-    /// The essence as a report shows it: only media types this checker knows
-    /// are repeated from an untrusted response header.
+    /// The essence as a report shows it.
     pub(crate) fn reported_essence(&self) -> &str {
-        match self.essence.as_str() {
-            "application/dicom"
-            | "application/dicom+json"
-            | "application/dicom+xml"
-            | "application/json"
-            | "application/octet-stream"
-            | "application/vnd.sun.wadl+xml"
-            | "application/x-deflate"
-            | "multipart/related"
-            | "text/html"
-            | "image/dicom-rle"
-            | "image/jls"
-            | "image/jp2"
-            | "image/jpeg"
-            | "image/jph"
-            | "image/jphc"
-            | "image/jpx"
-            | "image/jxl"
-            | "image/png" => self.essence.as_str(),
-            _ => "an unrecognized media type",
-        }
+        reported_essence(&self.essence)
     }
 
     /// A Content-Type as a report records it, without arbitrary parameter
@@ -105,10 +126,7 @@ impl MediaType {
 
     /// The first value of parameter `name` (lowercase).
     pub(crate) fn parameter(&self, name: &str) -> Option<&str> {
-        self.parameters
-            .iter()
-            .find(|(candidate, _)| candidate == name)
-            .map(|(_, value)| value.as_str())
+        first_value(&self.parameters, name)
     }
 
     /// How many times parameter `name` appears.
@@ -120,7 +138,9 @@ impl MediaType {
     }
 }
 
-fn is_token(text: &str) -> bool {
+/// Whether `text` is an RFC 7230 3.2.6 token, as a header field name, a
+/// type, a subtype or a parameter name is.
+pub(crate) fn is_token(text: &str) -> bool {
     !text.is_empty()
         && text
             .bytes()

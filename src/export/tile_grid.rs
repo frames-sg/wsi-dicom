@@ -1,4 +1,7 @@
 use super::Error;
+use crate::options::NormalizedExportOptions;
+use crate::routing::j2k_route_tile_size;
+use crate::writer::FrameGrid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TileGrid {
@@ -28,6 +31,31 @@ impl TileGrid {
             tiles_across: matrix_columns.div_ceil(tile_size_u64),
             tiles_down: matrix_rows.div_ceil(tile_size_u64),
         })
+    }
+
+    /// The grid every route except JPEG Baseline frames `level` with, which
+    /// the metadata budget preflight also sizes those instances by.
+    pub(crate) fn for_level(
+        options: &NormalizedExportOptions,
+        level: &wsi_rs::Level,
+    ) -> Result<Self, Error> {
+        let tile_size = j2k_route_tile_size(
+            options.semantics.tile_size,
+            options.semantics.transfer_syntax,
+            level,
+        )?;
+        let (matrix_columns, matrix_rows) = level.dimensions;
+        Self::square(matrix_columns, matrix_rows, tile_size)
+    }
+
+    /// The grid as square frames over the Total Pixel Matrix.
+    pub(crate) fn frame_grid(self) -> FrameGrid {
+        FrameGrid {
+            frame_columns: self.tile_size,
+            frame_rows: self.tile_size,
+            matrix_columns: self.matrix_columns,
+            matrix_rows: self.matrix_rows,
+        }
     }
 
     pub(crate) fn frame_count_u32(self) -> Result<u32, Error> {

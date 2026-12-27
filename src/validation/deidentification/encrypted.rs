@@ -10,19 +10,18 @@
 use cms::content_info::ContentInfo;
 use cms::enveloped_data::{EnvelopedData, RecipientInfo};
 use der::asn1::ObjectIdentifier;
-use der::{Decode, Encode, Header, SliceReader};
+use der::Decode;
 use dicom_core::VR;
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 
 use super::Findings;
+use crate::validation::digital_signatures::{der_encoding, RSA_ENCRYPTION};
 use crate::validation::disclosure::shown_or;
 use crate::validation::encoding::defines_data_set_encoding;
 use crate::validation::iod::{check_value_format, items, string_value};
 
 const ENVELOPED_DATA: ObjectIdentifier = oid("1.2.840.113549.1.7.3");
-/// RFC 2313 rsaEncryption, the RSA key transport of RFC 3370 4.2.1.
-const RSA_ENCRYPTION: ObjectIdentifier = oid("1.2.840.113549.1.1.1");
 /// RFC 3370 5.1 Triple-DES and RFC 3565 4.1 AES content encryption, in
 /// every key length.
 const CONTENT_ENCRYPTION: [(ObjectIdentifier, &str); 4] = [
@@ -139,28 +138,4 @@ fn check_enveloped_data(item: &InMemDicomObject) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// The DER encoding at the start of an OB Value, which may end in one
-/// padding byte (PS3.5 7.1.1).
-fn der_encoding(value: &[u8]) -> Result<&[u8], String> {
-    let header = SliceReader::new(value)
-        .and_then(|mut reader| Header::decode(&mut reader))
-        .map_err(|error| error.to_string())?;
-    let length = header
-        .encoded_len()
-        .and_then(|head| head + header.length)
-        .and_then(usize::try_from)
-        .map_err(|error| error.to_string())?;
-    match value.get(length..) {
-        Some([] | [0]) => Ok(&value[..length]),
-        Some(rest) => Err(format!(
-            "{} bytes follow its {length}-byte DER encoding",
-            rest.len()
-        )),
-        None => Err(format!(
-            "its DER encoding declares {length} bytes but the Value holds {}",
-            value.len()
-        )),
-    }
 }

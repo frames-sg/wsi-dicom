@@ -17,10 +17,8 @@ use dicom_object::mem::InMemElement;
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 use sha2::{Digest, Sha256};
 
-use crate::validation::iod::element_label;
-use crate::validation::pixel_structure::{
-    dicom_frame_count, optional_u64_values, visit_encapsulated_frames,
-};
+use crate::validation::iod::{element_label, unpadded, PIXEL_DATA_TAGS};
+use crate::validation::pixel_structure::visit_object_frames;
 
 /// Where an observed object came from, for comparing copies of one SOP
 /// Instance.
@@ -129,12 +127,6 @@ struct Content {
     pixels: Option<[u8; 32]>,
 }
 
-const PIXEL_TAGS: [Tag; 3] = [
-    tags::PIXEL_DATA,
-    tags::FLOAT_PIXEL_DATA,
-    tags::DOUBLE_FLOAT_PIXEL_DATA,
-];
-
 impl Content {
     /// The digests of `object`; a file's, read with `max_input_bytes`,
     /// include its File Meta Information and Pixel Data.
@@ -143,7 +135,7 @@ impl Content {
         let root: &InMemDicomObject = object;
         let mut attributes: Vec<(Tag, [u8; 32])> = root
             .iter()
-            .filter(|element| !PIXEL_TAGS.contains(&element.header().tag))
+            .filter(|element| !PIXEL_DATA_TAGS.contains(&element.header().tag))
             .map(|element| (element.header().tag, element_digest(element)))
             .collect();
         let meta = object.meta();
@@ -173,7 +165,7 @@ impl Content {
         let pixels = max_input_bytes.and_then(|max_input_bytes| {
             // No Frame exceeds the file it was read from.
             let max_frame_bytes = usize::try_from(max_input_bytes).unwrap_or(usize::MAX);
-            PIXEL_TAGS
+            PIXEL_DATA_TAGS
                 .iter()
                 .find_map(|tag| root.get(*tag))
                 .map(|element| pixel_digest(object, element, max_frame_bytes))
@@ -191,7 +183,7 @@ impl Content {
 }
 
 fn trimmed(value: &str) -> String {
-    value.trim_end_matches(['\0', ' ']).to_string()
+    unpadded(value).to_string()
 }
 
 /// A digest of an element's VR and Value, Items included.
@@ -248,25 +240,17 @@ fn frames_digest(
     max_frame_bytes: usize,
     hash: &mut Sha256,
 ) -> Result<(), String> {
-    let frames = dicom_frame_count(object)?;
-    let offsets = optional_u64_values(object, tags::EXTENDED_OFFSET_TABLE)?;
-    let lengths = optional_u64_values(object, tags::EXTENDED_OFFSET_TABLE_LENGTHS)?;
+    // A mapping that fails leaves `hash` unused: the caller digests the
+    // Fragments instead.
     hash.update(b"frames");
-    visit_encapsulated_frames(
-        sequence,
-        frames,
-        offsets.as_deref(),
-        lengths.as_deref(),
-        max_frame_bytes,
-        |frame| {
-            let parts: Vec<&[u8]> = frame.parts().collect();
-            let len: usize = parts.iter().map(|part| part.len()).sum();
-            hash.update((len as u64).to_le_bytes());
-            for part in parts {
-                hash.update(part);
-            }
-        },
-    )
+    visit_object_frames(object, sequence, max_frame_bytes, |frame| {
+        let parts: Vec<&[u8]> = frame.parts().collect();
+        let len: usize = parts.iter().map(|part| part.len()).sum();
+        hash.update((len as u64).to_le_bytes());
+        for part in parts {
+            hash.update(part);
+        }
+    })
 }
 
 /// A digest of the Fragments' payloads as one byte string.
@@ -536,7 +520,6 @@ mod tests {
         let third = encapsulated(tmp.path(), "third", 1, vec![0], vec![frame]);
         let mut original = FirstCopy::new(&first);
         assert_eq!(original.compare(&second).unwrap(), Copies::Reencoded);
-        // The first file no longer parses, but its digests are kept.
         std::fs::write(tmp.path().join("first"), b"not DICOM").unwrap();
         assert_eq!(original.compare(&third).unwrap(), Copies::Reencoded);
     }

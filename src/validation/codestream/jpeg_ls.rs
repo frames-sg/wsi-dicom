@@ -101,6 +101,31 @@ pub(super) fn check(frame: &Frame<'_>, near_lossless: bool, report: &mut FrameRe
     }
 }
 
+/// The NEAR parameter of the first scan of the JPEG-LS stream that `bytes`
+/// begin (ISO/IEC 14495-1 C.2.3): 0 for lossless coding, more for
+/// near-lossless. The header is read by the marker grammar of `check`, so
+/// both read one stream alike. `None` when the bytes do not begin a stream,
+/// or its header is malformed or ends (SOI, EOI) before a scan header that
+/// parses, which `check` reports.
+pub(in crate::validation) fn first_scan_near(bytes: &[u8]) -> Option<u8> {
+    if !bytes.starts_with(&[0xFF, SOI]) {
+        return None;
+    }
+    for segment in header_segments(bytes) {
+        let segment = segment.ok()?;
+        match segment.marker {
+            SOI | EOI => return None,
+            SOS => {
+                return ScanHeader::parse(segment.payload)
+                    .ok()
+                    .map(|scan| scan.parameters[0])
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn check_frame_header(frame: &Frame<'_>, sof: &FrameHeader, report: &mut FrameReport<'_>) {
     let declared = frame.declared;
     declared.bits_stored.compare(

@@ -16,7 +16,6 @@ use super::{run_key_object_selection_check, run_structured_report_check};
 use crate::validation::{ValidationCheck, ValidationStatus};
 use fixtures::file;
 
-/// The rule's check of `object`, a KOS or an SR document.
 fn check(object: InMemDicomObject) -> ValidationCheck {
     let object = file(object);
     run_key_object_selection_check(Path::new("document.dcm"), &object)

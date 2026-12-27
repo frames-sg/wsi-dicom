@@ -1,6 +1,7 @@
 //! The Requirement Types and conditions of Template rows (PS3.16 6.1.7 and
 //! 6.1.8), evaluated over the Content Items one level matched.
 
+use dicom_core::Tag;
 use dicom_dictionary_std::tags;
 
 use super::matcher::{Level, Matching, Slot};
@@ -155,7 +156,7 @@ impl Context<'_, '_, '_> {
             .slots
             .iter()
             .zip(&self.matching.counts)
-            .filter(|(slot, _)| std::ptr::eq(slot.template, template) && slot.row().row == name)
+            .filter(|(slot, _)| slot.is_row(template, name))
             .map(|(_, count)| *count)
             .sum();
         let includes = self
@@ -163,11 +164,7 @@ impl Context<'_, '_, '_> {
             .includes
             .iter()
             .enumerate()
-            .filter(|(index, include)| {
-                std::ptr::eq(include.template, template)
-                    && include.template.rows[include.index].row == name
-                    && self.instantiated(*index)
-            })
+            .filter(|(index, include)| include.is_row(template, name) && self.instantiated(*index))
             .count();
         slots + u32::try_from(includes).unwrap_or(u32::MAX)
     }
@@ -177,11 +174,12 @@ impl Context<'_, '_, '_> {
         self.level
             .slots
             .iter()
-            .any(|slot| std::ptr::eq(slot.template, template) && slot.row().row == name)
-            || self.level.includes.iter().any(|include| {
-                std::ptr::eq(include.template, template)
-                    && include.template.rows[include.index].row == name
-            })
+            .any(|slot| slot.is_row(template, name))
+            || self
+                .level
+                .includes
+                .iter()
+                .any(|include| include.is_row(template, name))
     }
 
     /// Whether any row the INCLUDE `index` brought in matched a Content Item.
@@ -212,8 +210,7 @@ impl Context<'_, '_, '_> {
             return Need::Required;
         };
         let found = self.level.includes[index];
-        let row = &found.template.rows[found.index];
-        let own = match self.own(found.template, row) {
+        let own = match self.own(found.template, found.row()) {
             Need::Optional | Need::Undetermined if self.instantiated(index) => Need::Required,
             other => other,
         };
@@ -290,7 +287,7 @@ impl Context<'_, '_, '_> {
     /// The Content Item row `name` describes: the parent, when it matched
     /// that row, or the first one at this level.
     fn item_of(&self, template: &'static Template, name: &str) -> Option<Option<usize>> {
-        if std::ptr::eq(self.owner.template, template) && self.owner.row().row == name {
+        if self.owner.is_row(template, name) {
             return Some(self.tree.target(self.parent));
         }
         if !self.defines(template, name) {
@@ -301,13 +298,22 @@ impl Context<'_, '_, '_> {
                 .iter()
                 .zip(&self.matching.assigned)
                 .find(|(_, assigned)| {
-                    assigned.is_some_and(|found| {
-                        let slot = self.level.slots[found];
-                        std::ptr::eq(slot.template, template) && slot.row().row == name
-                    })
+                    assigned.is_some_and(|found| self.level.slots[found].is_row(template, name))
                 })
                 .and_then(|(child, _)| self.tree.target(*child)),
         )
+    }
+
+    /// Whether the first Item of Code Sequence `sequence` of Content Item
+    /// `node` is one of `codes`.
+    fn coded(&self, node: usize, sequence: Tag, codes: &[(Option<&str>, &str)]) -> bool {
+        items(self.tree.nodes[node].object, sequence)
+            .first()
+            .is_some_and(|code| {
+                codes
+                    .iter()
+                    .any(|(scheme, value)| code_is(code, *scheme, value))
+            })
     }
 
     fn concept_name(
@@ -317,18 +323,7 @@ impl Context<'_, '_, '_> {
         codes: &[(Option<&str>, &str)],
     ) -> Option<bool> {
         let item = self.item_of(template, name)?;
-        Some(item.is_some_and(|node| {
-            items(
-                self.tree.nodes[node].object,
-                tags::CONCEPT_NAME_CODE_SEQUENCE,
-            )
-            .first()
-            .is_some_and(|code| {
-                codes
-                    .iter()
-                    .any(|(scheme, value)| code_is(code, *scheme, value))
-            })
-        }))
+        Some(item.is_some_and(|node| self.coded(node, tags::CONCEPT_NAME_CODE_SEQUENCE, codes)))
     }
 
     fn value(
@@ -341,13 +336,7 @@ impl Context<'_, '_, '_> {
         let item = self.item_of(template, name)?;
         Some(match item {
             None => or_absent,
-            Some(node) => items(self.tree.nodes[node].object, tags::CONCEPT_CODE_SEQUENCE)
-                .first()
-                .is_some_and(|code| {
-                    codes
-                        .iter()
-                        .any(|(scheme, value)| code_is(code, *scheme, value))
-                }),
+            Some(node) => self.coded(node, tags::CONCEPT_CODE_SEQUENCE, codes),
         })
     }
 

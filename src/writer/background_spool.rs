@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 
 use super::pixel_data::{checked_frame_len, padded_fragment_len, StreamingPixelDataFrameWriter};
 use super::pixel_storage::PixelDataSpool;
+use crate::error::io_error;
 use crate::Error;
 
 /// Frames queued for the writer thread. Encoded frames are at most a few
@@ -24,8 +25,8 @@ pub(crate) struct BackgroundPixelDataSpool {
 }
 
 impl BackgroundPixelDataSpool {
-    pub(crate) fn create(path: PathBuf, frame_count: usize) -> Result<Self, Error> {
-        let mut spool = PixelDataSpool::create(path.clone(), frame_count)?;
+    pub(crate) fn create(path: PathBuf) -> Result<Self, Error> {
+        let mut spool = PixelDataSpool::create(path.clone())?;
         let (sender, frames) = sync_channel::<Vec<u8>>(QUEUED_SPOOL_FRAMES);
         let writer = std::thread::Builder::new()
             .name("wsi-dicom-spool".into())
@@ -35,7 +36,7 @@ impl BackgroundPixelDataSpool {
                 }
                 Ok(spool)
             })
-            .map_err(|source| Error::Io { path, source })?;
+            .map_err(io_error(&path))?;
         Ok(Self {
             sender: Some(sender),
             writer: Some(writer),

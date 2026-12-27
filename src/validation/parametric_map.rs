@@ -38,11 +38,7 @@ pub(super) fn run_parametric_map_check(
     image_type(root, &groups, &mut findings);
     let photometric = string(root, tags::PHOTOMETRIC_INTERPRETATION);
     let signed = signed_input(root);
-    let explicit = object
-        .meta()
-        .transfer_syntax()
-        .trim_end_matches(['\0', ' '])
-        != uids::IMPLICIT_VR_LITTLE_ENDIAN;
+    let explicit = object.meta().transfer_syntax() != uids::IMPLICIT_VR_LITTLE_ENDIAN;
     for (path, voi) in groups.macro_items(tags::FRAME_VOILUT_SEQUENCE) {
         voi_window(voi, path, photometric.as_deref(), &mut findings);
         for (index, lut) in items(voi, tags::VOILUT_SEQUENCE).iter().enumerate() {
@@ -234,10 +230,7 @@ const FLOAT_PIXELS: [(Tag, VR, i64); 2] = [
 /// Transfer Syntax, of VR OF or OD, with Bits Allocated 32 or 64 and no Bits
 /// Stored, High Bit or Pixel Representation.
 fn float_pixels(object: &DefaultDicomObject, held: bool, findings: &mut Findings) {
-    let syntax = object
-        .meta()
-        .transfer_syntax()
-        .trim_end_matches(['\0', ' ']);
+    let syntax = object.meta().transfer_syntax();
     let standard = syntax.starts_with("1.2.840.10008.1.2");
     let explicit = syntax != uids::IMPLICIT_VR_LITTLE_ENDIAN;
     if !held

@@ -115,11 +115,7 @@ pub(in crate::validation) fn data_set_start(path: &Path) -> Result<(u64, String)
         .elements
         .iter()
         .find(|element| element.tag == tags::TRANSFER_SYNTAX_UID)
-        .map(|element| {
-            String::from_utf8_lossy(&element.value)
-                .trim_end_matches(['\0', ' '])
-                .to_string()
-        })
+        .map(|element| super::unpadded(&String::from_utf8_lossy(&element.value)).to_string())
         .ok_or("the File Meta Information has no Transfer Syntax UID (0002,0010)")?;
     let offset = (PREAMBLE + 4 + 12) as u64 + u64::from(group.length);
     Ok((offset, transfer_syntax))
@@ -147,9 +143,7 @@ fn check_encoded_group(path: &Path, family: &mut Family) -> Option<InMemDicomObj
             )
         });
     }
-    let mut definitions = Vec::new();
-    flatten(FILE_META.nodes, FILE_META, &mut definitions);
-    let definitions = by_tag(&definitions);
+    let definitions = by_tag(&flatten(FILE_META.nodes, FILE_META));
     // "any Tag (0002,xxxx) not defined in Table 7.1-1 shall be ignored" (PS3.10 7.1).
     let meta = meta_object(
         elements
@@ -187,16 +181,11 @@ fn check_encoded_group(path: &Path, family: &mut Family) -> Option<InMemDicomObj
         Presence::Evaluate,
         0,
     );
-    ValueChecks {
-        vr_vm: &mut table_findings.vr_vm,
-        format: &mut table_findings.value_format,
-        advisories: &mut table_findings.advisories,
-        encoding: Encoding {
-            explicit_vr: true,
-            extended_characters: false,
-        },
-    }
-    .data_set(&meta, "", 0);
+    let encoding = Encoding {
+        explicit_vr: true,
+        extended_characters: false,
+    };
+    ValueChecks::new(&mut table_findings, encoding).data_set(&meta);
     family.absorb(table_findings.presence);
     family.absorb(table_findings.vr_vm);
     family.absorb(table_findings.value_format);

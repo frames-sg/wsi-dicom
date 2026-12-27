@@ -185,12 +185,50 @@ fn each_broken_requirement_fails_its_check() {
     assert!(unbroken.is_empty(), "{unbroken:#?}");
 }
 
+/// The parts of every multipart Retrieve response are audited, once: those
+/// of the XML Metadata a negotiation probe selects and of the stored
+/// Instance read back, as those of the Frames, Bulk Data, Metadata and
+/// Instance responses are (8.6.1.2 Table 8.6.1-1).
+#[test]
+fn the_parts_of_every_multipart_retrieve_response_are_audited_once() {
+    let (root, slide) = slide();
+    let file = root.path().join("store.dcm");
+    std::fs::write(&file, &slide.file).unwrap();
+    let mut unaudited = Vec::new();
+    for (broken, stores, request) in [
+        (
+            Break::NegotiatedPartNoContentLocation,
+            false,
+            "/metadata: part 1 has no Content-Location",
+        ),
+        (
+            Break::StoredPartNoContentLocation,
+            true,
+            "characters): part 1 has no Content-Location",
+        ),
+    ] {
+        let run = run(Arc::clone(&slide), &[broken], |options| {
+            if stores {
+                options.store_file = Some(file.clone());
+            }
+        });
+        let check = run.check("dicomweb-content-location");
+        if check.status != DicomWebStatus::Failed
+            || !check.message.starts_with("1 violation: GET ")
+            || !check.message.contains(request)
+        {
+            unaudited.push(format!("{broken:?} {:?}: {}", check.status, check.message));
+        }
+    }
+    assert!(unaudited.is_empty(), "{unaudited:#?}");
+}
+
 /// The recommendations ("should") a Break departs from, the check that
 /// advises of it, a part of the advisory, and whether the run stores.
 const ADVISORIES: &[(Break, &str, &str, bool)] = &[
-    (Break::RetrieveErrorEmpty, "dicomweb-error-responses", "answered 404 with no payload; a failure response payload should contain a Status Report explaining the error and whether it is temporary or permanent (PS3.18 2026d 10.4.3.3", false),
+    (Break::RetrieveErrorEmpty, "dicomweb-error-responses", "answered 404 with no payload; a failure response payload should contain a Status Report explaining the error and whether it is temporary or permanent (PS3.18 2026e 10.4.3.3", false),
     (Break::ServerErrorEmpty, "dicomweb-error-responses", "/thumbnail answered 500 with no payload", false),
-    (Break::SearchTooBroadEmpty, "dicomweb-error-responses", "answered 413 with no payload; a failure response payload should contain a Status Report explaining the error and whether it is temporary or permanent (PS3.18 2026d 10.6.3.1 Table 10.6.3-1", false),
+    (Break::SearchTooBroadEmpty, "dicomweb-error-responses", "answered 413 with no payload; a failure response payload should contain a Status Report explaining the error and whether it is temporary or permanent (PS3.18 2026e 10.6.3.1 Table 10.6.3-1", false),
     (Break::NotAcceptableUnlisted, "dicomweb-error-responses", "answered 406 with a payload that lists no Media Type", false),
     (Break::NoAcceptStatusReportJson, "dicomweb-accept-required", "it should be text/html", false),
     (Break::StoreConflictEmpty, "dicomweb-error-responses", "POST /dicomweb/studies answered 409 with no payload", true),

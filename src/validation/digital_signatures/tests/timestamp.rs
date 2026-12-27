@@ -40,7 +40,6 @@ struct TstInfo {
     gen_time: GeneralizedTime,
 }
 
-/// How the test TSA builds a token.
 struct Token {
     imprint_algorithm: ObjectIdentifier,
     /// The hash of the Signature the token certifies.
@@ -58,7 +57,6 @@ struct Token {
 }
 
 impl Token {
-    /// A token that certifies `signature`, as a TSA makes one.
     fn certifying(signature: &[u8]) -> Self {
         Self {
             imprint_algorithm: MacAlgorithm::Sha256.oid(),
@@ -102,7 +100,6 @@ fn tst_info(request: &Token) -> Vec<u8> {
     .unwrap()
 }
 
-/// The test TSA's SignerInfo over `tst_info`, with SHA256.
 fn signer_info(request: &Token, certificate: &Certificate, tst_info: &[u8]) -> SignerInfo {
     let sha256 = MacAlgorithm::Sha256;
     let mut digest = sha256.digest(tst_info).to_vec();
@@ -151,7 +148,6 @@ fn signer_info(request: &Token, certificate: &Certificate, tst_info: &[u8]) -> S
     }
 }
 
-/// A TimeStampToken as `request` describes it.
 fn token(request: &Token) -> Vec<u8> {
     let tst_info = tst_info(request);
     let certificate = Certificate::from_der(&tsa().certificate).unwrap();
@@ -247,7 +243,7 @@ fn a_token_without_its_tsa_certificate_is_matched_but_not_verified() {
 fn a_token_of_another_signature_fails() {
     assert_token_violation(
         |request| request.imprint[0] ^= 1,
-        "Digital Signatures Sequence (FFFA,FFFA)[1]: Certified Timestamp (0400,0310) messageImprint is not the SHA256 hash of Signature (0400,0120), so the token does not certify this Signature (PS3.3 2026d Table C.12-6 and RFC 3161 2.4.2)",
+        "Digital Signatures Sequence (FFFA,FFFA)[1]: Certified Timestamp (0400,0310) messageImprint is not the SHA256 hash of Signature (0400,0120), so the token does not certify this Signature (PS3.3 2026e Table C.12-6 and RFC 3161 2.4.2)",
     );
 }
 
@@ -277,7 +273,7 @@ fn a_timestamp_the_rule_cannot_read_fails() {
 
     assert_token_violation(
         |request| request.imprint_algorithm = ObjectIdentifier::new_unwrap("1.2.826.0.1.3680043.10.999.4"),
-        "Certified Timestamp (0400,0310) messageImprint hashes with 1.2.826.0.1.3680043.10.999.4, not a hash of PS3.3 2026d Table C.12.1.1.3.1.2-1, so it cannot be compared with the Signature",
+        "Certified Timestamp (0400,0310) messageImprint hashes with 1.2.826.0.1.3680043.10.999.4, not a hash of PS3.3 2026e Table C.12.1.1.3.1.2-1, so it cannot be compared with the Signature",
     );
 
     let mut data_set = timestamped(|signature| token(&Token::certifying(signature)));
@@ -286,11 +282,10 @@ fn a_timestamp_the_rule_cannot_read_fails() {
     });
     assert_violation(
         &file(data_set, JPEG_BASELINE),
-        "Certified Timestamp Type (0400,0305) is \"PGP\"; CMS_TSP, the RFC 3161 token of PS3.15 2026d C.1, is the type whose Certified Timestamp (0400,0310) can be read (PS3.3 2026d Table C.12-6)",
+        "Certified Timestamp Type (0400,0305) is \"PGP\"; CMS_TSP, the RFC 3161 token of PS3.15 2026e C.1, is the type whose Certified Timestamp (0400,0310) can be read (PS3.3 2026e Table C.12-6)",
     );
 }
 
-/// DER tag, length and `content`.
 fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
     let mut encoded = vec![tag];
     let length = content.len();

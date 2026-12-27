@@ -17,11 +17,6 @@ pub(super) struct PrivateBlocks {
     used: BTreeMap<(u16, u8), Tag>,
 }
 
-/// Whether `tag` is a Private Creator Data Element (gggg,0010-00FF).
-pub(super) fn is_creator(tag: Tag) -> bool {
-    !tag.group().is_multiple_of(2) && (0x0010..=0x00FF).contains(&tag.element())
-}
-
 impl PrivateBlocks {
     /// Records a Private Data Element (odd group) of the Data Set.
     pub(super) fn element(&mut self, tag: Tag, path: &str, findings: &mut Family) {

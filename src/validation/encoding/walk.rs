@@ -9,13 +9,13 @@ use dicom_core::{Tag, VR};
 use dicom_dictionary_std::tags;
 
 use super::charset::{specific_character_set, Repertoire};
-use super::private::{is_creator, PrivateBlocks};
+use super::private::PrivateBlocks;
 use super::reader::{Failure, Source};
 use super::text::TextScanner;
 use crate::validation::disclosure::Nesting;
 use crate::validation::iod::{
-    dictionary_vrs, element_label, is_private, item_admits_specific_character_set, long_length,
-    raw_tag as raw, tag_text, Family, MAX_NESTING,
+    dictionary_vrs, element_label, is_private, is_private_creator,
+    item_admits_specific_character_set, long_length, raw_tag as raw, tag_text, Family, MAX_NESTING,
 };
 use crate::validation::pixel_structure::NativeFrame;
 
@@ -258,7 +258,7 @@ fn implicit_vr(tag: Tag) -> Option<VR> {
     if tag.element() == 0x0000 {
         return Some(VR::UL);
     }
-    if is_creator(tag) {
+    if is_private_creator(tag) {
         return Some(VR::LO);
     }
     if is_private(tag) {
@@ -926,7 +926,7 @@ impl Walker<'_> {
             .map(|scanner| scanner.withholding(context.nesting.withholds(tag)));
         let captured = tag == tags::SPECIFIC_CHARACTER_SET
             || tag.element() == 0x0000
-            || is_creator(tag)
+            || is_private_creator(tag)
             || matches!(
                 tag,
                 tags::ROWS
@@ -1058,7 +1058,7 @@ impl Walker<'_> {
                 let label = || context.label(tag);
                 self.pad_byte(label, size, header.length, &bytes.tail);
             }
-            _ if is_creator(tag) => {
+            _ if is_private_creator(tag) => {
                 let implicit = !layout.explicit_vr;
                 context
                     .private

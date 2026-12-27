@@ -27,6 +27,10 @@ use crate::validation::RequirementDisposition::{
 const VL_WSI: &str = "A.32.8";
 /// The File-set of a DICOMDIR: PS3.3 Annex F and PS3.10 Chapter 8.
 const FILE_SET: &str = "file-set";
+/// The Segmentation IOD.
+const SEGMENTATION: &str = "A.51";
+/// The Parametric Map IOD.
+const PARAMETRIC_MAP: &str = "A.75";
 /// The Microscopy Bulk Simple Annotations IOD, which defines no Pixel Data.
 const BULK_ANNOTATIONS: &str = "A.87";
 const NO_PIXEL_DATA: RequirementDisposition = OutsideScope(
@@ -37,6 +41,19 @@ const NO_PIXEL_DATA: RequirementDisposition = OutsideScope(
 const DOCUMENT_IODS: [&str; 5] = ["A.35.4", "A.35.1", "A.35.2", "A.35.3", "A.35.13"];
 const NO_DOCUMENT_PIXEL_DATA: RequirementDisposition =
     OutsideScope("An SR or KOS Document has no Pixel Data, Overlay or Waveform");
+
+/// Why a statement that binds Pixel Data is outside the scope of `iod`, for
+/// an IOD that defines none.
+fn no_pixel_data(iod: &str) -> Option<RequirementDisposition> {
+    if iod == BULK_ANNOTATIONS {
+        Some(NO_PIXEL_DATA)
+    } else if DOCUMENT_IODS.contains(&iod) {
+        Some(NO_DOCUMENT_PIXEL_DATA)
+    } else {
+        None
+    }
+}
+
 /// The Clean Pixel Data and Clean Recognizable Visual Features statements
 /// (E.3.1, E.3.2) in an IOD without pixels: no Pixel Data, Float Pixel Data
 /// or Double Float Pixel Data.
@@ -46,9 +63,9 @@ const NO_PIXELS_TO_CLEAN: RequirementDisposition = OutsideScope(
 /// The check family of the recommendations ("should") no check holds yet.
 const RECOMMENDATIONS: &str = "recommendations";
 /// The other image IODs whose pixel restrictions constrain motion encodings.
-const IMAGE_IODS: [&str; 2] = ["A.51", "A.75"];
+const IMAGE_IODS: [&str; 2] = [SEGMENTATION, PARAMETRIC_MAP];
 /// The IODs with Plane Orientation (Patient) Functional Groups.
-const PATIENT_PLANE_IODS: [&str; 2] = ["A.51", "A.75"];
+const PATIENT_PLANE_IODS: [&str; 2] = [SEGMENTATION, PARAMETRIC_MAP];
 
 impl Requirement {
     /// The statement's disposition in each of its IODs other than VL WSI,
@@ -93,9 +110,8 @@ impl Requirement {
                 self,
                 Ps15_E_3_1_40d8f8 | Ps15_E_3_1_3a4bfe | Ps15_E_3_2_8c7718 | Ps15_E_3_2_4931da
             );
-            let without_pixels = iod == BULK_ANNOTATIONS || DOCUMENT_IODS.contains(&iod);
             return Some(match self.disposition() {
-                _ if pixel_option && without_pixels => NO_PIXELS_TO_CLEAN,
+                _ if pixel_option && no_pixel_data(iod).is_some() => NO_PIXELS_TO_CLEAN,
                 Checked(rule) if !rule_iods(rule).contains(&iod) => Unchecked(family),
                 other => other,
             });
@@ -103,9 +119,7 @@ impl Requirement {
         let disposition = match self {
             // Table C.8.32-2 applies C.8.16.1.3 to Parametric Map Image Type
             // Value 3, which intrinsic-wsi-dicom-parametric-map fails as MIXED.
-            Ps3_C_8_16_1_3_6f1c70 if iod == "A.75" => {
-                family_rule(iod).map_or(Unchecked(family), Checked)
-            }
+            Ps3_C_8_16_1_3_6f1c70 if iod == PARAMETRIC_MAP => family_check(iod),
             // A.35.4.3.1.3 fixes TID 2010 at the root, and the KOS check fails
             // a root without its Content Template Sequence (DCMR, 2010).
             Ps3_C_18_8_1_2_96463f if iod == "A.35.4" => {
@@ -168,29 +182,29 @@ impl Requirement {
             | Ps3_C_7_6_2_1_1_29ac83
                 if PATIENT_PLANE_IODS.contains(&iod) =>
             {
-                family_rule(iod).map_or(Unchecked(family), Checked)
+                family_check(iod)
             }
-            Ps3_C_7_6_16_2_25_2f8353 | Ps3_C_7_6_16_2_25_b8dc4e if iod == "A.75" => Undecidable(
-                "Whether an Attribute had one Value in every converted source image is not encoded",
-            ),
-            Ps3_C_7_6_16_2_25_8fe231 if iod == "A.75" => {
+            Ps3_C_7_6_16_2_25_2f8353 | Ps3_C_7_6_16_2_25_b8dc4e if iod == PARAMETRIC_MAP => {
+                Undecidable(
+                    "Whether an Attribute had one Value in every converted source image is not encoded",
+                )
+            }
+            Ps3_C_7_6_16_2_25_8fe231 if iod == PARAMETRIC_MAP => {
                 Behavior("Binds how a conversion matches Private Attribute Values")
             }
-            Ps3_C_7_6_3_1_5_1d78b7 if iod == "A.51" => family_rule(iod).map_or(Unchecked(family), Checked),
+            Ps3_C_7_6_3_1_5_7e54e3 if iod == SEGMENTATION => family_check(iod),
             // An encapsulated Float or Double Float Pixel Data Value is an
             // invalid file encoding before the Parametric Map family can
             // inspect its pixels.
-            Ps5_8_2_0fadc3 if iod == "A.75" => Checked("intrinsic-wsi-dicom-encoding"),
-            Ps5_8_2_18602a | Ps5_8_2_4bcda5 if iod == "A.75" => {
-                family_rule(iod).map_or(Unchecked(family), Checked)
-            }
+            Ps5_8_2_0fadc3 if iod == PARAMETRIC_MAP => Checked("intrinsic-wsi-dicom-encoding"),
+            Ps5_8_2_18602a | Ps5_8_2_4bcda5 if iod == PARAMETRIC_MAP => family_check(iod),
             // Table C.8.32-2 takes Image Type Values 3 and 4 from C.8.16.1.3 and C.8.16.1.4.
             Ps3_C_8_16_1_3_66c2ea | Ps3_C_8_16_1_4_0067a1 | Ps3_C_8_16_1_4_e1a716
-                if iod == "A.75" =>
+                if iod == PARAMETRIC_MAP =>
             {
-                family_rule(iod).map_or(Unchecked(family), Checked)
+                family_check(iod)
             }
-            Ps3_C_8_16_1_4_2f3775 if iod == "A.75" => Undecidable(
+            Ps3_C_8_16_1_4_2f3775 if iod == PARAMETRIC_MAP => Undecidable(
                 "Whether a pixel contrast was derived, and how, is not encoded apart from Value 4 itself",
             ),
             _ if is_motion(self) && IMAGE_IODS.contains(&iod) => motion(self, iod),
@@ -234,7 +248,7 @@ impl Requirement {
             | Ps3_C_7_6_16_2_3_1_39c820 => {
                 "Binds Frames whose Volumetric Properties (0008,9206) is SAMPLED; the IOD includes no Volumetric Properties or enumerates only VOLUME (Table C.8.35.2-1)"
             }
-            Ps3_C_7_6_3_1_5_1d78b7 => "Binds Palette Color Lookup Tables in the Segmentation IOD",
+            Ps3_C_7_6_3_1_5_7e54e3 => "Binds Palette Color Lookup Tables in the Segmentation IOD",
             Ps3_C_8_12_2_1_1_4fc3ea => {
                 "Image Center Point Coordinates Sequence (0040,071A) belongs to the Slide Coordinates Module, which the IOD does not include"
             }
@@ -276,7 +290,7 @@ impl Requirement {
 /// no video syntax fits the Parametric Map's 16-bit MONOCHROME2 samples.
 fn motion(requirement: Requirement, iod: &str) -> RequirementDisposition {
     let section = requirement.statement().section;
-    if iod == "A.75" {
+    if iod == PARAMETRIC_MAP {
         return OutsideScope("Table C.8.32-2 requires one MONOCHROME2 sample with 16 stored bits (or native floating-point pixels); MPEG2 requires 8 bits, while AVC/H.264 and HEVC/H.265 require three YBR_PARTIAL_420 samples, so no Parametric Map uses a motion encoding");
     }
     if matches!(section, "8.2.5" | "8.2.6" | "A.4.5") {
@@ -332,26 +346,18 @@ impl Requirement {
         if runs {
             return not_held(self, iod).unwrap_or(base);
         }
+        let binds_pixels = matches!(base, Checked(_) | OutsideScope(_) | Unchecked(_))
+            && (encodes_pixels(statement) || images_only(base));
+        if let (true, Some(outside)) = (binds_pixels, no_pixel_data(iod)) {
+            return outside;
+        }
         match base {
-            Checked(_) | OutsideScope(_) | Unchecked(_)
-                if iod == BULK_ANNOTATIONS && (encodes_pixels(statement) || images_only(base)) =>
-            {
-                NO_PIXEL_DATA
-            }
-            Checked(_) | OutsideScope(_) | Unchecked(_)
-                if DOCUMENT_IODS.contains(&iod)
-                    && (encodes_pixels(statement) || images_only(base)) =>
-            {
-                NO_DOCUMENT_PIXEL_DATA
-            }
             Checked(_) if iod == FILE_SET && icon_pixel_statement(self) => {
                 Checked("intrinsic-wsi-dicom-file-set")
             }
             // A statement several IOD families carry is held by each one's
             // own family check.
-            Checked(rule) if is_family_rule(rule) => {
-                family_rule(iod).map_or(Unchecked(family(iod)), Checked)
-            }
+            Checked(rule) if is_family_rule(rule) => family_check(iod),
             Checked(_) => Unchecked(family(iod)),
             // A recommendation awaits its check in every scope alike.
             Unchecked(RECOMMENDATIONS) => base,
@@ -455,12 +461,19 @@ fn encodes_pixels(statement: Statement) -> bool {
             .any(within)
 }
 
+/// How the family check of `iod` holds a statement of its family: the check
+/// where the dispatch runs one on the IOD's objects, else the family the
+/// statement awaits.
+fn family_check(iod: &str) -> RequirementDisposition {
+    family_rule(iod).map_or(Unchecked(family(iod)), Checked)
+}
+
 /// The check family a statement awaits in an IOD's objects.
 pub(super) fn family(iod: &str) -> &'static str {
     match iod {
-        "A.87" => "bulk-annotations",
-        "A.51" => "segmentation",
-        "A.75" => "parametric-map",
+        BULK_ANNOTATIONS => "bulk-annotations",
+        SEGMENTATION => "segmentation",
+        PARAMETRIC_MAP => "parametric-map",
         "A.35.4" => "key-object-selection",
         "A.35.1" | "A.35.2" | "A.35.3" | "A.35.13" => "structured-report",
         FILE_SET => "file-set",

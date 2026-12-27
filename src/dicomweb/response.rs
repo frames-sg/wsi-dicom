@@ -5,14 +5,15 @@
 use std::collections::BTreeMap;
 
 use dicom_core::Tag;
+use dicom_object::mem::InMemElement;
 use dicom_object::InMemDicomObject;
 
 use super::client::Exchange;
-use super::media::MediaType;
+use super::media::{MediaType, JSON};
 use super::multipart::{self, Part};
 use super::report::Verdict;
 use super::EDITION;
-use crate::validation::read_json_data_sets;
+use crate::validation::{read_json_data_sets, unpadded};
 
 /// "PS3.18 <edition> <sections>".
 pub(crate) fn sec(sections: &str) -> String {
@@ -93,7 +94,16 @@ pub(crate) fn expect_json(
     exchange: &Exchange,
     reference: &str,
 ) -> Option<Vec<InMemDicomObject>> {
-    expect_media_type(verdict, exchange, "application/dicom+json", reference)?;
+    expect_media_type(verdict, exchange, JSON, reference)?;
+    data_sets(verdict, exchange)
+}
+
+/// The Data Sets of a DICOM JSON payload, its JSON Model violations
+/// recorded.
+pub(crate) fn data_sets(
+    verdict: &mut Verdict,
+    exchange: &Exchange,
+) -> Option<Vec<InMemDicomObject>> {
     match read_json_data_sets(&exchange.body, &BTreeMap::new()) {
         Ok((objects, violations)) => {
             if let Some(violations) = violations {
@@ -176,10 +186,26 @@ pub(crate) fn expect_multipart<'e>(
 
 /// The trimmed text of a Data Set's Attribute.
 pub(crate) fn text(object: &InMemDicomObject, tag: Tag) -> Option<String> {
-    object
-        .get(tag)
-        .and_then(|element| element.to_str().ok())
-        .map(|value| value.trim_end_matches(['\0', ' ']).trim().to_string())
+    object.get(tag).and_then(element_text)
+}
+
+/// The trimmed text of an Attribute's Values.
+pub(crate) fn element_text(element: &InMemElement) -> Option<String> {
+    element
+        .to_str()
+        .ok()
+        .map(|value| unpadded(&value).trim().to_string())
+}
+
+/// The first of `objects` whose Attribute `tag` is `value`.
+pub(crate) fn find_by<'o>(
+    objects: &'o [InMemDicomObject],
+    tag: Tag,
+    value: &str,
+) -> Option<&'o InMemDicomObject> {
+    objects
+        .iter()
+        .find(|object| text(object, tag).as_deref() == Some(value))
 }
 
 /// An Attribute's first Value as an unsigned integer.
@@ -187,6 +213,14 @@ pub(crate) fn integer(object: &InMemDicomObject, tag: Tag) -> Option<u64> {
     object
         .get(tag)
         .and_then(|element| element.to_int::<u64>().ok())
+}
+
+/// The Tag that eight hexadecimal digits name, as a DICOM JSON property
+/// name and a Search Query Parameter key do (PS3.18 F.2.2 and 8.3.4.1).
+pub(crate) fn hex_tag(text: &str) -> Option<Tag> {
+    let hex = text.len() == 8 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let value = u32::from_str_radix(text, 16).ok().filter(|_| hex)?;
+    Some(Tag((value >> 16) as u16, value as u16))
 }
 
 /// "(gggg,eeee)".

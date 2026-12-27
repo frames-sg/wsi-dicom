@@ -1,24 +1,20 @@
 use super::types::{MetalComposeStripsParams, MetalComposeTileRequest, PackedMetalStrips};
 use crate::error::Error;
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(super) enum ComposeAddressWidth {
     U32,
     U64,
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ComposeAddressPlan {
-    pub(super) request: MetalComposeTileRequest,
     pub(super) params: MetalComposeStripsParams,
     pub(super) dst_stride: usize,
     pub(super) dst_bytes: usize,
     pub(super) address_width: ComposeAddressWidth,
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 impl ComposeAddressPlan {
     pub(super) fn new(
         request: MetalComposeTileRequest,
@@ -108,7 +104,6 @@ impl ComposeAddressPlan {
         }
         let address_width = select_address_width(max_src, max_dst);
         Ok(Self {
-            request,
             params,
             dst_stride,
             dst_bytes,
@@ -117,7 +112,6 @@ impl ComposeAddressPlan {
     }
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(super) fn select_address_width(
     max_source_byte: Option<u64>,
     max_destination_byte: u64,
@@ -131,7 +125,6 @@ pub(super) fn select_address_width(
     }
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(super) fn max_destination_byte(params: &MetalComposeStripsParams) -> Result<u64, Error> {
     if params.output_width == 0 || params.output_height == 0 || params.bytes_per_pixel == 0 {
         return Err(Error::Unsupported {
@@ -152,7 +145,6 @@ pub(super) fn max_destination_byte(params: &MetalComposeStripsParams) -> Result<
         })
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(super) fn max_source_byte(params: &MetalComposeStripsParams) -> Result<Option<u64>, Error> {
     if params.valid_width == 0 || params.valid_height == 0 {
         return Ok(None);
@@ -209,7 +201,6 @@ pub(super) fn max_source_byte(params: &MetalComposeStripsParams) -> Result<Optio
         })
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 fn validate_compose_request_bounds(
     request: &MetalComposeTileRequest,
     first_col: u32,

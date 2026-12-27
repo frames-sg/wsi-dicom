@@ -5,10 +5,8 @@
 //! same validation path users run.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use dicom_core::value::DataSetSequence;
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
@@ -16,37 +14,15 @@ use dicom_dictionary_std::{tags, uids};
 use dicom_object::mem::InMemElement;
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
+use crate::test_support::NoExternalTools;
 use crate::validation::deidentification::DEIDENTIFICATION_RULE;
 use crate::validation::iod::deidentification::{
     confidentiality_attribute, ConfidentialityOption as O, DeidentificationAction as A,
     BASIC_PROFILE,
 };
 use crate::validation::{
-    validate_dicom_path_with_runner, CommandOutcome, ValidationCheck, ValidationCommandRunner,
-    ValidationOptions, ValidationStatus,
+    validate_dicom_path_with_runner, ValidationCheck, ValidationOptions, ValidationStatus,
 };
-
-/// External validators are not run here; non-strict validation skips them.
-struct NoTools;
-
-impl ValidationCommandRunner for NoTools {
-    fn find_command(&self, _name: &str) -> Option<PathBuf> {
-        None
-    }
-
-    fn run(
-        &self,
-        program: &Path,
-        _args: &[OsString],
-        _timeout: Duration,
-        _max_output_bytes: usize,
-    ) -> Result<CommandOutcome, std::io::Error> {
-        Err(std::io::Error::other(format!(
-            "{} is not run by these tests",
-            program.display()
-        )))
-    }
-}
 
 /// A two-instance pyramid: the instance exported from an 8 by 8 synthetic
 /// RGB slide in 2-pixel tiles, and a copy that is another SOP Instance of
@@ -275,7 +251,7 @@ fn protect_into(
 /// The de-identification checks of validating `directory`: per file, then
 /// over the set.
 fn deidentification_checks(directory: &Path) -> Vec<ValidationCheck> {
-    validate_dicom_path_with_runner(directory, &ValidationOptions::default(), &NoTools)
+    validate_dicom_path_with_runner(directory, &ValidationOptions::default(), &NoExternalTools)
         .expect("validation")
         .checks
         .into_iter()

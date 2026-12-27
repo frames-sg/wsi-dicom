@@ -1,15 +1,8 @@
 use std::time::Duration;
 
-use j2k_transcode::accelerator::{
-    DctGridToDwt97Job, DctToWaveletStageAccelerator, TranscodeStageError,
-};
-use j2k_transcode::{
-    dct8x8_blocks_then_dwt97_float_with_scratch, Dct97GridScratch, Dwt97TwoDimensional,
-};
 use j2k_transcode::{
     EncodeProgressionOrder, JpegTileBatchInput, JpegToHtj2kOptions, JpegToHtj2kTranscoder,
 };
-use rayon::prelude::*;
 
 use wsi_rs::RawCompressedTile;
 
@@ -18,7 +11,7 @@ use super::{
     ensure_consistent_pixel_profile, pixel_profile_from_raw_jpeg_tile,
     raw_jpeg_matches_frame_geometry,
 };
-use crate::error::Error;
+use crate::error::{allocation_error, Error};
 use crate::options::{EncodeBackendPreference, JpegDirectHtj2kProfile, TransferSyntax};
 use crate::report::ExportMetrics;
 use crate::tile::PixelProfile;
@@ -28,38 +21,6 @@ pub(super) struct BatchOutcome {
     pub(super) profile: PixelProfile,
     timings: Option<j2k_transcode::TranscodeTimingReport>,
     transcode_micros: u128,
-}
-
-#[derive(Debug, Default)]
-struct RayonDwt97BatchAccelerator;
-
-impl DctToWaveletStageAccelerator for RayonDwt97BatchAccelerator {
-    fn supports_dwt97_batch(&self) -> bool {
-        true
-    }
-
-    fn dct_grid_to_dwt97_batch(
-        &mut self,
-        jobs: &[DctGridToDwt97Job<'_>],
-    ) -> Result<Option<Vec<Dwt97TwoDimensional<f64>>>, TranscodeStageError> {
-        jobs.par_iter()
-            .map(|job| {
-                let mut scratch = Dct97GridScratch::default();
-                dct8x8_blocks_then_dwt97_float_with_scratch(
-                    job.blocks,
-                    job.block_cols,
-                    job.block_rows,
-                    job.width,
-                    job.height,
-                    &mut scratch,
-                )
-                .map_err(|source| {
-                    TranscodeStageError::backend("cpu", "9/7 DCT batch transform", source)
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(Some)
-    }
 }
 
 #[derive(Clone)]
@@ -127,24 +88,6 @@ fn htj2k_direct_pixel_profile(profile: PixelProfile) -> PixelProfile {
     }
 }
 
-pub(super) fn record_success(
-    metrics: &mut ExportMetrics,
-    pixel_profile: &mut Option<PixelProfile>,
-    direct: &BatchOutcome,
-    profile: JpegDirectHtj2kProfile,
-    mismatch_reason: &'static str,
-) -> Result<(), Error> {
-    ensure_consistent_pixel_profile(pixel_profile, direct.profile, mismatch_reason)?;
-    metrics.record_pixel_profile(direct.profile);
-    if profile == JpegDirectHtj2kProfile::Lossless53 {
-        metrics.record_jpeg_direct_htj2k_53_frame(direct.transcode_micros);
-    } else {
-        metrics.record_jpeg_direct_htj2k_97_frame(direct.transcode_micros);
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(super) fn record_route_success(
     metrics: &mut ExportMetrics,
     pixel_profile: &mut Option<PixelProfile>,
@@ -154,7 +97,13 @@ pub(super) fn record_route_success(
     source_jpeg_retile_duration: Duration,
     mismatch_reason: &'static str,
 ) -> Result<(), Error> {
-    record_success(metrics, pixel_profile, direct, profile, mismatch_reason)?;
+    ensure_consistent_pixel_profile(pixel_profile, direct.profile, mismatch_reason)?;
+    metrics.record_pixel_profile(direct.profile);
+    if profile == JpegDirectHtj2kProfile::Lossless53 {
+        metrics.record_jpeg_direct_htj2k_53_frame(direct.transcode_micros);
+    } else {
+        metrics.record_jpeg_direct_htj2k_97_frame(direct.transcode_micros);
+    }
     if let Some(timings) = direct.timings {
         metrics.record_jpeg_direct_htj2k_timings(timings);
     }
@@ -185,32 +134,15 @@ pub(super) fn encode_planned_batch_with_encoder(
     )
 }
 
-#[cfg_attr(
-    not(all(test, feature = "metal", target_os = "macos")),
-    allow(dead_code)
-)]
-pub(super) fn encode_frames_batch(
+#[cfg(test)]
+fn encode_frames_batch(
     frames: &[Frame],
     transfer_syntax: TransferSyntax,
     profile: JpegDirectHtj2kProfile,
     backend: EncodeBackendPreference,
 ) -> Result<Vec<Result<BatchOutcome, Error>>, Error> {
-    let mut encoder = BatchEncoder::new(transfer_syntax, profile, backend)?;
-    encode_frames_batch_with_encoder(frames, &mut encoder)
-}
-
-pub(super) fn encode_frames_batch_with_encoder(
-    frames: &[Frame],
-    encoder: &mut BatchEncoder,
-) -> Result<Vec<Result<BatchOutcome, Error>>, Error> {
-    let mut frame_refs = Vec::new();
-    frame_refs
-        .try_reserve_exact(frames.len())
-        .map_err(|_| Error::Unsupported {
-            reason: "direct JPEG frame reference batch exceeds available memory".into(),
-        })?;
-    frame_refs.extend(frames.iter());
-    encoder.encode_frame_refs_batch(&frame_refs)
+    let frame_refs = frames.iter().collect::<Vec<_>>();
+    BatchEncoder::new(transfer_syntax, profile, backend)?.encode_frame_refs_batch(&frame_refs)
 }
 
 pub(super) struct BatchEncoder {
@@ -250,120 +182,165 @@ impl BatchEncoder {
         let mut inputs = Vec::new();
         inputs
             .try_reserve_exact(frames.len())
-            .map_err(|_| Error::Unsupported {
-                reason: "direct JPEG transcode input batch exceeds available memory".into(),
-            })?;
+            .map_err(allocation_error(
+                "direct JPEG transcode input batch exceeds available memory",
+            ))?;
         inputs.extend(frames.iter().map(|frame| JpegTileBatchInput {
             bytes: frame.data.as_slice(),
         }));
-        let batch = self.transcode_batch(&inputs)?;
-        let batch_timings = batch.report.timings;
-        let mut timing_recorded = false;
-        let transform_share = if batch.report.successful_tiles > 0 {
-            batch.report.transform_us / batch.report.successful_tiles as u128
-        } else {
-            0
-        };
-
-        Ok(batch
-            .tiles
-            .into_iter()
-            .zip(frames.iter())
-            .map(|(encoded, frame)| {
-                encoded.map_or_else(
-                    |err| Err(to_wsi_error(err)),
-                    |encoded| {
-                        let timings = (!timing_recorded).then_some(batch_timings);
-                        timing_recorded = true;
-                        let transcode_micros = encoded
-                            .report
-                            .extract_us
-                            .saturating_add(encoded.report.transform_us)
-                            .saturating_add(transform_share)
-                            .saturating_add(encoded.report.encode_us);
-                        Ok(BatchOutcome {
-                            codestream: encoded.codestream,
-                            profile: htj2k_direct_pixel_profile(frame.profile),
-                            timings,
-                            transcode_micros,
-                        })
-                    },
-                )
-            })
-            .collect())
-    }
-
-    fn transcode_batch(
-        &mut self,
-        inputs: &[JpegTileBatchInput<'_>],
-    ) -> Result<j2k_transcode::EncodedTranscodeBatch, Error> {
-        transcode_batch_with_encoder(self, inputs)
-    }
-}
-
-fn transcode_batch_with_encoder(
-    encoder: &mut BatchEncoder,
-    inputs: &[JpegTileBatchInput<'_>],
-) -> Result<j2k_transcode::EncodedTranscodeBatch, Error> {
-    let is_float_97 = encoder.options.coefficient_path
-        == j2k_transcode::JpegToHtj2kCoefficientPath::FloatDirectLinear97;
-    if encoder.backend == EncodeBackendPreference::CpuOnly {
-        if is_float_97 {
-            let mut accelerator = RayonDwt97BatchAccelerator;
-            return encoder
-                .transcoder
-                .transcode_batch_with_accelerator(inputs, &encoder.options, &mut accelerator)
-                .map_err(to_wsi_error);
-        }
-        return encoder
-            .transcoder
-            .transcode_batch(inputs, &encoder.options)
-            .map_err(to_wsi_error);
-    }
-
-    #[cfg(all(feature = "metal", target_os = "macos"))]
-    {
-        let accelerator = encoder
-            .metal_accelerator
-            .get_or_insert_with(|| match encoder.backend {
-                EncodeBackendPreference::RequireDevice => {
-                    j2k_transcode_metal::MetalDctToWaveletStageAccelerator::new_explicit()
-                }
-                EncodeBackendPreference::Auto | EncodeBackendPreference::PreferDevice => {
-                    j2k_transcode_metal::MetalDctToWaveletStageAccelerator::for_auto()
-                }
-                EncodeBackendPreference::CpuOnly => {
-                    unreachable!("CpuOnly backend returned before Metal accelerator setup")
-                }
-            });
-        let encode_accelerator = encoder
-            .metal_encode_accelerator
-            .get_or_insert_with(j2k_metal::MetalEncodeStageAccelerator::for_ht_code_block_encode);
-        encoder
-            .transcoder
-            .transcode_batch_with_accelerators(
-                inputs,
-                &encoder.options,
-                accelerator,
-                encode_accelerator,
-            )
-            .map_err(to_wsi_error)
-    }
-
-    #[cfg(not(all(feature = "metal", target_os = "macos")))]
-    {
-        if encoder.backend == EncodeBackendPreference::RequireDevice {
+        #[cfg(not(all(feature = "metal", target_os = "macos")))]
+        if self.backend == EncodeBackendPreference::RequireDevice {
             return Err(Error::Unsupported {
                 reason:
                     "direct JPEG to HTJ2K device acceleration requires the metal feature on macOS"
                         .into(),
             });
         }
-        encoder
-            .transcoder
-            .transcode_batch(inputs, &encoder.options)
-            .map_err(to_wsi_error)
+        let mut outcomes = Vec::new();
+        outcomes
+            .try_reserve_exact(frames.len())
+            .map_err(allocation_error(
+                "direct JPEG transcode output batch exceeds available memory",
+            ))?;
+        process_transcode_batches(
+            &inputs,
+            |batch_inputs| self.transcode_batch_attempt(batch_inputs),
+            |start, batch| {
+                let end = start
+                    .checked_add(batch.tiles.len())
+                    .ok_or_else(|| Error::Encode {
+                        message: "direct JPEG transcode output range overflow".into(),
+                    })?;
+                let batch_frames = frames.get(start..end).ok_or_else(|| Error::Encode {
+                    message: "direct JPEG transcode output range exceeds requested frames".into(),
+                })?;
+                let batch_timings = batch.report.timings;
+                let mut timing_recorded = false;
+                let transform_share = if batch.report.successful_tiles > 0 {
+                    batch.report.transform_us / batch.report.successful_tiles as u128
+                } else {
+                    0
+                };
+                for (encoded, frame) in batch.tiles.into_iter().zip(batch_frames) {
+                    outcomes.push(encoded.map_or_else(
+                        |err| Err(to_wsi_error(err)),
+                        |encoded| {
+                            let timings = (!timing_recorded).then_some(batch_timings);
+                            timing_recorded = true;
+                            let transcode_micros = encoded
+                                .report
+                                .extract_us
+                                .saturating_add(encoded.report.transform_us)
+                                .saturating_add(transform_share)
+                                .saturating_add(encoded.report.encode_us);
+                            Ok(BatchOutcome {
+                                codestream: encoded.codestream,
+                                profile: htj2k_direct_pixel_profile(frame.profile),
+                                timings,
+                                transcode_micros,
+                            })
+                        },
+                    ));
+                }
+                Ok(())
+            },
+        )?;
+        Ok(outcomes)
     }
+
+    fn transcode_batch_attempt(
+        &mut self,
+        inputs: &[JpegTileBatchInput<'_>],
+    ) -> Result<j2k_transcode::EncodedTranscodeBatch, j2k_transcode::JpegToHtj2kError> {
+        if self.backend == EncodeBackendPreference::CpuOnly {
+            return self.transcoder.transcode_batch(inputs, &self.options);
+        }
+
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        {
+            let accelerator = self
+                .metal_accelerator
+                .get_or_insert_with(|| match self.backend {
+                    EncodeBackendPreference::RequireDevice => {
+                        j2k_transcode_metal::MetalDctToWaveletStageAccelerator::new_explicit()
+                    }
+                    EncodeBackendPreference::Auto | EncodeBackendPreference::PreferDevice => {
+                        j2k_transcode_metal::MetalDctToWaveletStageAccelerator::for_auto()
+                    }
+                    EncodeBackendPreference::CpuOnly => {
+                        unreachable!("CpuOnly backend returned before Metal accelerator setup")
+                    }
+                });
+            let encode_accelerator = self.metal_encode_accelerator.get_or_insert_with(
+                j2k_metal::MetalEncodeStageAccelerator::for_ht_code_block_encode,
+            );
+            self.transcoder.transcode_batch_with_accelerators(
+                inputs,
+                &self.options,
+                accelerator,
+                encode_accelerator,
+            )
+        }
+
+        #[cfg(not(all(feature = "metal", target_os = "macos")))]
+        {
+            debug_assert_ne!(self.backend, EncodeBackendPreference::RequireDevice);
+            self.transcoder.transcode_batch(inputs, &self.options)
+        }
+    }
+}
+
+fn process_transcode_batches<'a>(
+    inputs: &'a [JpegTileBatchInput<'a>],
+    mut attempt: impl FnMut(
+        &'a [JpegTileBatchInput<'a>],
+    ) -> Result<
+        j2k_transcode::EncodedTranscodeBatch,
+        j2k_transcode::JpegToHtj2kError,
+    >,
+    mut append: impl FnMut(usize, j2k_transcode::EncodedTranscodeBatch) -> Result<(), Error>,
+) -> Result<(), Error> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    let stack_capacity = usize::BITS as usize - inputs.len().leading_zeros() as usize;
+    let mut pending = Vec::new();
+    pending
+        .try_reserve_exact(stack_capacity)
+        .map_err(allocation_error(
+            "direct JPEG transcode retry plan exceeds available memory",
+        ))?;
+    pending.push((0, inputs));
+
+    while let Some((start, batch_inputs)) = pending.pop() {
+        match attempt(batch_inputs) {
+            Ok(batch) => {
+                if batch.tiles.len() != batch_inputs.len()
+                    || batch.report.tile_count != batch_inputs.len()
+                {
+                    return Err(Error::Encode {
+                        message: format!(
+                            "direct JPEG transcode returned {} tile(s) for {} input(s)",
+                            batch.tiles.len(),
+                            batch_inputs.len()
+                        ),
+                    });
+                }
+                append(start, batch)?;
+            }
+            Err(j2k_transcode::JpegToHtj2kError::MemoryCapExceeded { requested, cap })
+                if batch_inputs.len() > 1 && requested > cap =>
+            {
+                let middle = batch_inputs.len() / 2;
+                let (left, right) = batch_inputs.split_at(middle);
+                // LIFO order appends every successful group in input order.
+                pending.push((start + middle, right));
+                pending.push((start, left));
+            }
+            Err(error) => return Err(to_wsi_error(error)),
+        }
+    }
+    Ok(())
 }
 
 fn options_for_profile(
@@ -429,6 +406,8 @@ fn to_wsi_error(source: j2k_transcode::JpegToHtj2kError) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{export_dicom, profile_dicom_routes};
+    use super::*;
     use crate::api::Export;
     use crate::metadata::MetadataSource;
     use crate::options::{
@@ -436,10 +415,7 @@ mod tests {
         PixelReencodePolicy,
     };
     use crate::request::{ExportRequest, RouteProfileRequest};
-    use crate::test_support::{encode_test_jpeg, write_tiled_jpeg_tiff};
-
-    use super::super::{export_dicom, profile_dicom_routes};
-    use super::*;
+    use crate::test_support::{encode_test_gray_jpeg, encode_test_jpeg, write_tiled_jpeg_tiff};
 
     #[test]
     fn options_for_97_profiles_set_expected_quantization_scales() {
@@ -460,6 +436,126 @@ mod tests {
                 scale.to_bits()
             );
         }
+    }
+
+    #[test]
+    fn direct_97_cpu_batch_matches_canonical_j2k_transcode() {
+        let frames = [[160, 20, 40], [20, 160, 40]]
+            .into_iter()
+            .map(|rgb| Frame {
+                data: encode_test_jpeg(32, 32, rgb),
+                profile: PixelProfile {
+                    components: 3,
+                    bits_allocated: 8,
+                    photometric_interpretation: "RGB",
+                },
+            })
+            .collect::<Vec<_>>();
+        let options = options_for_profile(
+            TransferSyntax::Htj2k,
+            JpegDirectHtj2kProfile::Lossy97Balanced,
+        )
+        .unwrap();
+        let expected = frames
+            .iter()
+            .map(|frame| {
+                j2k_transcode::jpeg_to_htj2k(&frame.data, &options)
+                    .unwrap()
+                    .codestream
+            })
+            .collect::<Vec<_>>();
+
+        let actual = encode_frames_batch(
+            &frames,
+            TransferSyntax::Htj2k,
+            JpegDirectHtj2kProfile::Lossy97Balanced,
+            EncodeBackendPreference::CpuOnly,
+        )
+        .unwrap();
+
+        assert_eq!(actual.len(), expected.len());
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert_eq!(actual.unwrap().codestream, expected);
+        }
+    }
+
+    #[test]
+    fn direct_97_splits_a_typed_aggregate_workspace_refusal() {
+        let frames = (0..8)
+            .map(|index| Frame {
+                data: encode_test_gray_jpeg(32, 32, 32 + index * 16),
+                profile: PixelProfile {
+                    components: 1,
+                    bits_allocated: 8,
+                    photometric_interpretation: "MONOCHROME2",
+                },
+            })
+            .collect::<Vec<_>>();
+        let options = options_for_profile(
+            TransferSyntax::Htj2k,
+            JpegDirectHtj2kProfile::Lossy97Balanced,
+        )
+        .unwrap();
+        let inputs = frames
+            .iter()
+            .map(|frame| JpegTileBatchInput { bytes: &frame.data })
+            .collect::<Vec<_>>();
+        let expected = frames
+            .iter()
+            .map(|frame| {
+                j2k_transcode::jpeg_to_htj2k(&frame.data, &options)
+                    .unwrap()
+                    .codestream
+            })
+            .collect::<Vec<_>>();
+
+        let mut transcoder = JpegToHtj2kTranscoder::default();
+        let mut attempts = 0;
+        let mut actual = Vec::new();
+        process_transcode_batches(
+            &inputs,
+            |batch_inputs| {
+                attempts += 1;
+                if batch_inputs.len() > 2 {
+                    return Err(j2k_transcode::JpegToHtj2kError::MemoryCapExceeded {
+                        requested: 2,
+                        cap: 1,
+                    });
+                }
+                transcoder.transcode_batch(batch_inputs, &options)
+            },
+            |_, batch| {
+                actual.extend(
+                    batch
+                        .tiles
+                        .into_iter()
+                        .map(|outcome| outcome.unwrap().codestream),
+                );
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(attempts, 7, "each refused group must split only once");
+        assert_eq!(actual.len(), expected.len());
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert_eq!(actual, expected);
+        }
+
+        let mut single_attempts = 0;
+        let single = process_transcode_batches(
+            &inputs[..1],
+            |_| {
+                single_attempts += 1;
+                Err(j2k_transcode::JpegToHtj2kError::MemoryCapExceeded {
+                    requested: 2,
+                    cap: 1,
+                })
+            },
+            |_, _| Ok(()),
+        );
+        assert!(single.is_err());
+        assert_eq!(single_attempts, 1, "a single-frame cap must not retry");
     }
 
     #[test]

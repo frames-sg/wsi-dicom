@@ -3,7 +3,6 @@
 //! checked, and the stored Instance read back and held to the file stored.
 
 use std::collections::BTreeSet;
-use std::io::Read;
 use std::path::Path;
 
 use dicom_core::{Tag, VR};
@@ -11,18 +10,19 @@ use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 
 use super::client::{Exchange, Method, Redirects, Request};
-use super::instance::stage_file;
+use super::instance::{only_instance, stage_file, ANY_SYNTAX_ACCEPT};
+use super::media::JSON;
 use super::report::Verdict;
-use super::response::{expect_json, expect_multipart, expect_status, sec, tag_text, text};
+use super::response::{element_text, expect_json, expect_status, find_by, sec, tag_text, text};
 use super::Session;
+use crate::bounded_read::read_at_most;
 use crate::ValidationStatus;
 
 const STORE_NAME: &str = "dicomweb-store";
 const STORE_SECTIONS: &str =
-    "10.5, 10.5.1.3 Table 10.5.1-2, 10.5.3 Tables 10.5.3-1 and 10.5.3-2, and Annex I";
+    "10.5, 10.5.1.3 Table 10.5.1-2, 10.5.3 Tables 10.5.3-1 and 10.5.3-2, 10.5.3.3 and Annex I";
 const READBACK_NAME: &str = "dicomweb-store-readback";
 const READBACK_SECTIONS: &str = "10.5.2, 10.5.3, 10.4.1.1.2 and I.2.1";
-const JSON: &str = "application/dicom+json";
 /// Warning Reasons (0008,1196) of Table I.2-1 for modified and for
 /// discarded Data Elements.
 const COERCION: u16 = 0xB000;
@@ -118,19 +118,10 @@ struct Staged {
 }
 
 fn stage(path: &Path, max_bytes: u64) -> Result<Staged, String> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| {
-            file.take(max_bytes.saturating_add(1))
-                .read_to_end(&mut bytes)
-        })
-        .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(format!(
-            "{} exceeds max_input_bytes={max_bytes}",
-            path.display()
-        ));
-    }
+    let bytes = std::fs::File::open(path)
+        .and_then(|file| read_at_most(file, max_bytes))
+        .map_err(|err| format!("cannot read {}: {err}", path.display()))?
+        .ok_or_else(|| format!("{} exceeds max_input_bytes={max_bytes}", path.display()))?;
     let object = dicom_object::OpenFileOptions::new()
         .read_until(tags::PIXEL_DATA)
         .from_reader(bytes.as_slice())
@@ -187,11 +178,7 @@ fn store_response(verdict: &mut Verdict, exchange: &Exchange, staged: &Staged) -
     if exchange.status == 202 {
         verdict.note("202: stored with warnings or failures (10.5.3.1)");
     }
-    for (_, warning) in exchange
-        .headers
-        .iter()
-        .filter(|(name, _)| name == "warning")
-    {
+    for warning in exchange.warnings() {
         let coded = warning
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|word| word.len() == 4 && word.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -255,9 +242,11 @@ fn store_response(verdict: &mut Verdict, exchange: &Exchange, staged: &Staged) -
         .iter()
         .any(|item| item.get(tags::WARNING_REASON).is_some());
     appropriate_status(verdict, exchange, failed.len(), warned, module);
-    let Some(item) = referenced.iter().find(|item| {
-        text(item, tags::REFERENCED_SOP_INSTANCE_UID).as_deref() == Some(staged.instance.as_str())
-    }) else {
+    let Some(item) = find_by(
+        referenced,
+        tags::REFERENCED_SOP_INSTANCE_UID,
+        &staged.instance,
+    ) else {
         verdict.fail(format!(
             "{line}: Referenced SOP Sequence (0008,1199) has no Item for the stored Instance {} ({})",
             staged.instance,
@@ -348,14 +337,11 @@ fn readback(session: &mut Session<'_>, staged: &Staged, outcome: Option<Stored>)
         "/studies/{}/series/{}/instances/{}",
         staged.study, staged.series, staged.instance
     );
-    let url = session.url(&format!("{path}/metadata"), None);
-    if let Some(exchange) = session.send(&mut verdict, &Request::get(url, JSON)) {
+    let metadata = format!("{path}/metadata");
+    if let Some(exchange) = session.get(&mut verdict, &metadata, None, JSON) {
         if expect_status(&mut verdict, &exchange, &[200], "10.4.3.1") {
             if let Some(objects) = expect_json(&mut verdict, &exchange, "10.4.4 Table 10.4.4-1") {
-                match objects.iter().find(|object| {
-                    text(object, tags::SOP_INSTANCE_UID).as_deref()
-                        == Some(staged.instance.as_str())
-                }) {
+                match find_by(&objects, tags::SOP_INSTANCE_UID, &staged.instance) {
                     Some(object) => coercion(&mut verdict, &exchange, staged, object, &stored),
                     None => verdict.fail(format!(
                         "{}: the Metadata does not hold the stored Instance {} ({})",
@@ -395,7 +381,7 @@ fn coercion(
         })
         .filter(|element| {
             stored.get(element.header().tag).is_none_or(|found| {
-                normalized(found.to_str().ok()) != normalized(element.to_str().ok())
+                element_text(found).unwrap_or_default() != element_text(element).unwrap_or_default()
             })
         })
         .map(|element| tag_text(element.header().tag))
@@ -426,27 +412,19 @@ fn coercion(
     }
 }
 
-fn normalized(value: Option<std::borrow::Cow<'_, str>>) -> String {
-    value
-        .map(|value| value.trim_end_matches(['\0', ' ']).trim().to_string())
-        .unwrap_or_default()
-}
-
 /// 10.5.2: "The stored Instance(s) shall fully conform to the IOD and
 /// encoding requirements of PS3.3 and PS3.5": the Instance retrieved and
 /// validated as a file, against the file stored validated the same way. The
 /// origin server fails only checks the stored file passes; the file's own
 /// failures are the user's, and noted.
 fn conforms(session: &mut Session<'_>, verdict: &mut Verdict, path: &str) {
-    let url = session.url(path, None);
-    let accept = "multipart/related; type=\"application/dicom\"; transfer-syntax=*";
-    let Some(exchange) = session.send(verdict, &Request::get(url, accept)) else {
+    let Some(exchange) = session.get(verdict, path, None, ANY_SYNTAX_ACCEPT) else {
         return;
     };
     if !expect_status(verdict, &exchange, &[200], "10.4.3.1") {
         return;
     }
-    let Some((_, parts)) = expect_multipart(
+    let Some((_, parts)) = session.retrieved_parts(
         verdict,
         &exchange,
         Some("application/dicom"),
@@ -455,12 +433,7 @@ fn conforms(session: &mut Session<'_>, verdict: &mut Verdict, path: &str) {
         return;
     };
     let line = exchange.request_line();
-    let [part] = parts.as_slice() else {
-        verdict.fail(format!(
-            "{line}: {} parts; the Instance resource holds one Instance ({})",
-            parts.len(),
-            sec("10.4.3.3.1")
-        ));
+    let Some(part) = only_instance(verdict, &line, &parts) else {
         return;
     };
     let file = match stage_file(part.body) {

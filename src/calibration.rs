@@ -3,13 +3,14 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::bounded_read::read_at_most;
+use crate::error::io_error;
 use crate::icc::validate_dicom_icc_profile;
 use crate::metadata::DicomMetadata;
 use crate::Error;
@@ -222,10 +223,7 @@ impl IccCalibrationRegistry {
 
         let registry_dir = path.parent().unwrap_or_else(|| Path::new("."));
         let canonical_registry_dir =
-            fs::canonicalize(registry_dir).map_err(|source| Error::Io {
-                path: registry_dir.to_path_buf(),
-                source,
-            })?;
+            fs::canonicalize(registry_dir).map_err(io_error(registry_dir))?;
         let mut ids = HashSet::new();
         let mut scanners = HashSet::new();
         let mut calibrations = Vec::new();
@@ -255,10 +253,7 @@ impl IccCalibrationRegistry {
             let relative_profile = validate_relative_profile_path(&raw_calibration.icc_profile)?;
             let profile_path = registry_dir.join(relative_profile);
             let canonical_profile =
-                fs::canonicalize(&profile_path).map_err(|source| Error::Io {
-                    path: profile_path.clone(),
-                    source,
-                })?;
+                fs::canonicalize(&profile_path).map_err(io_error(&profile_path))?;
             if !canonical_profile.starts_with(&canonical_registry_dir) {
                 return Err(calibration_error(format!(
                     "ICC profile path '{}' resolves outside the registry directory",
@@ -319,27 +314,15 @@ pub fn create_icc_calibration_bundle(
         });
     }
     let parent = output_dir.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|source| Error::Io {
-        path: parent.to_path_buf(),
-        source,
-    })?;
+    fs::create_dir_all(parent).map_err(io_error(parent))?;
     let staging = tempfile::Builder::new()
         .prefix(".wsi-dicom-calibration-")
         .tempdir_in(parent)
-        .map_err(|source| Error::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
+        .map_err(io_error(parent))?;
     let profiles_dir = staging.path().join("profiles");
-    fs::create_dir(&profiles_dir).map_err(|source| Error::Io {
-        path: profiles_dir.clone(),
-        source,
-    })?;
+    fs::create_dir(&profiles_dir).map_err(io_error(&profiles_dir))?;
     let bundled_profile = profiles_dir.join("profile.icc");
-    fs::write(&bundled_profile, profile.bytes()).map_err(|source| Error::Io {
-        path: bundled_profile,
-        source,
-    })?;
+    fs::write(&bundled_profile, profile.bytes()).map_err(io_error(&bundled_profile))?;
     let registry = RegistryDocument {
         schema_version: ICC_CALIBRATION_SCHEMA_VERSION,
         calibrations: vec![RegistryCalibration {
@@ -355,14 +338,8 @@ pub fn create_icc_calibration_bundle(
         })?;
     registry_bytes.push(b'\n');
     let registry_path = staging.path().join("registry.json");
-    fs::write(&registry_path, registry_bytes).map_err(|source| Error::Io {
-        path: registry_path,
-        source,
-    })?;
-    fs::rename(staging.path(), output_dir).map_err(|source| Error::Io {
-        path: output_dir.to_path_buf(),
-        source,
-    })?;
+    fs::write(&registry_path, registry_bytes).map_err(io_error(&registry_path))?;
+    fs::rename(staging.path(), output_dir).map_err(io_error(output_dir))?;
     Ok(())
 }
 
@@ -447,24 +424,15 @@ fn required_metadata_field<'a>(field: &str, value: Option<&'a str>) -> Result<&'
 }
 
 fn read_bounded_file(path: &Path, limit: u64, kind: &str) -> Result<Vec<u8>, Error> {
-    let file = File::open(path).map_err(|source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
-        return Err(calibration_error(format!(
-            "{kind} at {} exceeds the {limit}-byte limit",
-            path.display()
-        )));
-    }
-    Ok(bytes)
+    let file = File::open(path).map_err(io_error(path))?;
+    read_at_most(file, limit)
+        .map_err(io_error(path))?
+        .ok_or_else(|| {
+            calibration_error(format!(
+                "{kind} at {} exceeds the {limit}-byte limit",
+                path.display()
+            ))
+        })
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {

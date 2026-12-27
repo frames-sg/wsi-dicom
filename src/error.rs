@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 /// Error type returned by public `wsi-dicom` APIs.
 #[derive(Debug, thiserror::Error)]
@@ -118,4 +119,20 @@ pub enum Error {
         /// Human-readable annotation conversion failure reason.
         reason: String,
     },
+}
+
+/// Names the path an I/O failure happened at.
+pub(crate) fn io_error(path: &Path) -> impl Fn(io::Error) -> Error + '_ {
+    move |source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// Reports an allocation the system refused, such as a failed `try_reserve`,
+/// as an unsupported request; `reason` says what exceeds available memory.
+pub(crate) fn allocation_error<E>(reason: &'static str) -> impl Fn(E) -> Error {
+    move |_| Error::Unsupported {
+        reason: reason.into(),
+    }
 }

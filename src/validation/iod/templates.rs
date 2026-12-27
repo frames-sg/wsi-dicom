@@ -21,7 +21,8 @@ use crate::validation::disclosure::Nesting;
 /// Bound on INCLUDE nesting; the Templates the IOD reaches nest twice.
 const MAX_INCLUDE_DEPTH: usize = 8;
 
-fn find(id: u32) -> Option<&'static Template> {
+/// The PS3.16 Template `id` among those the IODs reach.
+pub(super) fn find(id: u32) -> Option<&'static Template> {
     TEMPLATES
         .binary_search_by_key(&id, |template| template.id)
         .ok()
@@ -111,14 +112,13 @@ impl<'a> Item<'a> {
             return false;
         };
         match row.concept {
-            Concept::Enumerated(code) | Concept::Defined(code) => {
-                concept.is(code.scheme, code.value)
-            }
+            Concept::Enumerated(code)
+            | Concept::Defined(code)
+            | Concept::Set(ValueSet::Code(code, _)) => concept.is(code.scheme, code.value),
             Concept::Set(ValueSet::ContextGroups(_, groups)) => groups
                 .iter()
                 .filter_map(|id| codes::group(*id))
                 .any(|group| codes::contains(group, concept)),
-            Concept::Set(ValueSet::Code(code, _)) => concept.is(code.scheme, code.value),
             Concept::Set(ValueSet::Template(..)) => false,
             Concept::Any | Concept::Parameter(_) => true,
         }
@@ -409,18 +409,15 @@ pub(super) fn check_items(
 
 fn concept_text(concept: Concept) -> String {
     match concept {
-        Concept::Enumerated(code) | Concept::Defined(code) => {
-            format!("({}, {}, \"{}\")", code.value, code.scheme, code.meaning)
-        }
+        Concept::Enumerated(code)
+        | Concept::Defined(code)
+        | Concept::Set(ValueSet::Code(code, _)) => code.to_string(),
         Concept::Set(ValueSet::ContextGroups(_, groups)) => groups
             .iter()
             .map(|id| format!("CID {id}"))
             .collect::<Vec<_>>()
             .join(" or "),
         Concept::Set(ValueSet::Template(_, id)) => format!("TID {id}"),
-        Concept::Set(ValueSet::Code(code, _)) => {
-            format!("({}, {}, \"{}\")", code.value, code.scheme, code.meaning)
-        }
         Concept::Any => "of any Concept Name".to_string(),
         Concept::Parameter(name) => name.to_string(),
     }

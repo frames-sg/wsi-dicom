@@ -85,7 +85,6 @@ fn assert_conformant(path: &Path) {
     );
 }
 
-/// Check `rule` fails for `path` with a message containing `expected`.
 #[track_caller]
 fn assert_fails(path: &Path, rule: &str, expected: &str) {
     assert_fails_in(path, ValidationProfile::General, rule, expected);
@@ -117,7 +116,6 @@ fn assert_fails_in(path: &Path, profile: ValidationProfile, rule: &str, expected
     );
 }
 
-/// Writes one conformant configuration and asserts it passes.
 #[track_caller]
 fn conformant(dir: &FixtureDir, name: &str, wsi: &Wsi) -> PathBuf {
     let study = Study::new(wsi.instance);

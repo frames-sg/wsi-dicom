@@ -90,18 +90,14 @@ pub(crate) fn j2k_encoded_lossless_profile(
     profile: PixelProfile,
     transfer_syntax: TransferSyntax,
 ) -> PixelProfile {
-    if matches!(
-        transfer_syntax,
-        TransferSyntax::Jpeg2000
-            | TransferSyntax::Jpeg2000Lossless
-            | TransferSyntax::Htj2kLossless
-            | TransferSyntax::Htj2kLosslessRpcl
-    ) && profile.components == 3
+    // The reversible color transform applies in the syntax frames are encoded
+    // in, which for JPEG 2000 output is JPEG 2000 Lossless.
+    if j2k_encode_transfer_syntax(transfer_syntax).is_lossless_j2k_family()
+        && profile.components == 3
     {
         PixelProfile {
-            components: profile.components,
-            bits_allocated: profile.bits_allocated,
             photometric_interpretation: "YBR_RCT",
+            ..profile
         }
     } else {
         profile
@@ -119,14 +115,7 @@ pub(crate) fn j2k_family_passthrough_probe_allowed(
     _source_path: &Path,
     transfer_syntax: TransferSyntax,
 ) -> bool {
-    matches!(
-        transfer_syntax,
-        TransferSyntax::Jpeg2000
-            | TransferSyntax::Jpeg2000Lossless
-            | TransferSyntax::Htj2k
-            | TransferSyntax::Htj2kLossless
-            | TransferSyntax::Htj2kLosslessRpcl
-    )
+    transfer_syntax.is_j2k_family()
 }
 
 pub(crate) fn level_is_synthetic_downsample(
@@ -257,6 +246,58 @@ mod tests {
         let err =
             j2k_route_tile_size(options.tile_size, options.transfer_syntax, &level).unwrap_err();
         assert!(err.to_string().contains("tile_size"));
+    }
+
+    #[test]
+    fn three_component_frames_encoded_as_lossless_j2k_are_declared_ybr_rct() {
+        for transfer_syntax in TransferSyntax::ALL {
+            // JPEG 2000 output that is not passed through is encoded lossless.
+            let reversible_color_transform = matches!(
+                transfer_syntax,
+                TransferSyntax::Jpeg2000
+                    | TransferSyntax::Jpeg2000Lossless
+                    | TransferSyntax::Htj2kLossless
+                    | TransferSyntax::Htj2kLosslessRpcl
+            );
+            for (components, photometric_interpretation) in [(1, "MONOCHROME2"), (3, "RGB")] {
+                let profile = PixelProfile {
+                    components,
+                    bits_allocated: 16,
+                    photometric_interpretation,
+                };
+                let expected = if reversible_color_transform && components == 3 {
+                    "YBR_RCT"
+                } else {
+                    photometric_interpretation
+                };
+                assert_eq!(
+                    j2k_encoded_lossless_profile(profile, transfer_syntax),
+                    PixelProfile {
+                        photometric_interpretation: expected,
+                        ..profile
+                    },
+                    "{transfer_syntax:?} with {components} component(s)"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn passthrough_probe_is_refused_outside_the_j2k_family() {
+        for transfer_syntax in [
+            TransferSyntax::JpegBaseline8Bit,
+            TransferSyntax::JpegLosslessSv1,
+            TransferSyntax::ExplicitVrLittleEndian,
+        ] {
+            assert!(!j2k_family_passthrough_probe_allowed(
+                Path::new("source.svs"),
+                transfer_syntax
+            ));
+        }
+        assert!(j2k_family_passthrough_probe_allowed(
+            Path::new("source.svs"),
+            TransferSyntax::Htj2k
+        ));
     }
 
     #[test]

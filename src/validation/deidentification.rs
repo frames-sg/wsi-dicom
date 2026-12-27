@@ -22,7 +22,9 @@ use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
 use super::disclosure::{shown, shown_or};
 use super::iod::deidentification::{ConfidentialityOption, BASIC_PROFILE};
-use super::iod::{dicom_edition, items, string_value, Coded, Family};
+use super::iod::{
+    code_identifier, dicom_edition, items, string_value, Coded, Family, PIXEL_DATA_TAGS,
+};
 use super::wsi_conformance::rule_path;
 use super::{intrinsic_check, ValidationCheck, ValidationStatus};
 
@@ -36,13 +38,6 @@ const CITATION: &str = concat!("DICOM PS3.15 ", dicom_edition!(), " Annex E");
 const MAX_SHOWN: usize = 20;
 /// Codes outside CID 7050 an advisory names; the rest are counted.
 const MAX_OTHER_CODES: usize = 5;
-/// The top-level Attributes that hold an image's pixels (PS3.3 C.7.6.3,
-/// C.7.6.24 and C.7.6.25).
-const PIXEL_DATA_TAGS: [dicom_core::Tag; 3] = [
-    tags::PIXEL_DATA,
-    tags::FLOAT_PIXEL_DATA,
-    tags::DOUBLE_FLOAT_PIXEL_DATA,
-];
 
 /// What an object declares of its de-identification (PS3.15 E.1.1).
 #[derive(Debug, Default)]
@@ -113,12 +108,13 @@ impl Declaration {
     }
 }
 
-/// A coded entry as its message names it.
+/// A coded entry as its message names it, by the identifier whichever of
+/// Code Value, Long Code Value and URN Code Value carries (`code_identifier`).
 fn describe(item: &InMemDicomObject) -> String {
     let field = |tag| string_value(item, tag, 1).unwrap_or_default();
     format!(
         "({}, {}, \"{}\")",
-        field(tags::CODE_VALUE),
+        code_identifier(item).unwrap_or_default(),
         field(tags::CODING_SCHEME_DESIGNATOR),
         field(tags::CODE_MEANING)
     )

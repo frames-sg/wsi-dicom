@@ -9,7 +9,7 @@ use dicom_object::InMemDicomObject;
 
 use super::EXPLICIT_VR_BIG_ENDIAN;
 use crate::validation::disclosure::{shown, Nesting, Shown};
-use crate::validation::iod::{element_label, Family, MAX_NESTING};
+use crate::validation::iod::{element_label, non_human_species, unpadded, Family, MAX_NESTING};
 
 /// PS3.5 9.1: the root of the UIDs that DICOM itself defines.
 const DICOM_ROOT: &str = "1.2.840.10008.";
@@ -45,9 +45,6 @@ const SEGMENTED_PALETTES: &[Tag] = &[
     tags::SEGMENTED_GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA,
     tags::SEGMENTED_BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA,
 ];
-
-/// SNOMED CT and SNOMED-RT codes of Homo sapiens (PS3.16 CID 7454).
-const HUMAN_SPECIES: &[(&str, &str)] = &[("SCT", "337915000"), ("SRT", "L-85B00")];
 
 pub(super) struct Attributes<'f> {
     pub(super) findings: &'f mut Family,
@@ -120,7 +117,7 @@ impl Attributes<'_> {
             tags::ENCRYPTED_CONTENT_TRANSFER_SYNTAX_UID
             | tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID => {
                 let uid = first().unwrap_or_default();
-                let uid = uid.trim_end_matches(['\0', ' ']);
+                let uid = unpadded(&uid);
                 let table = if tag == tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID {
                     "C.12-6"
                 } else {
@@ -150,7 +147,7 @@ impl Attributes<'_> {
             }
             _ if INSTANCE_UIDS.contains(&tag) => {
                 for uid in texts(element) {
-                    let uid = uid.trim_end_matches(['\0', ' ']);
+                    let uid = unpadded(&uid);
                     let well_known = tag == tags::FRAME_OF_REFERENCE_UID
                         && uid.starts_with(WELL_KNOWN_FRAMES_OF_REFERENCE);
                     if uid.starts_with(DICOM_ROOT) && !well_known {
@@ -306,28 +303,14 @@ impl Attributes<'_> {
 
     /// PS3.5 6.2: a veterinary Patient's Name has only the responsible party
     /// and patient name components. A Patient Species Code other than Homo
-    /// sapiens identifies a veterinary patient.
+    /// sapiens identifies a veterinary patient, as for the IOD conditions
+    /// (`non_human_species`); without a coded species the Patient is taken
+    /// to be human.
     fn veterinary_name(&mut self, root: &InMemDicomObject) {
-        let animal = root
-            .get(tags::PATIENT_SPECIES_CODE_SEQUENCE)
-            .and_then(|element| element.items())
-            .and_then(|items| items.first())
-            .and_then(|item| {
-                let scheme = item.get(tags::CODING_SCHEME_DESIGNATOR)?;
-                let code = item.get(tags::CODE_VALUE)?;
-                let scheme = texts(scheme).into_iter().next()?;
-                let code = texts(code).into_iter().next()?;
-                let (scheme, code) = (scheme.trim(), code.trim());
-                HUMAN_SPECIES
-                    .iter()
-                    .any(|(human_scheme, _)| *human_scheme == scheme)
-                    .then(|| !HUMAN_SPECIES.contains(&(scheme, code)))
-            })
-            .unwrap_or(false);
         let Some(name) = root.get(tags::PATIENT_NAME) else {
             return;
         };
-        if !animal {
+        if non_human_species(root) != Some(true) {
             return;
         }
         for value in texts(name) {
@@ -349,7 +332,6 @@ impl Attributes<'_> {
     }
 }
 
-/// Element `tag` of `holder`, unless absent or of zero length.
 fn valued(holder: &InMemDicomObject, tag: Tag) -> Option<&InMemElement> {
     holder.get(tag).filter(|element| {
         !matches!(element.value(), Value::Primitive(primitive) if primitive.calculate_byte_len() == 0)

@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::error::{allocation_error, io_error};
 use crate::Error;
 
 pub(super) fn collect_wsi_candidate_paths(
@@ -8,10 +9,7 @@ pub(super) fn collect_wsi_candidate_paths(
     max_sources: usize,
     max_depth: usize,
 ) -> Result<Vec<PathBuf>, Error> {
-    let root_metadata = fs::symlink_metadata(root).map_err(|source| Error::Io {
-        path: root.to_path_buf(),
-        source,
-    })?;
+    let root_metadata = fs::symlink_metadata(root).map_err(io_error(root))?;
     if root_metadata.file_type().is_symlink() {
         return Err(Error::Unsupported {
             reason: format!("corpus coverage refuses symlink root {}", root.display()),
@@ -49,20 +47,11 @@ pub(super) fn collect_wsi_candidate_paths(
                 ),
             });
         }
-        let entries = fs::read_dir(&directory).map_err(|source| Error::Io {
-            path: directory.clone(),
-            source,
-        })?;
+        let entries = fs::read_dir(&directory).map_err(io_error(&directory))?;
         for entry in entries {
-            let entry = entry.map_err(|source| Error::Io {
-                path: directory.clone(),
-                source,
-            })?;
+            let entry = entry.map_err(io_error(&directory))?;
             let path = entry.path();
-            let file_type = entry.file_type().map_err(|source| Error::Io {
-                path: path.clone(),
-                source,
-            })?;
+            let file_type = entry.file_type().map_err(io_error(&path))?;
             if file_type.is_symlink() {
                 return Err(Error::Unsupported {
                     reason: format!(
@@ -72,14 +61,14 @@ pub(super) fn collect_wsi_candidate_paths(
                 });
             }
             if file_type.is_dir() {
-                pending.try_reserve(1).map_err(|_| Error::Unsupported {
-                    reason: "corpus coverage directory queue exceeds available memory".into(),
-                })?;
+                pending.try_reserve(1).map_err(allocation_error(
+                    "corpus coverage directory queue exceeds available memory",
+                ))?;
                 pending.push((path, depth + 1));
             } else if file_type.is_file() && is_wsi_candidate_path(&path) {
-                candidates.try_reserve(1).map_err(|_| Error::Unsupported {
-                    reason: "corpus coverage candidate list exceeds available memory".into(),
-                })?;
+                candidates.try_reserve(1).map_err(allocation_error(
+                    "corpus coverage candidate list exceeds available memory",
+                ))?;
                 candidates.push(path);
                 if candidates.len() > max_sources {
                     return Err(Error::Unsupported {

@@ -152,6 +152,30 @@ impl<'a> Tree<'a> {
         self.nodes[index].children.clone()
     }
 
+    /// The resolved Targets of the SELECTED FROM relationships of Content
+    /// Item `index`, with the Value Type of each.
+    pub(super) fn selected_from(&self, index: usize) -> impl Iterator<Item = (usize, &str)> + '_ {
+        self.children(index)
+            .filter(|child| self.nodes[*child].relationship() == Some("SELECTED FROM"))
+            .filter_map(|child| {
+                let target = self.target(child)?;
+                Some((target, self.nodes[target].value_type()?))
+            })
+    }
+
+    /// The Referenced SOP Sequence Items of Content Item `index` when it is
+    /// an IMAGE, WAVEFORM or COMPOSITE Item by value: the Composite SOP
+    /// Instances it references (C.18.3 to C.18.5).
+    pub(super) fn instance_references(&self, index: usize) -> &'a [InMemDicomObject] {
+        let node = &self.nodes[index];
+        if node.is_by_reference()
+            || !matches!(node.value_type(), Some("IMAGE" | "WAVEFORM" | "COMPOSITE"))
+        {
+            return &[];
+        }
+        sequence_items(node.object, tags::REFERENCED_SOP_SEQUENCE)
+    }
+
     /// Whether `ancestor` is `index` or one of its by-value ancestors.
     pub(super) fn is_ancestor(&self, ancestor: usize, index: usize) -> bool {
         let mut current = Some(index);
@@ -181,6 +205,24 @@ impl<'a> Tree<'a> {
         positions.reverse();
         positions.join(".")
     }
+}
+
+/// `reference`, a Referenced SOP Sequence Item of a Content Item, then the
+/// presentation states and Real World Value Mappings an IMAGE Item
+/// references with its image (Table C.18.4-1), which C.17.2.3 counts among
+/// the Instances the tree references: "not only the images and waveforms
+/// ..., but also all presentation states, Real World Value maps and other
+/// accompanying Composite Instances".
+pub(super) fn with_accompanying(
+    reference: &InMemDicomObject,
+) -> impl Iterator<Item = &InMemDicomObject> {
+    let accompanying = [
+        tags::REFERENCED_SOP_SEQUENCE,
+        tags::REFERENCED_REAL_WORLD_VALUE_MAPPING_INSTANCE_SEQUENCE,
+    ]
+    .into_iter()
+    .flat_map(move |tag| sequence_items(reference, tag));
+    std::iter::once(reference).chain(accompanying)
 }
 
 /// "Content Sequence[3] > Content Sequence[1]", or "the root Content Item".

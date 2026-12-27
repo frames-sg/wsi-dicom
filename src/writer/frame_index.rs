@@ -1,7 +1,9 @@
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
+use super::spool_path::remove_spool;
+use crate::error::io_error;
 use crate::Error;
 
 const FRAME_INDEX_RECORD_BYTES: u64 = 24;
@@ -26,10 +28,7 @@ impl FrameIndexSpool {
             .read(true)
             .append(true)
             .open(&path)
-            .map_err(|source| Error::Io {
-                path: path.clone(),
-                source,
-            })?;
+            .map_err(io_error(&path))?;
         Ok(Self {
             path,
             file: BufWriter::with_capacity(64 * 1024, file),
@@ -47,10 +46,7 @@ impl FrameIndexSpool {
         bytes[..8].copy_from_slice(&source_offset.to_le_bytes());
         bytes[8..16].copy_from_slice(&extended_offset.to_le_bytes());
         bytes[16..].copy_from_slice(&raw_len.to_le_bytes());
-        self.file.write_all(&bytes).map_err(|source| Error::Io {
-            path: self.path.clone(),
-            source,
-        })?;
+        self.file.write_all(&bytes).map_err(io_error(&self.path))?;
         self.records = self
             .records
             .checked_add(1)
@@ -68,24 +64,17 @@ impl FrameIndexSpool {
         &mut self,
         mut visit: impl FnMut(FrameIndexRecord) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.file.flush().map_err(|source| Error::Io {
-            path: self.path.clone(),
-            source,
-        })?;
+        self.file.flush().map_err(io_error(&self.path))?;
         let mut reader = BufReader::with_capacity(64 * 1024, self.file.get_mut());
         reader
             .seek(SeekFrom::Start(0))
-            .map_err(|source| Error::Io {
-                path: self.path.clone(),
-                source,
-            })?;
+            .map_err(io_error(&self.path))?;
 
         let mut bytes = [0u8; FRAME_INDEX_RECORD_BYTES as usize];
         for _ in 0..self.records {
-            reader.read_exact(&mut bytes).map_err(|source| Error::Io {
-                path: self.path.clone(),
-                source,
-            })?;
+            reader
+                .read_exact(&mut bytes)
+                .map_err(io_error(&self.path))?;
             visit(FrameIndexRecord {
                 source_offset: u64::from_le_bytes(bytes[0..8].try_into().unwrap()),
                 extended_offset: u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
@@ -99,10 +88,7 @@ impl FrameIndexSpool {
             .ok_or_else(|| Error::Unsupported {
                 reason: "frame index byte length overflow".into(),
             })?;
-        let actual_len = reader.stream_position().map_err(|source| Error::Io {
-            path: self.path.clone(),
-            source,
-        })?;
+        let actual_len = reader.stream_position().map_err(io_error(&self.path))?;
         if actual_len != expected_len {
             return Err(Error::DicomWrite {
                 path: self.path.clone(),
@@ -117,14 +103,7 @@ impl FrameIndexSpool {
 
 impl Drop for FrameIndexSpool {
     fn drop(&mut self) {
-        if let Err(err) = fs::remove_file(&self.path) {
-            if err.kind() != io::ErrorKind::NotFound {
-                eprintln!(
-                    "wsi-dicom: failed to remove frame-index spool {}: {err}",
-                    self.path.display()
-                );
-            }
-        }
+        remove_spool(&self.path, "frame-index");
     }
 }
 

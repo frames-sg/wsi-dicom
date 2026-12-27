@@ -5,7 +5,7 @@ use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 
 use super::client::{Exchange, Redirects, Request};
-use super::media::MediaType;
+use super::media::reported_or_absent;
 use super::multipart;
 use super::report::Verdict;
 use super::response::{expect_media_type, expect_status, integer, sec};
@@ -20,13 +20,13 @@ const JP2_SIGNATURE: [u8; 12] = [
 ];
 const THUMBNAIL_NAME: &str = "dicomweb-retrieve-thumbnail";
 const THUMBNAIL_SECTIONS: &str = "10.4.1.1.4 Table 10.4.1-4, 10.4.3.3.4 and 10.4.4 Table 10.4.4-1";
-/// The viewport of the scaled rendering.
-const VIEWPORT: u32 = 64;
+/// The viewport of the scaled and of the cropped renderings.
+pub(super) const VIEWPORT: u32 = 64;
 
 /// Rendered Frame 1: image/jpeg (Default) at its size and in a viewport,
 /// and image/png (Required) at its size.
 pub(super) fn run(session: &mut Session<'_>, target: &Target, object: Option<&InMemDicomObject>) {
-    if let Some(reason) = unavailable(session, target, DicomWebTransaction::Rendered, "rendered") {
+    if let Some(reason) = session.unavailable(target, DicomWebTransaction::Rendered) {
         session.not_run(RENDERED_NAME, RENDERED_SECTIONS, &reason);
         return;
     }
@@ -35,12 +35,7 @@ pub(super) fn run(session: &mut Session<'_>, target: &Target, object: Option<&In
         "{}/frames/1/rendered",
         target.instance_path().unwrap_or_default()
     );
-    let size = object.and_then(|object| {
-        Some((
-            u32::try_from(integer(object, tags::COLUMNS)?).ok()?,
-            u32::try_from(integer(object, tags::ROWS)?).ok()?,
-        ))
-    });
+    let size = object.and_then(frame_size);
     let viewport = format!("viewport={VIEWPORT},{VIEWPORT}");
     for (query, media, expected) in [
         (None, "image/jpeg", size),
@@ -51,8 +46,7 @@ pub(super) fn run(session: &mut Session<'_>, target: &Target, object: Option<&In
         ),
         (None, "image/png", size),
     ] {
-        let url = session.url(&path, query);
-        let Some(exchange) = session.send(&mut verdict, &Request::get(url, media)) else {
+        let Some(exchange) = session.get(&mut verdict, &path, query, media) else {
             continue;
         };
         if !expect_status(
@@ -79,8 +73,7 @@ pub(super) fn run(session: &mut Session<'_>, target: &Target, object: Option<&In
 /// encoded with the JP2 box being present"; image/jph is Optional (Table
 /// 8.7.4-1).
 fn jph(session: &mut Session<'_>, verdict: &mut Verdict, path: &str) {
-    let url = session.url(path, None);
-    let Some(exchange) = session.send(verdict, &Request::get(url, "image/jph")) else {
+    let Some(exchange) = session.get(verdict, path, None, "image/jph") else {
         return;
     };
     let line = exchange.request_line();
@@ -88,12 +81,10 @@ fn jph(session: &mut Session<'_>, verdict: &mut Verdict, path: &str) {
     if exchange.status != 200
         || media.as_ref().map(|media| media.essence.as_str()) != Some("image/jph")
     {
-        let shown = media
-            .as_ref()
-            .map_or("without Content-Type", MediaType::reported_essence);
         verdict.note(format!(
             "{line} answered {} {}: image/jph is not offered, which is Optional (Table 8.7.4-1)",
-            exchange.status, shown
+            exchange.status,
+            reported_or_absent(media.as_ref())
         ));
         return;
     }
@@ -129,25 +120,18 @@ fn single_part(verdict: &mut Verdict, exchange: &Exchange) {
     }
 }
 
-fn unavailable(
-    session: &Session<'_>,
-    target: &Target,
-    transaction: DicomWebTransaction,
-    flag: &str,
-) -> Option<String> {
-    if session.skipped(transaction) {
-        Some(format!("skipped by request (--skip {flag})"))
-    } else if target.instance_path().is_none() {
-        Some("no Instance to target".into())
-    } else {
-        None
-    }
+/// Columns and Rows of a Frame.
+pub(super) fn frame_size(object: &InMemDicomObject) -> Option<(u32, u32)> {
+    Some((
+        u32::try_from(integer(object, tags::COLUMNS)?).ok()?,
+        u32::try_from(integer(object, tags::ROWS)?).ok()?,
+    ))
 }
 
 /// 8.3.5.1.3: scaled "until either the rendered content width or height is
 /// the same as the viewport width or height, whichever avoids truncation",
 /// keeping the aspect ratio.
-fn fit_viewport((width, height): (u32, u32)) -> (u32, u32) {
+pub(super) fn fit_viewport((width, height): (u32, u32)) -> (u32, u32) {
     let scale = f64::from(VIEWPORT) / f64::from(width.max(height).max(1));
     (
         (f64::from(width) * scale).round().max(1.0) as u32,
@@ -194,7 +178,7 @@ fn rendered_image(
 }
 
 /// Sizes equal within one pixel of rounding.
-fn close(found: (u32, u32), expected: (u32, u32)) -> bool {
+pub(super) fn close(found: (u32, u32), expected: (u32, u32)) -> bool {
     found.0.abs_diff(expected.0) <= 1 && found.1.abs_diff(expected.1) <= 1
 }
 
@@ -281,8 +265,7 @@ fn png_size(bytes: &[u8]) -> Result<(u32, u32), String> {
 /// single image in the Default image/jpeg (Table 10.4.4-1), or a redirect to
 /// a rendered resource (10.4.3.3.4).
 pub(super) fn thumbnails(session: &mut Session<'_>, target: &Target) {
-    if let Some(reason) = unavailable(session, target, DicomWebTransaction::Thumbnail, "thumbnail")
-    {
+    if let Some(reason) = session.unavailable(target, DicomWebTransaction::Thumbnail) {
         session.not_run(THUMBNAIL_NAME, THUMBNAIL_SECTIONS, &reason);
         return;
     }

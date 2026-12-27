@@ -5,17 +5,20 @@ use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 
 use super::client::{Exchange, Request};
+use super::media::{reported_or_absent, JSON, XML, XML_ACCEPT};
 use super::report::Verdict;
-use super::response::{expect_json, expect_multipart, expect_status, integer, sec, tag_text, text};
+use super::response::{
+    expect_json, expect_multipart, expect_status, find_by, integer, sec, tag_text, text,
+};
 use super::url::Url;
 use super::{DicomWebTransaction, Session, Target};
 use crate::validation::disclosure::{shown_or, withheld};
 use crate::validation::is_image_storage_sop_class;
 
-pub(super) const JSON: &str = "application/dicom+json";
-const XML_ACCEPT: &str = "multipart/related; type=\"application/dicom+xml\"";
 /// A UID no origin server holds, for a search with no match.
 pub(super) const ABSENT_UID: &str = "2.25.299792458299792458299792458299792458";
+/// Why the checks that search within a Study are not run without one.
+pub(super) const NO_STUDY: &str = "no Study to search: none was given and none was found";
 
 /// Table 10.6.3-3, Type U and R.
 pub(super) const STUDY_RETURN_KEYS: [(Tag, &str); 13] = [
@@ -65,20 +68,16 @@ const IMAGE_RETURN_KEYS: [(Tag, &str); 3] = [
 
 /// Runs the Search checks and fills in the Series and Instance to target.
 pub(super) fn run(session: &mut Session<'_>, target: &mut Target) {
-    if session.skipped(DicomWebTransaction::Search) {
+    if let Some(reason) = session.skip_reason(DicomWebTransaction::Search) {
         for name in SEARCH_CHECKS {
-            session.not_run(name, "10.6", "skipped by request (--skip search)");
+            session.not_run(name, "10.6", &reason);
         }
         return;
     }
     studies(session, target);
     let Some(study) = target.study.clone() else {
         for name in &SEARCH_CHECKS[1..] {
-            session.not_run(
-                name,
-                "10.6",
-                "no Study to search: none was given and none was found",
-            );
+            session.not_run(name, "10.6", NO_STUDY);
         }
         return;
     };
@@ -119,11 +118,7 @@ fn studies(session: &mut Session<'_>, target: &mut Target) {
         Some(study) => format!("StudyInstanceUID={study}&includefield=00200013"),
         None => "ModalitiesInStudy=SM&limit=1&includefield=00200013".to_string(),
     };
-    let url = session.url("/studies", Some(&query));
-    let results = session
-        .send(&mut verdict, &Request::get(url, JSON))
-        .and_then(|exchange| search_results(&mut verdict, &exchange));
-    if let Some(results) = results {
+    if let Some((_, results)) = search(session, &mut verdict, "/studies", &query) {
         match target.study.clone() {
             Some(study) => {
                 let matching = results
@@ -158,12 +153,11 @@ fn studies(session: &mut Session<'_>, target: &mut Target) {
             }
         }
         session.served("studies");
-        target.study_result = target.study.as_deref().and_then(|study| {
-            results
-                .iter()
-                .find(|result| text(result, tags::STUDY_INSTANCE_UID).as_deref() == Some(study))
-                .cloned()
-        });
+        target.study_result = target
+            .study
+            .as_deref()
+            .and_then(|study| find_by(&results, tags::STUDY_INSTANCE_UID, study))
+            .cloned();
         for (index, result) in results.iter().enumerate() {
             return_keys(
                 &mut verdict,
@@ -173,13 +167,7 @@ fn studies(session: &mut Session<'_>, target: &mut Target) {
                 "Table 10.6.3-3",
             );
             target.note_retrieve_url("Study", result);
-            if result.get(tags::INSTANCE_NUMBER).is_some() {
-                verdict.fail(format!(
-                    "result {}: Instance Number (0020,0013), an Instance Level includefield, is returned by a Study search, which shall not return it ({})",
-                    index + 1,
-                    sec("10.6.3.3.1")
-                ));
-            }
+            no_instance_level(&mut verdict, index, result, "Study", "10.6.3.3.1");
         }
     }
     session.push(verdict.finish(
@@ -195,17 +183,12 @@ fn studies(session: &mut Session<'_>, target: &mut Target) {
 fn series(session: &mut Session<'_>, target: &mut Target, study: &str) -> Vec<InMemDicomObject> {
     let section = sec("10.6.1 Table 10.6.1-1, 10.6.3.3.2 Table 10.6.3-4");
     let mut verdict = Verdict::default();
-    let url = session.url(
-        &format!("/studies/{study}/series"),
-        Some("includefield=00200013"),
-    );
-    let results = session
-        .send(&mut verdict, &Request::get(url, JSON))
-        .and_then(|exchange| search_results(&mut verdict, &exchange));
+    let path = format!("/studies/{study}/series");
+    let results = search(session, &mut verdict, &path, "includefield=00200013");
     if results.is_some() {
         session.served("series");
     }
-    let results = results.unwrap_or_default();
+    let results = results.map(|(_, results)| results).unwrap_or_default();
     for (index, result) in results.iter().enumerate() {
         return_keys(
             &mut verdict,
@@ -215,13 +198,7 @@ fn series(session: &mut Session<'_>, target: &mut Target, study: &str) -> Vec<In
             "Table 10.6.3-4",
         );
         target.note_retrieve_url("Series", result);
-        if result.get(tags::INSTANCE_NUMBER).is_some() {
-            verdict.fail(format!(
-                "result {}: Instance Number (0020,0013), an Instance Level includefield, is returned by a Series search, which shall not return it ({})",
-                index + 1,
-                sec("10.6.3.3.2")
-            ));
-        }
+        no_instance_level(&mut verdict, index, result, "Series", "10.6.3.3.2");
     }
     let uids: Vec<String> = results
         .iter()
@@ -243,12 +220,11 @@ fn series(session: &mut Session<'_>, target: &mut Target, study: &str) -> Vec<In
                 .and_then(|result| text(result, tags::SERIES_INSTANCE_UID));
         }
     }
-    target.series_result = target.series.as_deref().and_then(|series| {
-        results
-            .iter()
-            .find(|result| text(result, tags::SERIES_INSTANCE_UID).as_deref() == Some(series))
-            .cloned()
-    });
+    target.series_result = target
+        .series
+        .as_deref()
+        .and_then(|series| find_by(&results, tags::SERIES_INSTANCE_UID, series))
+        .cloned();
     session.push(verdict.finish(
         "dicomweb-search-series",
         section,
@@ -267,17 +243,12 @@ fn instances(
 ) -> Vec<InMemDicomObject> {
     let section = sec("10.6.1 Table 10.6.1-1, 10.6.3.3.3 Table 10.6.3-5");
     let mut verdict = Verdict::default();
-    let url = session.url(
-        &format!("/studies/{study}/series/{series}/instances"),
-        Some("includefield=00083002"),
-    );
-    let results = session
-        .send(&mut verdict, &Request::get(url, JSON))
-        .and_then(|exchange| search_results(&mut verdict, &exchange));
+    let path = format!("/studies/{study}/series/{series}/instances");
+    let results = search(session, &mut verdict, &path, "includefield=00083002");
     if results.is_some() {
         session.served("instances");
     }
-    let results = results.unwrap_or_default();
+    let results = results.map(|(_, results)| results).unwrap_or_default();
     for (index, result) in results.iter().enumerate() {
         return_keys(
             &mut verdict,
@@ -311,12 +282,11 @@ fn instances(
         }
     }
     choose_instance(target, &results, &mut verdict);
-    target.instance_result = target.instance.as_deref().and_then(|instance| {
-        results
-            .iter()
-            .find(|result| text(result, tags::SOP_INSTANCE_UID).as_deref() == Some(instance))
-            .cloned()
-    });
+    target.instance_result = target
+        .instance
+        .as_deref()
+        .and_then(|instance| find_by(&results, tags::SOP_INSTANCE_UID, instance))
+        .cloned();
     session.push(verdict.finish(
         "dicomweb-search-instances",
         section,
@@ -325,44 +295,45 @@ fn instances(
     results
 }
 
-/// The Instance to retrieve: the one given, else the VL Whole Slide
-/// Microscopy Instance with the fewest Frames beyond one, so that a Frames
-/// request names two Frames and stays small.
+/// The Instance to retrieve: the one given, else the Series' default.
 fn choose_instance(target: &mut Target, results: &[InMemDicomObject], verdict: &mut Verdict) {
     if let Some(instance) = &target.instance {
-        let listed = results.iter().any(|result| {
-            text(result, tags::SOP_INSTANCE_UID).as_deref() == Some(instance.as_str())
-        });
-        if !listed && !results.is_empty() {
-            verdict.fail(format!(
+        match find_by(results, tags::SOP_INSTANCE_UID, instance) {
+            Some(result) => target.frames = integer(result, tags::NUMBER_OF_FRAMES),
+            None if !results.is_empty() => verdict.fail(format!(
                 "Instance {} is not among the {} Instances the search returned ({})",
                 withheld(instance),
                 results.len(),
                 sec("10.6.1.1")
-            ));
-        }
-        if let Some(result) = results.iter().find(|result| {
-            text(result, tags::SOP_INSTANCE_UID).as_deref() == Some(instance.as_str())
-        }) {
-            target.frames = integer(result, tags::NUMBER_OF_FRAMES);
+            )),
+            None => {}
         }
         return;
     }
-    let wsi = |result: &&InMemDicomObject| {
-        text(result, tags::SOP_CLASS_UID).as_deref() == Some(crate::VL_WSI_SOP_CLASS_UID)
-    };
-    let frames = |result: &&InMemDicomObject| integer(result, tags::NUMBER_OF_FRAMES).unwrap_or(1);
-    let chosen = results
-        .iter()
-        .filter(wsi)
-        .filter(|result| frames(result) > 1)
-        .min_by_key(|result| frames(result))
-        .or_else(|| results.iter().find(wsi))
-        .or(results.first());
-    if let Some(result) = chosen {
+    if let Some(result) = default_instance(results) {
         target.instance = text(result, tags::SOP_INSTANCE_UID);
         target.frames = integer(result, tags::NUMBER_OF_FRAMES);
     }
+}
+
+fn is_slide(object: &InMemDicomObject) -> bool {
+    text(object, tags::SOP_CLASS_UID).as_deref() == Some(crate::VL_WSI_SOP_CLASS_UID)
+}
+
+/// The Instance of a Series to target when none is given, among its Search
+/// results or the Data Sets of its Metadata alike: the VL Whole Slide
+/// Microscopy Instance with the fewest Frames beyond one, so that a Frames
+/// request names two Frames and stays small; else any VL Whole Slide
+/// Microscopy Instance; else the first Instance.
+pub(super) fn default_instance(objects: &[InMemDicomObject]) -> Option<&InMemDicomObject> {
+    let frames = |object: &&InMemDicomObject| integer(object, tags::NUMBER_OF_FRAMES).unwrap_or(1);
+    objects
+        .iter()
+        .filter(|object| is_slide(object))
+        .filter(|object| frames(object) > 1)
+        .min_by_key(|object| frames(object))
+        .or_else(|| objects.iter().find(|object| is_slide(object)))
+        .or(objects.first())
 }
 
 /// 8.3.4.4: `limit` and `offset` page the same ordered list of matches, and
@@ -406,26 +377,22 @@ fn paging(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let again = session.url(&path, Some(query));
-    if let Some(exchange) = session.send(&mut verdict, &Request::get(again, JSON)) {
-        if let Some(results) = search_results(&mut verdict, &exchange) {
-            let returned: Vec<Option<String>> =
-                results.iter().map(|result| text(result, key)).collect();
-            if returned != expected {
-                verdict.fail(format!(
-                    "{} sent twice returned [{}] and then [{}]; two identical searches return the same ordered list of matches ({})",
-                    exchange.request_line(),
-                    shown_values(&expected),
-                    shown_values(&returned),
-                    sec("8.3.4.4.1")
-                ));
-            }
+    if let Some((exchange, results)) = search(session, &mut verdict, &path, query) {
+        let returned: Vec<Option<String>> =
+            results.iter().map(|result| text(result, key)).collect();
+        if returned != expected {
+            verdict.fail(format!(
+                "{} sent twice returned [{}] and then [{}]; two identical searches return the same ordered list of matches ({})",
+                exchange.request_line(),
+                shown_values(&expected),
+                shown_values(&returned),
+                sec("8.3.4.4.1")
+            ));
         }
     }
     for (offset, page_query) in [(0usize, "limit=1"), (1, "limit=1&offset=1")] {
         let query = format!("{query}&{page_query}");
-        let url = session.url(&path, Some(&query));
-        let Some(exchange) = session.send(&mut verdict, &Request::get(url, JSON)) else {
+        let Some(exchange) = session.get(&mut verdict, &path, Some(&query), JSON) else {
             break;
         };
         let Some(results) = search_results(&mut verdict, &exchange) else {
@@ -444,10 +411,8 @@ fn paging(
         }
         let remaining = expected.len().saturating_sub(offset + 1);
         let warning = exchange
-            .headers
-            .iter()
-            .find(|(name, value)| name == "warning" && value.trim_start().starts_with("299"))
-            .map(|(_, value)| value.as_str());
+            .warnings()
+            .find(|value| value.trim_start().starts_with("299"));
         match warning {
             None if remaining > 0 => verdict.fail(format!(
                 "{line} leaves {remaining} matches unreturned but has no \"Warning: 299 <service>: There are {remaining} additional results that can be requested\" ({})",
@@ -498,38 +463,32 @@ fn matching(
 ) {
     let section = sec("8.3.4.1, 8.3.4.1.1, 10.6.1.2.3 Table 10.6.1-5, 10.6.2 and 8.3.4.4.1");
     let mut verdict = Verdict::default();
-    let url = session.url(&format!("/studies/{study}/series"), Some("Modality=SM"));
-    if let Some(exchange) = session.send(&mut verdict, &Request::get(url, JSON)) {
-        if let Some(results) = search_results(&mut verdict, &exchange) {
-            modality_matches(&mut verdict, &exchange, &results, all_series);
-        }
+    let series = format!("/studies/{study}/series");
+    if let Some((exchange, results)) = search(session, &mut verdict, &series, "Modality=SM") {
+        modality_matches(&mut verdict, &exchange, &results, all_series);
     }
     let absent = format!("SeriesInstanceUID={ABSENT_UID}");
-    let url = session.url(&format!("/studies/{study}/series"), Some(&absent));
-    if let Some(exchange) = session.send(&mut verdict, &Request::get(url.clone(), JSON)) {
+    if let Some(exchange) = session.get(&mut verdict, &series, Some(&absent), JSON) {
         empty_result(&mut verdict, &exchange);
     }
-    if let Some(exchange) = session.send(&mut verdict, &Request::get(url, XML_ACCEPT)) {
+    if let Some(exchange) = session.get(&mut verdict, &series, Some(&absent), XML_ACCEPT) {
         empty_xml_result(&mut verdict, &exchange);
     }
-    let url = session.url(&format!("/studies/{ABSENT_UID}/series"), None);
-    if let Some(exchange) = session.send(&mut verdict, &Request::get(url, JSON)) {
+    let absent_study = format!("/studies/{ABSENT_UID}/series");
+    if let Some(exchange) = session.get(&mut verdict, &absent_study, None, JSON) {
         empty_result(&mut verdict, &exchange);
     }
     match target.study_result.as_ref().and_then(combined_date_time) {
         Some(query) => {
             let query = format!("StudyInstanceUID={study}&{query}");
-            let url = session.url("/studies", Some(&query));
-            if let Some(exchange) = session.send(&mut verdict, &Request::get(url, JSON)) {
-                if let Some(results) = search_results(&mut verdict, &exchange) {
-                    if results.len() != 1 {
-                        verdict.fail(format!(
-                            "{} returned {} Studies; the Study's date and time lie in the combined date-time range, though its time is outside the time range alone, so combined date-time matching returns it ({})",
-                            exchange.request_line(),
-                            results.len(),
-                            sec("8.3.4.1.1 and PS3.4 C.2.2.2.5")
-                        ));
-                    }
+            if let Some((exchange, results)) = search(session, &mut verdict, "/studies", &query) {
+                if results.len() != 1 {
+                    verdict.fail(format!(
+                        "{} returned {} Studies; the Study's date and time lie in the combined date-time range, though its time is outside the time range alone, so combined date-time matching returns it ({})",
+                        exchange.request_line(),
+                        results.len(),
+                        sec("8.3.4.1.1 and PS3.4 C.2.2.2.5")
+                    ));
                 }
             }
         }
@@ -642,12 +601,8 @@ fn empty_xml_result(verdict: &mut Verdict, exchange: &Exchange) {
     ) {
         return;
     }
-    let Some((_, parts)) = expect_multipart(
-        verdict,
-        exchange,
-        Some("application/dicom+xml"),
-        "10.6.4 Table 10.6.4-1",
-    ) else {
+    let Some((_, parts)) = expect_multipart(verdict, exchange, Some(XML), "10.6.4 Table 10.6.4-1")
+    else {
         return;
     };
     let line = exchange.request_line();
@@ -699,11 +654,8 @@ fn empty_result(verdict: &mut Verdict, exchange: &Exchange) {
 fn parameters(session: &mut Session<'_>, study: &str) {
     let section = sec("8.3 and 8.3.4.4");
     let mut verdict = Verdict::default();
-    let url = session.url(
-        "/studies",
-        Some(&format!("StudyInstanceUID={study}&limit=many")),
-    );
-    if let Some(exchange) = session.send(&mut verdict, &Request::get(url, JSON)) {
+    let query = format!("StudyInstanceUID={study}&limit=many");
+    if let Some(exchange) = session.get(&mut verdict, "/studies", Some(&query), JSON) {
         if exchange.status != 400 {
             verdict.fail(format!(
                 "{} answered {}; \"limit\" is a uint, and a supported Query Parameter with an invalid value answers 400 (Bad Request) ({})",
@@ -713,20 +665,15 @@ fn parameters(session: &mut Session<'_>, study: &str) {
             ));
         }
     }
-    let url = session.url(
-        "/studies",
-        Some(&format!("StudyInstanceUID={study}&wsidicomprobe=1")),
-    );
-    if let Some(exchange) = session.send(&mut verdict, &Request::get(url, JSON)) {
-        if let Some(results) = search_results(&mut verdict, &exchange) {
-            if results.len() != 1 {
-                verdict.fail(format!(
-                    "{} returned {} results; an unsupported Query Parameter is ignored, so the Study is returned as without it ({})",
-                    exchange.request_line(),
-                    results.len(),
-                    sec("8.3")
-                ));
-            }
+    let query = format!("StudyInstanceUID={study}&wsidicomprobe=1");
+    if let Some((exchange, results)) = search(session, &mut verdict, "/studies", &query) {
+        if results.len() != 1 {
+            verdict.fail(format!(
+                "{} returned {} results; an unsupported Query Parameter is ignored, so the Study is returned as without it ({})",
+                exchange.request_line(),
+                results.len(),
+                sec("8.3")
+            ));
         }
     }
     session.push(verdict.finish(
@@ -755,7 +702,7 @@ fn accept_required(session: &mut Session<'_>, study: &str) {
             verdict.advise(format!(
                 "{}: the Status Report of a request without an Acceptable Media Type is {}; it should be text/html, the default Media Type of the Text Resource Category ({})",
                 exchange.request_line(),
-                media.as_ref().map_or("without Content-Type", |media| media.reported_essence()),
+                reported_or_absent(media.as_ref()),
                 sec("8.6.3")
             ));
         }
@@ -765,6 +712,19 @@ fn accept_required(session: &mut Session<'_>, study: &str) {
         section,
         "a request without an Accept header answers 406",
     ));
+}
+
+/// One search in the Default media type: the response and its results, or
+/// `None` with the reason recorded.
+pub(super) fn search(
+    session: &mut Session<'_>,
+    verdict: &mut Verdict,
+    path: &str,
+    query: &str,
+) -> Option<(Exchange, Vec<InMemDicomObject>)> {
+    let exchange = session.get(verdict, path, Some(query), JSON)?;
+    let results = search_results(verdict, &exchange)?;
+    Some((exchange, results))
 }
 
 /// The results of a Search response: 200, application/dicom+json (10.6.4)
@@ -777,6 +737,25 @@ pub(super) fn search_results(
         return None;
     }
     expect_json(verdict, exchange, "10.6.4 Table 10.6.4-1")
+}
+
+/// 10.6.3.3.1 and 10.6.3.3.2: a Study or Series search "shall not" return
+/// an Instance Level Attribute asked for as an includefield, such as the
+/// Instance Number these searches ask for.
+fn no_instance_level(
+    verdict: &mut Verdict,
+    index: usize,
+    result: &InMemDicomObject,
+    level: &str,
+    section: &str,
+) {
+    if result.get(tags::INSTANCE_NUMBER).is_some() {
+        verdict.fail(format!(
+            "result {}: Instance Number (0020,0013), an Instance Level includefield, is returned by a {level} search, which shall not return it ({})",
+            index + 1,
+            sec(section)
+        ));
+    }
 }
 
 /// The Type U and R Attributes of a result (PS3.4 C.2.2.1: returned, empty

@@ -6,8 +6,8 @@ use wsi_dicom::{
     RouteCoverageReport, RouteCoverageRequest, RouteProfileRequest, RouteProgressSink,
 };
 
-use crate::cli_args::EncodeArgs;
-use crate::cli_output::{print_cli_output, print_json_line};
+use crate::cli_args::{CoverageSamplingArgs, EncodeArgs};
+use crate::cli_output::print_cli_output;
 use crate::cli_report::{
     format_corpus_coverage_summary, format_coverage_summary, format_profile_summary,
     format_sustain_iteration_summary,
@@ -31,22 +31,12 @@ pub(crate) fn handle_profile(
 pub(crate) fn handle_coverage(
     source: PathBuf,
     encode: EncodeArgs,
-    max_frames_per_level: u64,
-    full_frame_coverage: bool,
-    max_levels: Option<u32>,
-    max_level_ms: Option<u64>,
+    sampling: CoverageSamplingArgs,
     json: bool,
 ) -> Result<(), Error> {
     let mut request = RouteCoverageRequest::new(source, encode.lossless_review_options());
-    configure_coverage_request(
-        &mut request,
-        encode,
-        max_frames_per_level,
-        full_frame_coverage,
-        max_levels,
-        max_level_ms,
-        json,
-    )?;
+    configure_coverage_request(&mut request, encode, sampling)?;
+    request.progress = (!json).then_some(RouteProgressSink::Stderr);
     let report = profile_dicom_route_coverage(request)?;
     print_cli_output(json, &report, format_coverage_summary)
 }
@@ -54,100 +44,67 @@ pub(crate) fn handle_coverage(
 pub(crate) fn handle_coverage_corpus(
     root: PathBuf,
     encode: EncodeArgs,
-    max_frames_per_level: u64,
-    full_frame_coverage: bool,
-    max_levels: Option<u32>,
-    max_level_ms: Option<u64>,
+    sampling: CoverageSamplingArgs,
     json: bool,
 ) -> Result<(), Error> {
     let mut request = RouteCoverageRequest::new_corpus(root, encode.lossless_review_options());
-    configure_coverage_request(
-        &mut request,
-        encode,
-        max_frames_per_level,
-        full_frame_coverage,
-        max_levels,
-        max_level_ms,
-        json,
-    )?;
+    configure_coverage_request(&mut request, encode, sampling)?;
+    request.progress = (!json).then_some(RouteProgressSink::Stderr);
     let report = profile_dicom_route_corpus_coverage(request)?;
     print_cli_output(json, &report, format_corpus_coverage_summary)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Applies the transfer-syntax choice and the sampling limits of the command
+/// line to a coverage request.
 fn configure_coverage_request(
     request: &mut RouteCoverageRequest,
     encode: EncodeArgs,
-    max_frames_per_level: u64,
-    full_frame_coverage: bool,
-    max_levels: Option<u32>,
-    max_level_ms: Option<u64>,
-    json: bool,
+    sampling: CoverageSamplingArgs,
 ) -> Result<(), Error> {
     request.source_aware_transfer_syntax = encode.source_aware_transfer_syntax();
     request.max_frames_per_level =
-        effective_max_frames_per_level(max_frames_per_level, full_frame_coverage);
-    request.max_levels = max_levels;
-    request.max_level_elapsed = max_level_elapsed_from_ms(max_level_ms)?;
-    request.progress = (!json).then_some(RouteProgressSink::Stderr);
+        effective_max_frames_per_level(sampling.max_frames_per_level, sampling.full_frame_coverage);
+    request.max_levels = sampling.max_levels;
+    request.max_level_elapsed = max_level_elapsed_from_ms(sampling.max_level_ms)?;
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_sustain(
     source: PathBuf,
     encode: EncodeArgs,
-    max_frames_per_level: u64,
-    full_frame_coverage: bool,
-    max_levels: Option<u32>,
-    max_level_ms: Option<u64>,
+    sampling: CoverageSamplingArgs,
     iterations: u32,
     interval_ms: u64,
     json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let mut request = RouteCoverageRequest::new(source, encode.lossless_review_options());
+    configure_coverage_request(&mut request, encode, sampling)?;
+    // The iteration settings are this command's own, so they come after the
+    // inputs it shares with `coverage`.
     let config = SustainConfig::new(iterations, interval_ms)?;
-    let source_aware_transfer_syntax = encode.source_aware_transfer_syntax();
-    let options = encode.lossless_review_options();
-    let max_frames_per_level =
-        effective_max_frames_per_level(max_frames_per_level, full_frame_coverage);
-    let max_level_elapsed = max_level_elapsed_from_ms(max_level_ms)?;
     run_sustained(
         config,
-        |_| {
-            let mut request = RouteCoverageRequest::new(source.clone(), options.clone());
-            request.source_aware_transfer_syntax = source_aware_transfer_syntax;
-            request.max_frames_per_level = max_frames_per_level;
-            request.max_levels = max_levels;
-            request.max_level_elapsed = max_level_elapsed;
-            profile_dicom_route_coverage(request)
-                .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
-        },
+        |_| Ok(profile_dicom_route_coverage(request.clone())?),
         |iteration, report| {
-            if json {
-                print_json_line(&SustainCoverageIterationJson {
-                    mode: "coverage",
-                    iteration: iteration.iteration,
-                    iterations: iteration.iterations,
-                    rss_bytes: iteration.rss_bytes,
-                    thermal_state: iteration.thermal_state.as_deref(),
-                    memory_pressure: iteration.memory_pressure.as_deref(),
-                    report,
-                })
-                .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
-            } else {
-                println!(
-                    "{}",
-                    format_sustain_iteration_summary(
-                        iteration.iteration,
-                        iteration.iterations,
-                        report,
-                        iteration.rss_bytes,
-                        iteration.thermal_state.as_deref(),
-                        iteration.memory_pressure.as_deref(),
-                    )
-                );
-            }
-            Ok(())
+            let line = SustainCoverageIterationJson {
+                mode: "coverage",
+                iteration: iteration.iteration,
+                iterations: iteration.iterations,
+                rss_bytes: iteration.rss_bytes,
+                thermal_state: iteration.thermal_state.as_deref(),
+                memory_pressure: iteration.memory_pressure.as_deref(),
+                report,
+            };
+            Ok(print_cli_output(json, &line, |line| {
+                format_sustain_iteration_summary(
+                    line.iteration,
+                    line.iterations,
+                    line.report,
+                    line.rss_bytes,
+                    line.thermal_state,
+                    line.memory_pressure,
+                )
+            })?)
         },
     )
 }

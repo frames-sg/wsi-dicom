@@ -7,9 +7,8 @@ use serde::Serialize;
 
 use super::MetadataInput;
 use crate::{
-    export_dicom, validate_dicom_path, AnnotationCoordinateSpace, ColorManagement, Error,
-    ExportOptions, ExportReport, ExportRequest, QuPathAnnotationOptions, ValidationOptions,
-    ValidationReport,
+    export_dicom, validate_dicom_path, ColorManagement, Error, ExportOptions, ExportReport,
+    ExportRequest, QuPathAnnotationOptions, ValidationOptions, ValidationReport,
 };
 
 /// Stage of the application workflow responsible for an outcome or failure.
@@ -210,24 +209,11 @@ pub fn run_export_workflow(
         &request.progress,
         ExportWorkflowProgressEvent::PreparingAnnotations,
     );
-    let prepared_annotations = match request.annotations {
-        Some(annotations) => {
-            if annotations.coordinate_space == AnnotationCoordinateSpace::Level0Pixels
-                && request.level_filter.is_some_and(|level| level != 0)
-            {
-                return Err(ExportWorkflowError::new(
-                    ExportWorkflowStage::Annotations,
-                    Error::InvalidOptions {
-                        reason: "level-zero QuPath coordinates require exporting level 0".into(),
-                    },
-                ));
-            }
-            Some(annotations.prepare().map_err(|error| {
-                ExportWorkflowError::new(ExportWorkflowStage::Annotations, error)
-            })?)
-        }
-        None => None,
-    };
+    let prepared_annotations = request
+        .annotations
+        .map(|annotations| annotations.prepare_for_export(request.level_filter))
+        .transpose()
+        .map_err(|error| ExportWorkflowError::new(ExportWorkflowStage::Annotations, error))?;
 
     emit(&request.progress, ExportWorkflowProgressEvent::Exporting);
     let mut export = export_dicom(ExportRequest {

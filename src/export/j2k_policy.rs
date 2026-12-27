@@ -31,7 +31,7 @@ pub(super) fn j2k_non_passthrough_encode_allowed(
     planned.passthrough.is_none()
         && planned.source_j2k.is_none()
         && planned.source_jpeg.is_none()
-        && planned.source_j2k_syntax.is_none()
+        && (planned.source_j2k_syntax.is_none() || planned.compressed_source_reencode)
         && !planned.source_jpeg_direct_rejected
         && !transfer_syntax.is_jpeg2000_passthrough_only()
 }
@@ -55,7 +55,6 @@ pub(super) fn lossless_j2k_cpu_fallback_indices(
 pub(super) fn reject_lossy_j2k_lossless_fallback(
     planned: &LosslessJ2kPlannedFrame,
     transfer_syntax: TransferSyntax,
-    row: u64,
 ) -> Result<(), Error> {
     if transfer_syntax == TransferSyntax::Jpeg2000Lossless
         && planned
@@ -65,7 +64,7 @@ pub(super) fn reject_lossy_j2k_lossless_fallback(
         return Err(Error::Unsupported {
             reason: format!(
                 "JPEG 2000 Lossless export cannot losslessly fall back from lossy source frame row={} col={}",
-                row, planned.col
+                planned.row, planned.col
             ),
         });
     }
@@ -115,6 +114,14 @@ impl<'a> RawJ2kInspection<'a> {
 
     pub(super) const fn profile(&self) -> Option<PixelProfile> {
         self.profile
+    }
+
+    /// The coefficient recoder accepts only reversible, classic JPEG 2000.
+    pub(super) fn coefficient_recode_profile(&self) -> Option<PixelProfile> {
+        match self.syntax {
+            j2k_core::CompressedTransferSyntax::Jpeg2000Lossless => self.profile,
+            _ => None,
+        }
     }
 
     /// The frame profile when the codestream can be copied unchanged as

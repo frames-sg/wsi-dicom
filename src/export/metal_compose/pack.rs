@@ -3,11 +3,10 @@ use j2k_core::PixelFormat as J2kPixelFormat;
 use super::super::metal_row_batch::WholeLevelStripLayout;
 use super::types::PackedMetalStrips;
 use super::{metal_profile_stages_enabled, MetalStripComposer};
-use crate::error::Error;
+use crate::error::{allocation_error, Error};
 use objc2_foundation::NSString;
 use objc2_metal::{MTLCommandBuffer, MTLCommandEncoder};
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 struct MetalPackTileDispatch<'a> {
     image: &'a j2k_metal_support::ResidentMetalImage,
     source_offset: u64,
@@ -75,9 +74,9 @@ impl MetalStripComposer {
         let mut validated_tiles = Vec::new();
         validated_tiles
             .try_reserve_exact(tiles.len())
-            .map_err(|_| Error::Unsupported {
-                reason: "Metal pack dispatch batch exceeds available memory".into(),
-            })?;
+            .map_err(allocation_error(
+                "Metal pack dispatch batch exceeds available memory",
+            ))?;
         for (idx, tile) in tiles.iter().enumerate() {
             if tile.format != format {
                 return Err(Error::Unsupported {

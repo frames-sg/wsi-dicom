@@ -1,6 +1,6 @@
 //! Disk-backed storage for encoded pixel frames and their replay index.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 #[cfg(test)]
 use std::path::Path;
@@ -14,13 +14,17 @@ use dicom_dictionary_std::tags;
 use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
 
 use super::frame_index::FrameIndexSpool;
-use super::pixel_data::{checked_frame_len, padded_fragment_len, StreamingPixelDataFrameWriter};
+use super::pixel_data::{
+    checked_frame_len, following_fragment_offset, padded_fragment_len,
+    StreamingPixelDataFrameWriter,
+};
 #[cfg(test)]
 use super::pixel_data::{
     write_dicom_object_with_pixel_data, write_encapsulated_pixel_data_from_spool,
     SpooledPixelDataFragment,
 };
-use super::spool_path::frame_index_spool_path;
+use super::spool_path::{frame_index_spool_path, remove_spool};
+use crate::error::io_error;
 use crate::Error;
 
 pub(crate) struct PixelDataSpool {
@@ -33,17 +37,14 @@ pub(crate) struct PixelDataSpool {
 }
 
 impl PixelDataSpool {
-    pub(crate) fn create(path: PathBuf, _frame_count: usize) -> Result<Self, Error> {
+    pub(crate) fn create(path: PathBuf) -> Result<Self, Error> {
         let index = FrameIndexSpool::create(frame_index_spool_path(&path))?;
         let file = OpenOptions::new()
             .create_new(true)
             .read(true)
             .write(true)
             .open(&path)
-            .map_err(|source| Error::Io {
-                path: path.clone(),
-                source,
-            })?;
+            .map_err(io_error(&path))?;
         Ok(Self {
             path,
             file: BufWriter::with_capacity(256 * 1024, file),
@@ -67,15 +68,9 @@ impl PixelDataSpool {
                 })?;
         self.file
             .write_all(codestream)
-            .map_err(|source| Error::Io {
-                path: self.path.clone(),
-                source,
-            })?;
+            .map_err(io_error(&self.path))?;
         if raw_len != padded_len {
-            self.file.write_all(&[0]).map_err(|source| Error::Io {
-                path: self.path.clone(),
-                source,
-            })?;
+            self.file.write_all(&[0]).map_err(io_error(&self.path))?;
         }
         self.index
             .push(spool_offset, self.next_extended_offset, raw_len)?;
@@ -86,13 +81,8 @@ impl PixelDataSpool {
                 .ok_or_else(|| Error::Unsupported {
                     reason: "total encoded PixelData length overflow".into(),
                 })?;
-        self.next_extended_offset = self
-            .next_extended_offset
-            .checked_add(8)
-            .and_then(|offset| offset.checked_add(padded_len))
-            .ok_or_else(|| Error::Unsupported {
-                reason: "extended offset table overflow".into(),
-            })?;
+        self.next_extended_offset =
+            following_fragment_offset(self.next_extended_offset, padded_len)?;
         Ok(())
     }
 
@@ -100,38 +90,26 @@ impl PixelDataSpool {
         &mut self,
         writer: &mut StreamingPixelDataFrameWriter<'_>,
     ) -> Result<(), Error> {
-        self.file.flush().map_err(|source| Error::Io {
-            path: self.path.clone(),
-            source,
-        })?;
-        let mut current_offset =
-            self.file
-                .get_mut()
-                .seek(SeekFrom::Start(0))
-                .map_err(|source| Error::Io {
-                    path: self.path.clone(),
-                    source,
-                })?;
+        let path = self.path.as_path();
+        self.file.flush().map_err(io_error(path))?;
+        let mut current_offset = self
+            .file
+            .get_mut()
+            .seek(SeekFrom::Start(0))
+            .map_err(io_error(path))?;
         let mut file = BufReader::with_capacity(256 * 1024, self.file.get_mut());
-        let path = self.path.clone();
         self.index.replay(|record| {
             if record.source_offset < current_offset {
-                current_offset =
-                    file.seek(SeekFrom::Start(record.source_offset))
-                        .map_err(|source| Error::Io {
-                            path: path.clone(),
-                            source,
-                        })?;
+                current_offset = file
+                    .seek(SeekFrom::Start(record.source_offset))
+                    .map_err(io_error(path))?;
             } else if record.source_offset > current_offset {
                 let gap = record.source_offset - current_offset;
                 let skipped = io::copy(&mut Read::by_ref(&mut file).take(gap), &mut io::sink())
-                    .map_err(|source| Error::Io {
-                        path: path.clone(),
-                        source,
-                    })?;
+                    .map_err(io_error(path))?;
                 if skipped != gap {
                     return Err(Error::DicomWrite {
-                        path: path.clone(),
+                        path: path.to_path_buf(),
                         message: "spooled PixelData gap ended before next frame".into(),
                     });
                 }
@@ -151,14 +129,7 @@ impl PixelDataSpool {
 
 impl Drop for PixelDataSpool {
     fn drop(&mut self) {
-        if let Err(err) = fs::remove_file(&self.path) {
-            if err.kind() != io::ErrorKind::NotFound {
-                eprintln!(
-                    "wsi-dicom: failed to remove pixel-data spool {}: {err}",
-                    self.path.display()
-                );
-            }
-        }
+        remove_spool(&self.path, "pixel-data");
     }
 }
 
@@ -170,10 +141,7 @@ pub(crate) fn write_dicom_object_with_spooled_pixel_data(
     overwrite: bool,
     spool: &mut PixelDataSpool,
 ) -> Result<(), Error> {
-    spool.file.flush().map_err(|source| Error::Io {
-        path: spool.path.clone(),
-        source,
-    })?;
+    spool.file.flush().map_err(io_error(&spool.path))?;
     let mut fragments = Vec::new();
     let mut offsets = Vec::new();
     let mut lengths = Vec::new();

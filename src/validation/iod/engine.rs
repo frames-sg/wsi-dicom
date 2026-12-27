@@ -1,5 +1,3 @@
-//! Attribute presence, Enumerated Values and Sequence Item checks for one Data Set.
-
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -40,7 +38,19 @@ impl Definition {
             self.table.part, self.table.section, self.table.label
         )
     }
+
+    /// The addresses of the row and of its table, which identify a row of
+    /// the static tables.
+    pub(super) fn key(&self) -> RowKey {
+        (
+            std::ptr::from_ref(self.attribute) as usize,
+            std::ptr::from_ref(self.table) as usize,
+        )
+    }
 }
+
+/// The identity of a `Definition` (`Definition::key`).
+pub(super) type RowKey = (usize, usize);
 
 /// A Macro inclusion that depends on the Data Set it applies to.
 #[derive(Clone, Copy, Debug)]
@@ -53,8 +63,10 @@ pub(super) enum Dynamic {
 
 /// Expands Macro inclusions into the rows that apply at this nesting level,
 /// leaving out the inclusions that depend on the Data Set.
-pub(super) fn flatten(nodes: &'static [Node], table: &'static Table, out: &mut Vec<Definition>) {
-    flatten_level(nodes, table, out, &mut Vec::new());
+pub(super) fn flatten(nodes: &'static [Node], table: &'static Table) -> Vec<Definition> {
+    let mut rows = Vec::new();
+    flatten_level(nodes, table, &mut rows, &mut Vec::new());
+    rows
 }
 
 /// `flatten`, collecting the inclusions that depend on the Data Set.
@@ -112,8 +124,8 @@ pub(super) struct Level {
     pub(super) dynamic: Vec<Dynamic>,
 }
 
-/// The (attribute, table) addresses of the rows that define a Sequence.
-type SequenceRows = Vec<(usize, usize)>;
+/// The rows that define a Sequence.
+type SequenceRows = Vec<RowKey>;
 
 thread_local! {
     /// Item rows by the Sequence rows that hold them. Rows are static, and a
@@ -124,15 +136,7 @@ thread_local! {
 
 /// The rows of the Items of the Sequences that `group` defines.
 fn child_definitions(group: &[Definition]) -> Rc<Level> {
-    let key: SequenceRows = group
-        .iter()
-        .map(|definition| {
-            (
-                std::ptr::from_ref(definition.attribute) as usize,
-                std::ptr::from_ref(definition.table) as usize,
-            )
-        })
-        .collect();
+    let key: SequenceRows = group.iter().map(Definition::key).collect();
     CHILDREN.with(|cache| {
         Rc::clone(cache.borrow_mut().entry(key).or_insert_with(|| {
             let mut children = Vec::new();

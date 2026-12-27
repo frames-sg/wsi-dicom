@@ -11,7 +11,7 @@
 
 use dicom_object::InMemDicomObject;
 
-use super::tables::{DOCUMENT_CONSTRAINTS, IODS};
+use super::tables::DOCUMENT_CONSTRAINTS;
 use super::templates;
 use super::value_sets::TEMPLATES;
 
@@ -96,18 +96,13 @@ pub(in crate::validation) fn document_constraints(
 pub(in crate::validation) fn document_constraints_of_sop_class(
     sop_class: &str,
 ) -> Option<&'static DocumentConstraints> {
-    IODS.iter()
-        .find(|iod| iod.sop_classes.iter().any(|class| class.uid == sop_class))
-        .and_then(|iod| document_constraints(iod.section))
+    super::iod_of(sop_class).and_then(|iod| document_constraints(iod.section))
 }
 
 /// The PS3.16 Template `id` among those the IODs reach: the Templates their
 /// Value Sets bind, TID 2010 and TID 1500, and every Template these include.
 pub(in crate::validation) fn template(id: u32) -> Option<&'static Template> {
-    TEMPLATES
-        .binary_search_by_key(&id, |template| template.id)
-        .ok()
-        .map(|index| &TEMPLATES[index])
+    templates::find(id)
 }
 
 /// Every Template the IODs reach, sorted by Template ID.

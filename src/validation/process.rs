@@ -91,8 +91,8 @@ impl ValidationCommandRunner for SystemCommandRunner {
                             cleanup_errors.push(format!("wait for child: {cleanup_err}"));
                         }
                         if cleanup_errors.is_empty() {
-                            if let Err(cleanup_err) =
-                                collect_child_pipes(stdout_reader, stderr_reader)
+                            if let Err(cleanup_err) = collect_child_pipe(stdout_reader)
+                                .and_then(|_| collect_child_pipe(stderr_reader))
                             {
                                 cleanup_errors.push(format!("collect child output: {cleanup_err}"));
                             }
@@ -110,43 +110,42 @@ impl ValidationCommandRunner for SystemCommandRunner {
                     }
                 }
             }
-            if let Some(status) = child_status.as_ref() {
+            if let Some(status) = child_status {
                 if stdout_reader.is_finished() && stderr_reader.is_finished() {
-                    let (stdout, stderr, stdout_truncated, stderr_truncated) =
-                        collect_child_pipes(stdout_reader, stderr_reader)?;
-                    return Ok(CommandOutcome {
-                        return_code: status.code(),
-                        elapsed_millis: u64::try_from(started.elapsed().as_millis())
-                            .unwrap_or(u64::MAX),
-                        success: status.success(),
-                        timed_out: false,
-                        stdout,
-                        stderr,
-                        stdout_truncated,
-                        stderr_truncated,
-                    });
+                    return command_outcome(status, false, started, stdout_reader, stderr_reader);
                 }
             }
             if started.elapsed() >= timeout {
                 terminate_validation_process_tree(&mut child)?;
                 let status = child.wait()?;
-                let (stdout, stderr, stdout_truncated, stderr_truncated) =
-                    collect_child_pipes(stdout_reader, stderr_reader)?;
-                return Ok(CommandOutcome {
-                    return_code: status.code(),
-                    elapsed_millis: u64::try_from(started.elapsed().as_millis())
-                        .unwrap_or(u64::MAX),
-                    success: false,
-                    timed_out: true,
-                    stdout,
-                    stderr,
-                    stdout_truncated,
-                    stderr_truncated,
-                });
+                return command_outcome(status, true, started, stdout_reader, stderr_reader);
             }
             thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+/// The outcome of a child that exited with `status`, or was terminated after
+/// its timeout, once both of its pipes are drained.
+fn command_outcome(
+    status: ExitStatus,
+    timed_out: bool,
+    started: Instant,
+    stdout_reader: JoinHandle<io::Result<CapturedOutput>>,
+    stderr_reader: JoinHandle<io::Result<CapturedOutput>>,
+) -> io::Result<CommandOutcome> {
+    let stdout = collect_child_pipe(stdout_reader)?;
+    let stderr = collect_child_pipe(stderr_reader)?;
+    Ok(CommandOutcome {
+        return_code: status.code(),
+        elapsed_millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        success: !timed_out && status.success(),
+        timed_out,
+        stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
+        stdout_truncated: stdout.truncated,
+        stderr_truncated: stderr.truncated,
+    })
 }
 
 #[cfg(unix)]
@@ -196,20 +195,6 @@ fn read_child_pipe(
         }
         Ok(CapturedOutput { bytes, truncated })
     })
-}
-
-fn collect_child_pipes(
-    stdout_reader: JoinHandle<io::Result<CapturedOutput>>,
-    stderr_reader: JoinHandle<io::Result<CapturedOutput>>,
-) -> io::Result<(String, String, bool, bool)> {
-    let stdout = collect_child_pipe(stdout_reader)?;
-    let stderr = collect_child_pipe(stderr_reader)?;
-    Ok((
-        String::from_utf8_lossy(&stdout.bytes).into_owned(),
-        String::from_utf8_lossy(&stderr.bytes).into_owned(),
-        stdout.truncated,
-        stderr.truncated,
-    ))
 }
 
 fn collect_child_pipe(

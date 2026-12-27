@@ -5,14 +5,14 @@ use wsi_rs::Slide;
 use super::{
     jpeg_baseline_route_frame_geometry, pixel_profile_from_raw_jpeg_tile, plan_lossless_j2k_frames,
     raw_jpeg_profile_can_passthrough, raw_rgb_passthrough_has_no_geometry_fallback,
-    read_raw_jpeg_passthrough_tile, FrameRectGrid, JpegBaselineFrameLocation,
-    LosslessJ2kPlanRequest,
+    read_raw_jpeg_passthrough_tile, JpegBaselineFrameLocation, LosslessJ2kPlanRequest,
 };
 use crate::error::Error;
 use crate::options::{PixelReencodePolicy, TransferSyntax};
 use crate::request::DefaultTransferSyntaxRequest;
 use crate::routing::{j2k_route_tile_size, level_is_synthetic_downsample, open_slide};
 use crate::tile::optical_path_groups;
+use crate::writer::FrameGrid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum J2kDefaultPassthroughStatus {
@@ -171,7 +171,7 @@ fn j2k_passthrough_status_for_default(
             row_count: 1,
             start_col: 0,
             tile_count: 1,
-            grid: FrameRectGrid {
+            grid: FrameGrid {
                 matrix_columns,
                 matrix_rows,
                 frame_columns: tile_size,

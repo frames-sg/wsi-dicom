@@ -1,6 +1,80 @@
 use super::*;
 use crate::test_support::j2k_cod_marker_offset;
 
+use std::sync::{Arc, Mutex};
+
+use wsi_rs::{
+    AxesShape, ChannelInfo, ColorSpace, CpuTile, Dataset, DatasetId, Level, SampleType, Scene,
+    Series, SlideReader, TileRequest, WsiError,
+};
+
+type RecordedTileBatches = Arc<Mutex<Vec<Vec<(i64, i64)>>>>;
+
+struct RecordingCpuBatchSource {
+    dataset: Dataset,
+    calls: RecordedTileBatches,
+}
+
+impl RecordingCpuBatchSource {
+    fn tile(request: &TileRequest) -> Result<CpuTile, WsiError> {
+        let value = u8::try_from(32 + 64 * request.col).unwrap();
+        CpuTile::from_u8_interleaved(2, 2, 3, ColorSpace::Rgb, vec![value; 12])
+    }
+}
+
+impl SlideReader for RecordingCpuBatchSource {
+    fn dataset(&self) -> &Dataset {
+        &self.dataset
+    }
+
+    fn read_tile_cpu(&self, request: &TileRequest) -> Result<CpuTile, WsiError> {
+        Self::tile(request)
+    }
+
+    fn read_tiles_cpu(&self, requests: &[TileRequest]) -> Result<Vec<CpuTile>, WsiError> {
+        self.calls.lock().unwrap().push(
+            requests
+                .iter()
+                .map(|request| (request.col, request.row))
+                .collect(),
+        );
+        requests.iter().map(Self::tile).collect()
+    }
+}
+
+fn recording_cpu_batch_slide() -> (Slide, RecordedTileBatches) {
+    let level = Level::new(
+        (5, 2),
+        1.0,
+        TileLayout::Regular {
+            tile_width: 2,
+            tile_height: 2,
+            tiles_across: 3,
+            tiles_down: 1,
+        },
+    );
+    let series = Series::new(
+        "series",
+        AxesShape::new(1, 1, 1),
+        vec![level],
+        SampleType::Uint8,
+        vec![ChannelInfo::new()],
+    );
+    let dataset = Dataset::new(
+        DatasetId::new(0x4a50_4547_4241_5443),
+        vec![Scene::new("scene", vec![series])],
+    );
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let slide = Slide::from_source_with_cache_bytes(
+        Box::new(RecordingCpuBatchSource {
+            dataset,
+            calls: Arc::clone(&calls),
+        }),
+        0,
+    );
+    (slide, calls)
+}
+
 fn raw_compressed_tile(
     compression: Compression,
     width: u32,
@@ -227,6 +301,60 @@ fn dicom_htj2k_cpu_encode_round_trips_gray8_tile() {
 
     assert!(codestream.windows(2).any(|window| window == [0xFF, 0x50]));
     assert_j2k_facade_roundtrip(samples, &codestream);
+}
+
+/// Full-range samples on a period-4 lattice, `scale` pixels to a cell: the
+/// wavelet detail of this pattern is as large as 8-bit input makes it. With
+/// three components the cells are magenta on green.
+fn full_range_lattice(size: u32, scale: u32, components: u8) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity((size * size) as usize * usize::from(components));
+    for y in 0..size {
+        for x in 0..size {
+            let on = ((x / scale) % 4 == 2) == ((y / scale) % 4 == 2);
+            for component in 0..components {
+                let lit = if components == 3 && component == 1 {
+                    !on
+                } else {
+                    on
+                };
+                bytes.push(if lit { 255 } else { 0 });
+            }
+        }
+    }
+    bytes
+}
+
+#[test]
+fn lossless_j2k_cpu_encode_round_trips_full_range_lattice_tiles() {
+    // J2K 0.14 refused these tiles: "code-block magnitude exceeds configured
+    // bitplane count".
+    for (size, scale, components) in [
+        (64, 1, 1),
+        (256, 1, 1),
+        (256, 2, 1),
+        (256, 1, 3),
+        (256, 2, 3),
+    ] {
+        let bytes = full_range_lattice(size, scale, components);
+        let samples = J2kLosslessSamples::new(&bytes, size, size, components.into(), 8, false)
+            .expect("valid samples");
+        for transfer_syntax in [
+            TransferSyntax::Jpeg2000Lossless,
+            TransferSyntax::Htj2kLossless,
+            TransferSyntax::Htj2kLosslessRpcl,
+        ] {
+            let codestream = crate::encode::encode_dicom_lossless(
+                samples,
+                transfer_syntax,
+                EncodeBackendPreference::CpuOnly,
+                CodecValidation::RoundTrip,
+            )
+            .unwrap_or_else(|err| {
+                panic!("{transfer_syntax:?} {size}px scale {scale} x{components}: {err}")
+            });
+            assert_j2k_facade_roundtrip(samples, &codestream);
+        }
+    }
 }
 
 #[test]
@@ -935,7 +1063,7 @@ fn export_htj2k_rpcl_passthrough_does_not_touch_gpu_even_when_device_required() 
             row_count: 1,
             start_col: 0,
             tile_count: 1,
-            grid: FrameRectGrid {
+            grid: FrameGrid {
                 matrix_columns: 2,
                 matrix_rows: 2,
                 frame_columns: 2,
@@ -1175,10 +1303,10 @@ fn cpu_j2k_batch_matches_serial_ordered_frames() {
 
     assert_eq!(batch.len(), serial.len());
     for (batch, serial) in batch.iter().zip(serial.iter()) {
-        assert_eq!(batch.profile, serial.1);
+        assert_eq!(batch.profile, serial.profile);
         assert_eq!(
             batch.encoded.as_ref().unwrap().codestream_bytes().unwrap(),
-            serial.0.as_ref().unwrap().codestream_bytes().unwrap()
+            serial.encoded.as_ref().unwrap().codestream_bytes().unwrap()
         );
     }
 }
@@ -1189,6 +1317,7 @@ fn jpeg_baseline_cpu_batch_matches_serial_ordered_frames() {
     let source = tmp.path().join("source.dcm");
     write_source_dicom_with_dimensions(&source, "1.2.826.0.1.3680043.10.999.72", 4, 2);
     let slide = Slide::open(&source).unwrap();
+    let level = &slide.dataset().scenes[0].series[0].levels[0];
     let location = JpegBaselineFrameLocation::first_series_level(0);
     let frames = [
         JpegBaselineFallbackFrame {
@@ -1213,7 +1342,8 @@ fn jpeg_baseline_cpu_batch_matches_serial_ordered_frames() {
     };
 
     let batch =
-        encode_jpeg_baseline_cpu_input_tile_batch(&slide, location, &frames, settings).unwrap();
+        encode_jpeg_baseline_cpu_input_tile_batch(&slide, level, location, &frames, settings)
+            .unwrap();
     let serial = frames
         .iter()
         .map(|frame| {
@@ -1225,6 +1355,40 @@ fn jpeg_baseline_cpu_batch_matches_serial_ordered_frames() {
     for (batch, serial) in batch.iter().zip(serial.iter()) {
         assert_eq!(batch.encoded.data, serial.encoded.data);
         assert_eq!(batch.profile, serial.profile);
+    }
+}
+
+#[test]
+fn jpeg_baseline_cpu_batch_reads_native_tiles_together_and_keeps_edge_fallback() {
+    let (slide, calls) = recording_cpu_batch_slide();
+    let level = &slide.dataset().scenes[0].series[0].levels[0];
+    let frames = [
+        JpegBaselineFallbackFrame::new(0, 0, 2, 2),
+        JpegBaselineFallbackFrame::new(2, 0, 2, 2),
+        JpegBaselineFallbackFrame::new(4, 0, 1, 2),
+    ];
+    let settings = JpegBaselineCpuEncodeSettings {
+        frame_columns: 2,
+        frame_rows: 2,
+        jpeg_quality: 90,
+        optimize_huffman: false,
+        max_prepared_frame_bytes: 1024,
+    };
+
+    let location = JpegBaselineFrameLocation::first_series_level(0);
+    let encoded =
+        encode_jpeg_baseline_cpu_input_tile_batch(&slide, level, location, &frames, settings)
+            .unwrap();
+
+    assert_eq!(encoded.len(), frames.len());
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![vec![(0, 0), (1, 0)], vec![(2, 0)]]
+    );
+    for (actual, frame) in encoded.iter().zip(frames) {
+        let serial =
+            encode_jpeg_baseline_cpu_input_tile(&slide, location, frame, settings).unwrap();
+        assert_eq!(actual.encoded.data, serial.encoded.data);
     }
 }
 
@@ -1374,6 +1538,150 @@ fn jpeg_optimize_huffman_keeps_prefer_device_fallback_frames_on_cpu() {
     assert_eq!(standard.metrics.routes.jpeg_metal_encode_frames, 4);
     assert_eq!(optimized.metrics.routes.jpeg_metal_encode_frames, 0);
     assert_eq!(optimized.metrics.routes.jpeg_cpu_encode_frames, 4);
+}
+
+/// Writes a 32x32 reversible JPEG 2000 RGB TIFF of four 16-pixel tiles and
+/// returns each tile's pixels. A 16-pixel tile is coded without a wavelet
+/// decomposition level, which the coefficient recoder cannot take.
+fn write_undecomposed_reversible_jp2k_tiff_for_test(path: &std::path::Path) -> Vec<Vec<u8>> {
+    let tiles = (0..4u8)
+        .map(|tile| crate::test_support::patterned_rgb(16, 16, tile * 40))
+        .collect::<Vec<_>>();
+    let codestreams = tiles
+        .iter()
+        .map(|pixels| {
+            let samples = J2kLosslessSamples::new(pixels, 16, 16, 3, 8, false).unwrap();
+            assert_eq!(dicom_j2k_decomposition_levels(samples), 0);
+            encode_dicom_j2k_lossless(samples, EncodeBackendPreference::CpuOnly).unwrap()
+        })
+        .collect::<Vec<_>>();
+    write_tiled_jp2k_rgb_tiff(path, 32, 32, 16, 16, &codestreams);
+    tiles
+}
+
+fn export_undecomposed_jp2k_as_htj2k_for_test(
+    source: &std::path::Path,
+    output_dir: std::path::PathBuf,
+    transfer_syntax: TransferSyntax,
+    encode_backend: EncodeBackendPreference,
+    pixel_reencode: PixelReencodePolicy,
+) -> Result<ExportReport, Error> {
+    export_dicom(ExportRequest {
+        source_path: source.to_path_buf(),
+        output_dir,
+        options: ExportOptions {
+            tile_size: 16,
+            transfer_syntax,
+            pixel_reencode,
+            encode_backend,
+            codec_validation: CodecValidation::Disabled,
+            ..ExportOptions::default()
+        },
+        color_management: ColorManagement::SourceOrSrgb,
+        metadata: MetadataSource::ResearchPlaceholder,
+        level_filter: None,
+    })
+}
+
+#[test]
+fn htj2k_export_reencodes_frames_the_coefficient_recoder_declines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source.tiff");
+    let tiles = write_undecomposed_reversible_jp2k_tiff_for_test(&source);
+
+    for (name, transfer_syntax) in [
+        ("lrcp", TransferSyntax::Htj2kLossless),
+        ("rpcl", TransferSyntax::Htj2kLosslessRpcl),
+    ] {
+        let report = export_undecomposed_jp2k_as_htj2k_for_test(
+            &source,
+            tmp.path().join(name),
+            transfer_syntax,
+            EncodeBackendPreference::CpuOnly,
+            PixelReencodePolicy::Lossless,
+        )
+        .unwrap_or_else(|error| panic!("{name}: declined frames must be re-encoded: {error}"));
+
+        assert_eq!(report.metrics.routes.total_frames, 4);
+        assert_eq!(report.metrics.routes.j2k_direct_htj2k_frames, 0);
+        assert_eq!(report.metrics.routes.cpu_input_frames, 4);
+        assert_eq!(report.metrics.routes.cpu_fallback_frames, 4);
+        assert_eq!(report.metrics.routes.compressed_source_reencoded_frames, 4);
+        let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+        assert_eq!(
+            object.meta().transfer_syntax.trim_end_matches('\0'),
+            transfer_syntax.uid()
+        );
+        let fragments = object
+            .element(tags::PIXEL_DATA)
+            .unwrap()
+            .value()
+            .fragments()
+            .unwrap();
+        assert_eq!(fragments.len(), 4);
+        for (fragment, pixels) in fragments.iter().zip(&tiles) {
+            assert_eq!(
+                &decode_j2k_frame_for_test(
+                    dicom_fragment_payload_without_padding(fragment),
+                    16,
+                    16,
+                    3,
+                    8
+                ),
+                pixels
+            );
+        }
+    }
+}
+
+#[test]
+fn htj2k_export_refuses_declined_frames_when_pixel_reencoding_is_disabled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source.tiff");
+    write_undecomposed_reversible_jp2k_tiff_for_test(&source);
+
+    let error = export_undecomposed_jp2k_as_htj2k_for_test(
+        &source,
+        tmp.path().join("out"),
+        TransferSyntax::Htj2kLossless,
+        EncodeBackendPreference::CpuOnly,
+        PixelReencodePolicy::Never,
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(
+        error.contains("pixel re-encoding fallback is disabled by pixel_reencode=never"),
+        "{error}"
+    );
+    assert!(error.contains("row=0 col=0"), "{error}");
+}
+
+#[test]
+fn route_profile_counts_frames_the_coefficient_recoder_declines_as_reencoded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source.tiff");
+    write_undecomposed_reversible_jp2k_tiff_for_test(&source);
+
+    let report = profile_dicom_routes(RouteProfileRequest {
+        source_path: source,
+        options: ExportOptions {
+            tile_size: 16,
+            transfer_syntax: TransferSyntax::Htj2kLossless,
+            encode_backend: EncodeBackendPreference::CpuOnly,
+            codec_validation: CodecValidation::Disabled,
+            ..ExportOptions::default()
+        },
+        source_aware_transfer_syntax: false,
+        level: 0,
+        max_frames: 4,
+    })
+    .expect("declined frames must be profiled on the decode route");
+
+    assert_eq!(report.metrics.routes.total_frames, 4);
+    assert_eq!(report.metrics.routes.j2k_direct_htj2k_frames, 0);
+    assert_eq!(report.metrics.routes.cpu_fallback_frames, 4);
+    assert_eq!(report.metrics.routes.compressed_source_reencoded_frames, 4);
 }
 
 #[test]

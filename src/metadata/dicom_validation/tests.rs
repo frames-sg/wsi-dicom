@@ -25,6 +25,24 @@ fn specimen_uid_and_issuer_are_validated_before_export() {
 }
 
 #[test]
+fn specimen_issuer_ids_must_be_non_empty_scalar_text() {
+    for invalid in ["", "HOSPITAL\\A", "HOSPITAL\nA"] {
+        let mut metadata = DicomMetadata::research_placeholder();
+        metadata.specimen_identifier_issuer = Some(SpecimenIdentifierIssuer {
+            local_namespace_entity_id: Some(invalid.into()),
+            ..SpecimenIdentifierIssuer::default()
+        });
+        let error = metadata.validate_for_export().unwrap_err();
+        assert!(
+            error.to_string().contains(
+                "specimen_identifier_issuer.local_namespace_entity_id must be a non-empty scalar DICOM UT value"
+            ),
+            "{invalid:?}: {error}"
+        );
+    }
+}
+
+#[test]
 fn writer_metadata_validation_rejects_invalid_vr_values() {
     let mut metadata = DicomMetadata::research_placeholder();
     metadata.study_instance_uid = Some("1..2".to_string());

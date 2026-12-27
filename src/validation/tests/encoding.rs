@@ -283,6 +283,74 @@ fn a_veterinary_patient_name_has_two_components() {
     assert_eq!(encoding_check(&human).status, ValidationStatus::Passed);
 }
 
+/// The veterinary Patient's Name rule reads the species as the IOD
+/// conditions do: any coded species but Homo sapiens is an animal, whatever
+/// its coding scheme and whichever Attribute carries its identifier.
+#[test]
+fn a_patient_of_a_species_coded_in_any_scheme_is_veterinary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let species = |identifier: Tag, scheme: Option<&str>, code: &str| {
+        let mut elements = vec![
+            DataElement::new(identifier, VR::SH, code),
+            DataElement::new(tags::CODE_MEANING, VR::LO, "species"),
+        ];
+        if let Some(scheme) = scheme {
+            elements.push(DataElement::new(
+                tags::CODING_SCHEME_DESIGNATOR,
+                VR::SH,
+                scheme,
+            ));
+        }
+        DataElement::new(
+            tags::PATIENT_SPECIES_CODE_SEQUENCE,
+            VR::SQ,
+            DataSetSequence::from(vec![item(elements)]),
+        )
+    };
+    let named = |name: &str, species: Option<InMemElement>| {
+        edited_wsi(tmp.path(), name, |object| {
+            if let Some(species) = species {
+                object.put(species);
+            }
+            object.put(DataElement::new(
+                tags::PATIENT_NAME,
+                VR::PN,
+                "Smith^Fluffy^Middle",
+            ));
+        })
+    };
+    let veterinary = "PatientName (0010,0010) (value withheld: identifying; 19 characters): component group 1 of a veterinary Patient's Name has 3 components";
+    for (name, identifier, scheme, code) in [
+        ("ncbi-dog", tags::CODE_VALUE, "NCBITaxon", "9615"),
+        ("local-dog", tags::CODE_VALUE, "99VET", "DOG"),
+        (
+            "long-dog",
+            tags::LONG_CODE_VALUE,
+            "99VET",
+            "CANIS-LUPUS-FAMILIARIS",
+        ),
+    ] {
+        let path = named(name, Some(species(identifier, Some(scheme), code)));
+        assert_encoding_failure(&path, veterinary);
+    }
+    for (name, coded) in [
+        (
+            "ncbi-human",
+            Some(species(tags::CODE_VALUE, Some("NCBITaxon"), "9606")),
+        ),
+        (
+            "legacy-human",
+            Some(species(tags::CODE_VALUE, Some("SRT"), "L-85B00")),
+        ),
+        // Without a Coding Scheme Designator the Item names no species.
+        ("unschemed", Some(species(tags::CODE_VALUE, None, "9615"))),
+        ("uncoded", None),
+    ] {
+        let check = encoding_check(&named(name, coded));
+        assert_eq!(check.status, ValidationStatus::Passed, "{name}: {check:?}");
+    }
+}
+
 #[test]
 fn lookup_table_descriptors_are_little_endian() {
     let tmp = tempfile::tempdir().unwrap();
@@ -328,7 +396,6 @@ fn lookup_table_descriptors_are_little_endian() {
     assert!(!check.message.contains("(0028,1223)"), "{}", check.message);
 }
 
-/// The status and message of check `rule` for the object at `path`.
 fn named_check(path: &Path, rule: &str) -> ValidationCheck {
     validate_dicom_path_with_runner(path, &ValidationOptions::default(), &FakeRunner::default())
         .unwrap()

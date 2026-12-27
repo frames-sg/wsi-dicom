@@ -11,15 +11,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
-GIT_REVISION = re.compile(r"[?&]rev=([0-9a-f]{40})(?:$|[&#])")
 # A git source in Cargo.lock: the manifest's `rev` or `branch`, then the commit
 # cargo locked. A branch source is as reproducible as a rev source because the
-# lock pins the commit. J2K follows `branch = "main"` because wsi-rs itself
-# takes J2K from its main branch; a `rev` pin here would add a second J2K
-# source to the graph.
+# lock pins the commit. Cargo percent-encodes slashes in branch names.
 LOCKED_GIT_SOURCE = re.compile(
     r"git\+https://[^?#\s]+"
-    r"\?(?:rev=(?P<rev>[0-9a-f]{40})|branch=[A-Za-z0-9._/-]+)"
+    r"\?(?:rev=(?P<rev>[0-9a-f]{40})|branch=(?:[A-Za-z0-9._/-]|%2F)+)"
     r"#(?P<commit>[0-9a-f]{40})"
 )
 
@@ -123,7 +120,7 @@ class DependencyTopologyTests(unittest.TestCase):
         leaked = [path for path in paths if path.startswith(("docs/", "grant/")) or path == "figure1.pptx"]
         self.assertEqual(leaked, [], "unpublished artifacts must not enter the public crate archive")
 
-    def test_direct_project_dependencies_use_reproducible_sources(self):
+    def test_direct_project_dependencies_use_crates_io(self):
         package = cargo_package("Cargo.toml", "wsi-dicom")
         project_dependencies = [
             dependency
@@ -134,12 +131,7 @@ class DependencyTopologyTests(unittest.TestCase):
         self.assertGreater(len(project_dependencies), 0)
         for dependency in project_dependencies:
             self.assertTrue(dependency["req"], dependency["name"])
-            source = dependency["source"]
-            if source == REGISTRY_SOURCE:
-                continue
-            self.assertIsNotNone(source, dependency["name"])
-            self.assertTrue(source.startswith("git+https://"), dependency["name"])
-            self.assertIsNotNone(GIT_REVISION.search(source), dependency["name"])
+            self.assertEqual(dependency["source"], REGISTRY_SOURCE, dependency["name"])
 
     def test_workspace_metadata_is_reproducible_without_siblings(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -218,20 +210,31 @@ class DependencyTopologyTests(unittest.TestCase):
                 self.assertIsNone(locked_git_commit(source))
 
     def test_root_and_fuzz_use_the_same_chrono_free_dicom_core(self):
-        sources = []
+        sources = set()
         for path in ("Cargo.lock", "fuzz/Cargo.lock"):
             with self.subTest(path=path):
                 packages = load_toml(path)["package"]
                 self.assertNotIn("chrono", {package["name"] for package in packages})
-                core = [p["source"] for p in packages if p["name"] == "dicom-core"]
-                self.assertEqual(len(core), 1)
-                self.assertTrue(core[0].startswith("git+https://github.com/frames-sg/dicom-rs?rev="))
-                sources.append(core[0])
-        self.assertEqual(sources[0], sources[1])
+                dicom = [p for p in packages if p["name"].startswith("dicom-")]
+                names = [p["name"] for p in dicom]
+                self.assertIn("dicom-core", names)
+                self.assertEqual(len(names), len(set(names)), names)
+                sources.update(p["source"] for p in dicom)
+        self.assertEqual(len(sources), 1, sources)
+        source = sources.pop()
+        self.assertTrue(
+            source.startswith(
+                "git+https://github.com/frames-sg/dicom-rs?branch=frames%2Fcore-0.9.1#"
+            ),
+            source,
+        )
+        self.assertIsNotNone(locked_git_commit(source), source)
 
     def test_lockfiles_match_the_manifest_j2k_family(self):
-        minimum_version = dependency_version(load_toml("Cargo.toml"), "j2k")
-        minimum_wsi_version = dependency_version(load_toml("Cargo.toml"), "wsi-rs")
+        manifest = load_toml("Cargo.toml")
+        minimum_version = dependency_version(manifest, "j2k")
+        minimum_wsi_version = dependency_version(manifest, "wsi-rs")
+        minimum_annotations = dependency_version(manifest, "wsi-dicom-annotations")
         for relative_path in ("Cargo.lock", "fuzz/Cargo.lock"):
             with self.subTest(lockfile=relative_path):
                 packages = load_toml(relative_path)["package"]
@@ -240,8 +243,12 @@ class DependencyTopologyTests(unittest.TestCase):
                     for package in packages
                     if package["name"].startswith("j2k")
                 ]
-                self.assertGreater(len(j2k_packages), 0)
+                for package in j2k_packages:
+                    self.assertEqual(package["source"], REGISTRY_SOURCE)
+                    self.assertRegex(package.get("checksum", ""), r"^[0-9a-f]{64}$")
+
                 counts = Counter(package["name"] for package in j2k_packages)
+                self.assertIn("j2k-core", counts)
                 self.assertTrue(
                     all(count == 1 for count in counts.values()),
                     f"duplicate j2k package identities in {relative_path}: {counts}",
@@ -255,30 +262,21 @@ class DependencyTopologyTests(unittest.TestCase):
                 major, minor, patch = map(int, next(iter(versions)).split("."))
                 self.assertEqual((major, minor), minimum_version[:2])
                 self.assertGreaterEqual((major, minor, patch), minimum_version)
-                sources = {package.get("source") for package in j2k_packages}
-                self.assertEqual(
-                    len(sources),
-                    1,
-                    f"mixed j2k source identities in {relative_path}: {sources}",
-                )
-                source = next(iter(sources))
-                if source == REGISTRY_SOURCE:
-                    for package in j2k_packages:
-                        self.assertRegex(package.get("checksum", ""), r"^[0-9a-f]{64}$")
-                else:
-                    self.assertIsNotNone(locked_git_commit(source), source)
                 self.assertFalse(
                     any(package["name"].startswith("signinum") for package in packages)
                 )
-                wsi_packages = [
-                    package for package in packages if package["name"] == "wsi-rs"
-                ]
-                self.assertEqual(len(wsi_packages), 1)
-                locked_wsi_version = tuple(
-                    map(int, wsi_packages[0]["version"].split("."))
-                )
-                self.assertEqual(locked_wsi_version[:2], minimum_wsi_version[:2])
-                self.assertGreaterEqual(locked_wsi_version, minimum_wsi_version)
+                for name, minimum in (
+                    ("wsi-rs", minimum_wsi_version),
+                    ("wsi-dicom-annotations", minimum_annotations),
+                    ("jxr", (0, 6, 0)),
+                ):
+                    matches = [p for p in packages if p["name"] == name]
+                    self.assertEqual(len(matches), 1, name)
+                    self.assertEqual(matches[0].get("source"), REGISTRY_SOURCE, name)
+                    version = tuple(map(int, matches[0]["version"].split(".")))
+                    self.assertEqual(version[:2], minimum[:2], name)
+                    self.assertGreaterEqual(version, minimum, name)
+
 
 if __name__ == "__main__":
     unittest.main()

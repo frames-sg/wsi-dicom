@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use wsi_rs::Slide;
 
@@ -6,11 +6,12 @@ use super::j2k_policy::validate_dicom_j2k_frame;
 use super::jpeg_direct_htj2k;
 use super::lossless_j2k_cpu::{
     lossless_j2k_samples_from_prepared_region, prepare_cpu_input_lossless_j2k_tile,
+    LosslessJ2kCpuBatchOutcome,
 };
 use super::lossless_j2k_pipeline::LosslessJ2kBatchContext;
 use super::route_plan::RouteExecutionContext;
 use super::{ensure_consistent_pixel_profile, j2k_direct_htj2k, LosslessJ2kPlannedFrame};
-use crate::encode::{DicomJ2kEncoder, EncodedDicomJ2kFrame};
+use crate::encode::DicomJ2kEncoder;
 use crate::error::Error;
 use crate::options::NormalizedExportOptions;
 use crate::report::ExportMetrics;
@@ -25,9 +26,13 @@ pub(super) struct LosslessJ2kDirectRouteBatch {
     direct_j2k_results: Vec<Option<Result<j2k_direct_htj2k::BatchOutcome, Error>>>,
 }
 
+/// Transcodes the batch's direct JPEG frames and joins them with
+/// `direct_j2k_results`, its recodes from
+/// [`j2k_direct_htj2k::recode_planned_batch`].
 pub(super) fn encode_direct_lossless_j2k_routes(
     context: LosslessJ2kBatchContext<'_>,
     jpeg_direct_encoder: &mut Option<jpeg_direct_htj2k::BatchEncoder>,
+    direct_j2k_results: Vec<Option<Result<j2k_direct_htj2k::BatchOutcome, Error>>>,
 ) -> Result<LosslessJ2kDirectRouteBatch, Error> {
     let LosslessJ2kBatchContext {
         planned, options, ..
@@ -45,12 +50,6 @@ pub(super) fn encode_direct_lossless_j2k_routes(
     } else {
         (0..planned.len()).map(|_| None).collect()
     };
-    let direct_j2k_results = j2k_direct_htj2k::encode_planned_batch(
-        planned,
-        options.semantics.transfer_syntax,
-        options.execution.codec_validation,
-        route_context,
-    )?;
     Ok(LosslessJ2kDirectRouteBatch {
         direct_jpeg_results,
         direct_j2k_results,
@@ -64,7 +63,9 @@ pub(super) fn lossless_j2k_direct_route_succeeded(
     direct_routes.direct_jpeg_results[idx]
         .as_ref()
         .is_some_and(Result::is_ok)
-        || j2k_direct_htj2k_result_is_ok(&direct_routes.direct_j2k_results, idx)
+        || direct_routes.direct_j2k_results[idx]
+            .as_ref()
+            .is_some_and(Result::is_ok)
 }
 
 pub(super) struct ExistingLosslessJ2kFrameContext<'a> {
@@ -84,7 +85,10 @@ pub(super) fn try_write_existing_lossless_j2k_frame(
         context,
         "pixel profile changed across frames",
         |metrics, codestream| {
-            write_existing_lossless_j2k_codestream(pixel_data, metrics, codestream)
+            let byte_started = Instant::now();
+            pixel_data.push_frame(codestream)?;
+            metrics.record_write_duration(byte_started.elapsed());
+            Ok(())
         },
     )
 }
@@ -174,52 +178,28 @@ pub(super) fn try_record_existing_lossless_j2k_frame(
     Ok(false)
 }
 
-pub(super) fn write_existing_lossless_j2k_codestream(
-    pixel_data: &mut impl PixelDataSink,
-    metrics: &mut ExportMetrics,
-    codestream: &[u8],
-) -> Result<(), Error> {
-    let byte_started = Instant::now();
-    pixel_data.push_frame(codestream)?;
-    metrics.record_write_duration(byte_started.elapsed());
-    Ok(())
-}
-
-pub(super) fn j2k_direct_htj2k_result_is_ok(
-    direct_results: &[Option<Result<j2k_direct_htj2k::BatchOutcome, Error>>],
-    idx: usize,
-) -> bool {
-    direct_results[idx].as_ref().is_some_and(Result::is_ok)
-}
-
 pub(super) fn encode_cpu_input_tile(
     slide: &Slide,
     j2k_encoder: &mut DicomJ2kEncoder,
     location: JpegBaselineFrameLocation,
     frame: OutputFrameRect,
     tile_size: u32,
-) -> Result<
-    (
-        Result<EncodedDicomJ2kFrame, Error>,
-        PixelProfile,
-        Duration,
-        Duration,
-    ),
-    Error,
-> {
+) -> Result<LosslessJ2kCpuBatchOutcome, Error> {
     let prepared =
         prepare_cpu_input_lossless_j2k_tile(slide, location, frame, tile_size, u64::MAX)?;
     let samples = lossless_j2k_samples_from_prepared_region(&prepared, tile_size)?;
-    Ok((
-        j2k_encoder.encode(samples),
-        prepared.profile,
-        prepared.input_decode_duration,
-        prepared.compose_duration,
-    ))
+    Ok(LosslessJ2kCpuBatchOutcome {
+        encoded: j2k_encoder.encode(samples),
+        profile: prepared.profile,
+        input_decode_duration: prepared.input_decode_duration,
+        compose_duration: prepared.compose_duration,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::options::ExportOptions;
 

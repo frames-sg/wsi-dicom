@@ -26,7 +26,7 @@ use dicom_object::InMemDicomObject;
 use super::iod::deidentification::{
     confidentiality_attribute, structured_content_concept, DeidentificationAction as A,
 };
-use super::iod::{items, string_value};
+use super::iod::{code_identifier, is_private_creator, items, string_value};
 
 /// How a message names a compound Value it withholds whole, such as a coded
 /// entry: "a coded entry (value withheld: identifying)".
@@ -94,11 +94,6 @@ pub(crate) fn withholds(tag: Tag) -> bool {
         || confidentiality_attribute(tag).is_some_and(|row| removes_or_replaces(row.basic))
 }
 
-/// PS3.5 7.8.1: (gggg,0010-00FF) of an odd group gggg.
-fn is_private_creator(tag: Tag) -> bool {
-    tag.group() % 2 == 1 && (0x0010..=0x00FF).contains(&tag.element())
-}
-
 /// Whether messages withhold the Values nested in the Items of Sequence
 /// `tag`: the Basic Profile removes or replaces it whole. X/Z/U* Sequences
 /// of references and `ITEMWISE_SEQUENCES` are judged Value by Value.
@@ -109,7 +104,9 @@ fn withholds_items(tag: Tag) -> bool {
 }
 
 /// Whether messages withhold the Value of a Content Item of `value_type`
-/// whose Concept Name is `concept` (Coding Scheme Designator, Code Value).
+/// whose Concept Name is `concept`: its Coding Scheme Designator and its
+/// identifier, from whichever of Code Value, Long Code Value and URN Code
+/// Value carries it.
 pub(crate) fn withholds_content(value_type: &str, concept: Option<(&str, &str)>) -> bool {
     IDENTIFYING_VALUE_TYPES.contains(&value_type)
         || concept
@@ -125,10 +122,11 @@ pub(crate) fn withholds_item_content(item: &InMemDicomObject) -> bool {
         return false;
     };
     let concept = items(item, tags::CONCEPT_NAME_CODE_SEQUENCE).first();
-    let field = |tag| concept.and_then(|concept| string_value(concept, tag, 1));
+    // The identifier in whichever of Code Value, Long Code Value and URN
+    // Code Value carries it: a misplaced one still names the Concept.
     let (scheme, value) = (
-        field(tags::CODING_SCHEME_DESIGNATOR),
-        field(tags::CODE_VALUE),
+        concept.and_then(|concept| string_value(concept, tags::CODING_SCHEME_DESIGNATOR, 1)),
+        concept.and_then(code_identifier),
     );
     withholds_content(&value_type, scheme.as_deref().zip(value.as_deref()))
 }
@@ -207,7 +205,6 @@ impl Nesting {
         Shown::new(value, self.withholds(tag))
     }
 
-    /// The Nesting of `item`, an Item of Sequence `sequence` here.
     pub(crate) fn item(self, sequence: Tag, item: &InMemDicomObject) -> Self {
         self.below(sequence).content_item(item)
     }

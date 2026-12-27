@@ -1,5 +1,5 @@
 //! `ihe-dpia`: the IHE PaLM Digital Pathology Workflow - Image Acquisition
-//! (DPIA) Rev. 1.4 Trial Implementation rules that a VL WSI object or set
+//! (DPIA) Rev. 1.5 Trial Implementation rules that a VL WSI object or set
 //! shows: the Appendix B mapping of the LAB-80 message to DICOM Attributes
 //! and the profile's identification assumptions. The rest of Appendix B
 //! compares an object with the HL7 message that drove it.
@@ -9,27 +9,31 @@ use std::collections::{BTreeMap, BTreeSet};
 use dicom_dictionary_std::tags;
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
-use super::facts::{describe_code, is_code, text, Facts, Kind};
+use super::facts::{describe_code, text, Facts, Kind};
 use super::specimen::{
     specimens, Specimen, DATETIME_OF_PROCESSING, EMBEDDING_MEDIUM, ISSUER_OF_SPECIMEN_IDENTIFIER,
     SPECIMEN_COLLECTION, SPECIMEN_IDENTIFIER, SPECIMEN_PROCESSING, STAINING, TISSUE_FIXATIVE,
     USING_SUBSTANCE,
 };
-use super::{advisory, check, ConventionEntry, ConventionProfile, Out, Subject, Violations};
+use super::{
+    advisory, check, difference_of, ConventionEntry, ConventionProfile, Out, Subject, Violations,
+};
 use crate::validation::disclosure::{difference, shown, shown_all, shown_in, shown_or};
-use crate::validation::iod::{dicom_edition, items};
+use crate::validation::iod::{dicom_edition, is_code, items};
 
 const P: ConventionProfile = ConventionProfile::IheDpia;
 
-/// A part of the DPIA Rev. 1.4 supplement.
+/// A part of the DPIA Rev. 1.5 supplement.
 macro_rules! dpia {
     ($part:literal) => {
         concat!(
-            "IHE PaLM DPIA Rev. 1.4 (Trial Implementation, 2026-03-06) ",
+            "IHE PaLM DPIA Rev. 1.5 (Trial Implementation, 2026-11-19) ",
             $part
         )
     };
 }
+
+pub(super) use dpia;
 
 pub(super) const REQUEST_ATTRIBUTES: ConventionEntry = check(
     P,
@@ -77,7 +81,7 @@ pub(super) const STEP_ORDER: ConventionEntry = check(
     P,
     "convention-ihe-dpia-step-order",
     concat!(
-        "IHE PaLM DPIA Rev. 1.4 (Trial Implementation, 2026-03-06) Appendix B Table B.2-1 item numbers, and DICOM PS3.3 ",
+        dpia!("Appendix B Table B.2-1 item numbers, and DICOM PS3.3 "),
         dicom_edition!(),
         " C.7.6.22.1.3"
     ),
@@ -123,7 +127,7 @@ pub(super) const ORDER_NUMBERS_EXTENDED: ConventionEntry = advisory(
     P,
     "convention-ihe-dpia-order-numbers-standard-extended",
     concat!(
-        "IHE PaLM DPIA Rev. 1.4 Appendix B Table B.1-1 order number rows, and DICOM PS3.3 ",
+        dpia!("Appendix B Table B.1-1 order number rows, and DICOM PS3.3 "),
         dicom_edition!(),
         " Table 10-9"
     ),
@@ -133,7 +137,7 @@ pub(super) const SPECIMEN_TYPE_CODING: ConventionEntry = advisory(
     P,
     "convention-ihe-dpia-specimen-type-coding",
     concat!(
-        "IHE PaLM DPIA Rev. 1.4 Table A.5-4 (SPM-4, HL7 Table 0487) against DICOM PS3.16 ",
+        dpia!("Table A.5-4 (SPM-4, HL7 Table 0487) against DICOM PS3.16 "),
         dicom_edition!(),
         " CID 8103"
     ),
@@ -147,7 +151,8 @@ pub(super) const PREPARATION_ORDER_CONFLICT: ConventionEntry = advisory(
         dicom_edition!(),
         " NN.6.2 against PS3.3 ",
         dicom_edition!(),
-        " C.7.6.22.1.3"
+        " C.7.6.22.1.3 for ",
+        dpia!("Table B.2-1")
     ),
     "Conflict: PS3.17 NN.6.2 (informative) says its example \"first describes the most recent processing of the slide (staining), then goes back\", but PS3.3 C.7.6.22.1.3 (normative) requires \"ascending chronological order\". The validator follows PS3.3 and reports steps that run newest first here.",
 );
@@ -159,7 +164,8 @@ pub(super) const DEIDENTIFIED_STEPS: ConventionEntry = advisory(
         dicom_edition!(),
         " Table E.3.4-1 against PS3.16 ",
         dicom_edition!(),
-        " TID 8001 and IHE PaLM DPIA Rev. 1.4 Table B.2-1"
+        " TID 8001 and ",
+        dpia!("Table B.2-1")
     ),
     "Conflict: the Clean Structured Content Option removes (121041, DCM, \"Specimen Identifier\") and (111724, DCM, \"Issuer of Specimen Identifier\") Content Items, which TID 8001 and DPIA Table B.2-1 put in every step. For an object that declares Patient Identity Removed YES with (113104, DCM, \"Clean Structured Content Option\"), PS3.15 is followed and convention-ihe-dpia-step-specimen-identifier is skipped.",
 );
@@ -365,10 +371,7 @@ fn request_attributes(root: &InMemDicomObject) -> Result<(), String> {
                     index + 1,
                     shown_or(tag, own.as_deref(), "absent"),
                     shown_or(tag, top.as_deref(), "absent"),
-                    own.as_deref()
-                        .zip(top.as_deref())
-                        .map(|(own, top)| difference(tag, own, top).to_string())
-                        .unwrap_or_default()
+                    difference_of(tag, own.as_deref(), top.as_deref())
                 )
                 });
             }
@@ -485,8 +488,7 @@ fn processing_step(
     concept: (&str, &str),
     what: &str,
 ) -> Result<(), String> {
-    let steps = specimen.steps_of(processing);
-    if steps.iter().any(|step| step.coded(concept).is_ok()) {
+    if specimen.codes_in_step(processing, concept) {
         return Ok(());
     }
     Err(format!(

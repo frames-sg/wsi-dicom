@@ -1,6 +1,5 @@
 use j2k_core::PixelFormat as J2kPixelFormat;
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(in crate::export) struct PackedMetalStrips {
     // Uncommitted pack work is consumed by compose; it is never exposed as a
     // ready image. The command retains its intermediate buffer through execution.
@@ -19,7 +18,6 @@ pub(in crate::export) struct PackedMetalStrips {
     pub(in crate::export) format: J2kPixelFormat,
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 #[derive(Debug, Clone, Copy)]
 pub(in crate::export) struct MetalComposeTileRequest {
     pub(in crate::export) src_origin_x: u32,
@@ -30,7 +28,6 @@ pub(in crate::export) struct MetalComposeTileRequest {
     pub(in crate::export) output_height: u32,
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MetalComposeStripsParams {

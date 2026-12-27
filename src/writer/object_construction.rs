@@ -4,7 +4,7 @@ use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 
 use super::encoding::format_ds;
-use super::functional_groups::FrameGrid;
+use super::functional_groups::{dimension_organization_type, FrameGrid};
 use crate::lossy::LossyCompressionHistory;
 use crate::metadata::ValidatedDicomMetadata;
 use crate::options::ConformanceLevel;
@@ -465,16 +465,11 @@ fn put_wsi_image_module(object: &mut InMemDicomObject, context: &DicomObjectBuil
 
     // Number of Optical Paths and Total Pixel Matrix Focal Planes are
     // required for TILED_FULL and may be present otherwise.
-    let organization = if params.sparse {
-        "TILED_SPARSE"
-    } else {
-        "TILED_FULL"
-    };
     put_str(
         object,
         tags::DIMENSION_ORGANIZATION_TYPE,
         VR::CS,
-        organization,
+        dimension_organization_type(params.sparse),
     );
     if params.sparse {
         // Viewers draw absent frames black, as partial frames are padded
@@ -541,10 +536,10 @@ fn put_wsi_sequences(object: &mut InMemDicomObject, context: &DicomObjectBuildCo
     let identifiers = &params.identifiers;
     let optional = params.conformance.is_optional();
 
-    object.put(DataElement::<InMemDicomObject>::new(
+    put_sequence(
+        object,
         tags::OPTICAL_PATH_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![optical_path_item(
+        vec![optical_path_item(
             params.icc_profile,
             // LABEL and OVERVIEW images come from the macro camera, not the
             // scanning objective.
@@ -552,70 +547,60 @@ fn put_wsi_sequences(object: &mut InMemDicomObject, context: &DicomObjectBuildCo
                 .objective_lens_power
                 .filter(|_| flavor_is_slide_registered(params.flavor)),
             optional,
-        )]),
-    ));
-    object.put(DataElement::<InMemDicomObject>::new(
-        tags::ACQUISITION_CONTEXT_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(Vec::<InMemDicomObject>::new()),
-    ));
-    object.put(DataElement::<InMemDicomObject>::new(
-        tags::ISSUER_OF_THE_CONTAINER_IDENTIFIER_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(Vec::<InMemDicomObject>::new()),
-    ));
-    object.put(DataElement::<InMemDicomObject>::new(
+        )],
+    );
+    put_empty_sequence(object, tags::ACQUISITION_CONTEXT_SEQUENCE);
+    put_empty_sequence(object, tags::ISSUER_OF_THE_CONTAINER_IDENTIFIER_SEQUENCE);
+    put_sequence(
+        object,
         tags::CONTAINER_TYPE_CODE_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![code_item("433466003", "SCT", "Microscope slide")]),
-    ));
-    object.put(DataElement::<InMemDicomObject>::new(
+        vec![code_item("433466003", "SCT", "Microscope slide")],
+    );
+    put_sequence(
+        object,
         tags::SPECIMEN_DESCRIPTION_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![specimen_description_item(
+        vec![specimen_description_item(
             metadata.as_metadata(),
             identifiers.specimen_uid,
             optional,
-        )]),
-    ));
-    object.put(DataElement::<InMemDicomObject>::new(
+        )],
+    );
+    put_sequence(
+        object,
         tags::TOTAL_PIXEL_MATRIX_ORIGIN_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![total_pixel_matrix_origin_item()]),
-    ));
-    object.put(DataElement::<InMemDicomObject>::new(
+        vec![total_pixel_matrix_origin_item()],
+    );
+    put_sequence(
+        object,
         tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![shared_functional_groups_item(
+        vec![shared_functional_groups_item(
             context.image_type,
             params.pixel_spacing_mm,
             flavor_is_slide_registered(params.flavor).then(|| metadata.slice_thickness_mm_ds()),
             identifiers.derivation_source_sop_instance_uid,
             optional,
-        )]),
-    ));
+        )],
+    );
     if let Some(source_uid) = identifiers.derivation_source_sop_instance_uid {
         put_derivation_references(object, identifiers.series_uid, source_uid, optional);
     }
-    object.put(DataElement::<InMemDicomObject>::new(
+    put_sequence(
+        object,
         tags::DIMENSION_ORGANIZATION_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![dimension_organization_item(
+        vec![dimension_organization_item(
             identifiers.dimension_organization_uid,
-        )]),
-    ));
+        )],
+    );
     // Dimension Index Sequence is 1C, not required for TILED_FULL; its
     // pointers name the per-frame Plane Position (Slide) that optional pyramid
     // levels carry. Single-frame LABEL, OVERVIEW and THUMBNAIL images carry
     // none.
     if optional && params.flavor == ImageFlavor::Volume {
-        object.put(DataElement::<InMemDicomObject>::new(
+        put_sequence(
+            object,
             tags::DIMENSION_INDEX_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(dimension_index_items(
-                identifiers.dimension_organization_uid,
-            )),
-        ));
+            dimension_index_items(identifiers.dimension_organization_uid),
+        );
     }
 }
 
@@ -634,16 +619,16 @@ fn optical_path_item(
             "Default optical path",
         );
     }
-    item.put(DataElement::<InMemDicomObject>::new(
+    put_sequence(
+        &mut item,
         tags::ILLUMINATION_TYPE_CODE_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![code_item("111744", "DCM", "Brightfield illumination")]),
-    ));
-    item.put(DataElement::<InMemDicomObject>::new(
+        vec![code_item("111744", "DCM", "Brightfield illumination")],
+    );
+    put_sequence(
+        &mut item,
         tags::ILLUMINATION_COLOR_CODE_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![code_item("371251000", "SCT", "White")]),
-    ));
+        vec![code_item("371251000", "SCT", "White")],
+    );
     // Illumination Wave Length is required only without the color code.
     if optional {
         put_fl(&mut item, tags::ILLUMINATION_WAVE_LENGTH, 550.0);
@@ -695,11 +680,11 @@ fn specimen_description_item(
     }
     match &metadata.specimen_identifier_issuer {
         Some(issuer) => {
-            item.put(DataElement::<InMemDicomObject>::new(
+            put_sequence(
+                &mut item,
                 tags::ISSUER_OF_THE_SPECIMEN_IDENTIFIER_SEQUENCE,
-                VR::SQ,
-                DataSetSequence::from(vec![specimen_identifier_issuer_item(issuer)]),
-            ));
+                vec![specimen_identifier_issuer_item(issuer)],
+            );
         }
         None => put_empty_sequence(&mut item, tags::ISSUER_OF_THE_SPECIMEN_IDENTIFIER_SEQUENCE),
     }
@@ -764,24 +749,20 @@ fn put_derivation_references(
     optional: bool,
 ) {
     if optional {
-        object.put(DataElement::<InMemDicomObject>::new(
+        put_sequence(
+            object,
             tags::SOURCE_IMAGE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![referenced_instance_item(source_uid)]),
-        ));
+            vec![referenced_instance_item(source_uid)],
+        );
     }
     let mut series = InMemDicomObject::new_empty();
     put_str(&mut series, tags::SERIES_INSTANCE_UID, VR::UI, series_uid);
-    series.put(DataElement::<InMemDicomObject>::new(
+    put_sequence(
+        &mut series,
         tags::REFERENCED_INSTANCE_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![referenced_instance_item(source_uid)]),
-    ));
-    object.put(DataElement::<InMemDicomObject>::new(
-        tags::REFERENCED_SERIES_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![series]),
-    ));
+        vec![referenced_instance_item(source_uid)],
+    );
+    put_sequence(object, tags::REFERENCED_SERIES_SEQUENCE, vec![series]);
 }
 
 fn referenced_instance_item(sop_instance_uid: &str) -> InMemDicomObject {
@@ -806,15 +787,15 @@ fn referenced_instance_item(sop_instance_uid: &str) -> InMemDicomObject {
 /// slide coordinates.
 fn derivation_image_item(source_uid: &str) -> InMemDicomObject {
     let mut source = referenced_instance_item(source_uid);
-    source.put(DataElement::<InMemDicomObject>::new(
+    put_sequence(
+        &mut source,
         tags::PURPOSE_OF_REFERENCE_CODE_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![code_item(
+        vec![code_item(
             "121322",
             "DCM",
             "Source image for image processing operation",
-        )]),
-    ));
+        )],
+    );
     put_str(
         &mut source,
         tags::SPATIAL_LOCATIONS_PRESERVED,
@@ -822,16 +803,12 @@ fn derivation_image_item(source_uid: &str) -> InMemDicomObject {
         "YES",
     );
     let mut item = InMemDicomObject::new_empty();
-    item.put(DataElement::<InMemDicomObject>::new(
+    put_sequence(
+        &mut item,
         tags::DERIVATION_CODE_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![code_item("113085", "DCM", "Spatial resampling")]),
-    ));
-    item.put(DataElement::<InMemDicomObject>::new(
-        tags::SOURCE_IMAGE_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![source]),
-    ));
+        vec![code_item("113085", "DCM", "Spatial resampling")],
+    );
+    put_sequence(&mut item, tags::SOURCE_IMAGE_SEQUENCE, vec![source]);
     item
 }
 
@@ -844,33 +821,30 @@ fn shared_functional_groups_item(
 ) -> InMemDicomObject {
     let mut item = InMemDicomObject::new_empty();
     if let Some(source_uid) = derivation_source_uid {
-        item.put(DataElement::<InMemDicomObject>::new(
+        put_sequence(
+            &mut item,
             tags::DERIVATION_IMAGE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![derivation_image_item(source_uid)]),
-        ));
+            vec![derivation_image_item(source_uid)],
+        );
     }
-    item.put(DataElement::<InMemDicomObject>::new(
+    put_sequence(
+        &mut item,
         tags::PIXEL_MEASURES_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![pixel_measures_item(
-            pixel_spacing_mm,
-            slice_thickness_mm_ds,
-        )]),
-    ));
-    item.put(DataElement::<InMemDicomObject>::new(
+        vec![pixel_measures_item(pixel_spacing_mm, slice_thickness_mm_ds)],
+    );
+    put_sequence(
+        &mut item,
         tags::WHOLE_SLIDE_MICROSCOPY_IMAGE_FRAME_TYPE_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![frame_type_item(image_type)]),
-    ));
+        vec![frame_type_item(image_type)],
+    );
     // Required only when Dimension Organization Type is not TILED_FULL, which
     // optional TILED_SPARSE instances are.
     if optional {
-        item.put(DataElement::<InMemDicomObject>::new(
+        put_sequence(
+            &mut item,
             tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![optical_path_identification_item()]),
-        ));
+            vec![optical_path_identification_item()],
+        );
     }
     item
 }
@@ -997,7 +971,7 @@ fn put_is(object: &mut InMemDicomObject, tag: Tag, value: u32) {
     object.put(DataElement::new(tag, VR::IS, value.to_string()));
 }
 
-fn put_ds(object: &mut InMemDicomObject, tag: Tag, value: f64) {
+pub(super) fn put_ds(object: &mut InMemDicomObject, tag: Tag, value: f64) {
     object.put(DataElement::new(tag, VR::DS, format_ds(value)));
 }
 
@@ -1025,10 +999,14 @@ fn put_tag(object: &mut InMemDicomObject, tag: Tag, value: Tag) {
     ));
 }
 
-fn put_empty_sequence(object: &mut InMemDicomObject, tag: Tag) {
+fn put_sequence(object: &mut InMemDicomObject, tag: Tag, items: Vec<InMemDicomObject>) {
     object.put(DataElement::<InMemDicomObject>::new(
         tag,
         VR::SQ,
-        DataSetSequence::from(Vec::<InMemDicomObject>::new()),
+        DataSetSequence::from(items),
     ));
+}
+
+fn put_empty_sequence(object: &mut InMemDicomObject, tag: Tag) {
+    put_sequence(object, tag, Vec::new());
 }

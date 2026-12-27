@@ -15,7 +15,7 @@ fn a_kos_root_identifies_tid_2010() {
     object.remove_element(tags::CONTENT_TEMPLATE_SEQUENCE);
     assert_fails(
         object,
-        "the root CONTAINER has no Content Template Sequence (0040,A504) identifying TID 2010, which the document shall be constructed from at the root node; created using such a Template, the Root shall identify the Template in the CONTAINER Content Item (PS3.3 2026d A.35.4.3.1.3 and C.18.8.1.2)",
+        "the root CONTAINER has no Content Template Sequence (0040,A504) identifying TID 2010, which the document shall be constructed from at the root node; created using such a Template, the Root shall identify the Template in the CONTAINER Content Item (PS3.3 2026e A.35.4.3.1.3 and C.18.8.1.2)",
     );
     let mut object = key_object_selection();
     object.put(template_sequence("1500"));
@@ -32,7 +32,7 @@ fn a_template_identifier_is_digits_without_leading_zeroes() {
         object.put(template_sequence(identifier));
         assert_fails(
             object,
-            &format!("the root Content Item > Content Template Sequence > Template Identifier (0040,DB00) is \"{identifier}\"; the DICOM Template Identifier is a string of digits, without leading zeroes, and does not include the string \"TID\" (PS3.3 2026d C.18.8.1.2)"),
+            &format!("the root Content Item > Content Template Sequence > Template Identifier (0040,DB00) is \"{identifier}\"; the DICOM Template Identifier is a string of digits, without leading zeroes, and does not include the string \"TID\" (PS3.3 2026e C.18.8.1.2)"),
         );
     }
 }
@@ -77,7 +77,7 @@ fn kos_references_carry_no_purpose_of_reference() {
     // The generic name highdicom writes, which Table C.17-5 allows.
     let check = assert_passes(named(code("SCT", "260753009", "Source")));
     assert!(
-        check.message.contains("advisory: Content Sequence[2]: TID 2010 \"Key Object Selection\" Row 8 IMAGE has Concept Name Code Sequence (0040,A043) (260753009, SCT, \"Source\"); for Rows 8, 9 and 10, purpose of reference shall not be present (PS3.16 2026d); but PS3.3 2026d Table C.17-5 allows this generic Concept Name where a Template does not require the Purpose of Reference: the two texts are in tension, so it is advised, not failed"),
+        check.message.contains("advisory: Content Sequence[2]: TID 2010 \"Key Object Selection\" Row 8 IMAGE has Concept Name Code Sequence (0040,A043) (260753009, SCT, \"Source\"); for Rows 8, 9 and 10, purpose of reference shall not be present (PS3.16 2026e); but PS3.3 2026e Table C.17-5 allows this generic Concept Name where a Template does not require the Purpose of Reference: the two texts are in tension, so it is advised, not failed"),
         "{}",
         check.message
     );

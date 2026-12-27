@@ -15,10 +15,10 @@ use flate2::{Decompress, FlushDecompress, Status};
 
 use super::image_semantics::{
     color_space, integer, multiplicity, palette, patient_planes, string, strings, Findings,
-    FunctionalGroups, Iod, CITATION, PS3_5, SEGMENTATION_RULE,
+    FunctionalGroups, Iod, Occurrences, CITATION, PS3_5, SEGMENTATION_RULE,
 };
 use super::iod::{dicom_edition, items};
-use super::pixel_structure::{dicom_frame_count, optional_u64_values, visit_encapsulated_frames};
+use super::pixel_structure::{dicom_frame_count, visit_object_frames};
 use super::ValidationCheck;
 
 /// The Segmentation check of one object; `held` is the Frame size limit
@@ -38,6 +38,7 @@ pub(super) fn run_segmentation_check(
     let kind = string(root, tags::SEGMENTATION_TYPE);
     image_type(root, &mut findings);
     let numbers = segment_numbers(root, kind.as_deref(), &mut findings);
+    conceptual_volume_indices(root, &mut findings);
     if kind.as_deref() == Some("LABELMAP") {
         if let Some(overlap) = string(root, tags::SEGMENTS_OVERLAP).filter(|value| value != "NO") {
             findings.push(|| format!(
@@ -75,6 +76,25 @@ fn image_type(root: &InMemDicomObject, findings: &mut Findings) {
             "Image Type (0008,0008) has {} Values {values:?}; Value 1 is DERIVED, Value 2 PRIMARY, and no other Values shall be present ({CITATION} Table C.8.20-2)",
             values.len()
         ));
+    }
+}
+
+fn conceptual_volume_indices(root: &InMemDicomObject, findings: &mut Findings) {
+    let derivations = items(root, tags::SEGMENT_SEQUENCE)
+        .iter()
+        .flat_map(|segment| items(segment, tags::CONCEPTUAL_VOLUME_IDENTIFICATION_SEQUENCE))
+        .flat_map(|volume| items(volume, tags::DERIVATION_CONCEPTUAL_VOLUME_SEQUENCE));
+    for derivation in derivations {
+        let sources = items(derivation, tags::SOURCE_CONCEPTUAL_VOLUME_SEQUENCE);
+        for (expected, source) in (1_i64..).zip(sources) {
+            if let Some(index) = integer(source, tags::CONCEPTUAL_VOLUME_CONSTITUENT_INDEX)
+                .filter(|&index| index != expected)
+            {
+                findings.push(|| format!(
+                    "Conceptual Volume Constituent Index (3010,000D) is {index}, expected {expected} in Source Conceptual Volume Sequence (3010,0018) ({CITATION} Table 10.33-1)"
+                ));
+            }
+        }
     }
 }
 
@@ -146,8 +166,9 @@ fn coordinate_system(
 ) {
     let tiled_full =
         string(root, tags::DIMENSION_ORGANIZATION_TYPE).as_deref() == Some("TILED_FULL");
-    let mut unlocated = Lacking::default();
-    let mut underived = Lacking::default();
+    // The Frames that lack what locates or derives them.
+    let mut unlocated = Occurrences::default();
+    let mut underived = Occurrences::default();
     let referenced = string(root, tags::FRAME_OF_REFERENCE_UID).is_some();
     for frame in 0..groups.frames() {
         let has = |tag| groups.macro_item(frame, tag).is_some();
@@ -180,20 +201,6 @@ fn coordinate_system(
             "{} Frame(s), Frame {first} the first, have no Derivation Image Functional Group with a Source Image; without a Frame of Reference UID each pixel shall correspond to a pixel of a referenced image using it ({CITATION} A.51.5.1)",
             underived.count
         ));
-    }
-}
-
-/// The Frames that lack something, counted, with the first (1-based).
-#[derive(Default)]
-struct Lacking {
-    count: usize,
-    first: Option<usize>,
-}
-
-impl Lacking {
-    fn add(&mut self, frame: usize) {
-        self.count += 1;
-        self.first.get_or_insert(frame);
     }
 }
 
@@ -336,34 +343,20 @@ fn scan_samples(
             Ok(())
         }
         Value::PixelSequence(sequence) => {
-            let syntax = object
-                .meta()
-                .transfer_syntax()
-                .trim_end_matches(['\0', ' ']);
-            let offsets = optional_u64_values(object, tags::EXTENDED_OFFSET_TABLE)?;
-            let lengths = optional_u64_values(object, tags::EXTENDED_OFFSET_TABLE_LENGTHS)?;
+            let syntax = object.meta().transfer_syntax();
             let mut failure = None;
-            visit_encapsulated_frames(
-                sequence,
-                geometry.frames,
-                offsets.as_deref(),
-                lengths.as_deref(),
-                max_frame_bytes,
-                |frame| {
-                    if failure.is_some() {
-                        return;
-                    }
-                    let decoded = frame
-                        .bytes()
-                        .and_then(|bytes| decode_frame(syntax, &bytes, &geometry));
-                    match decoded {
-                        Ok(native) => samples(&native, geometry.bytes_per_sample, &mut visit),
-                        Err(reason) => {
-                            failure = Some(format!("Frame {}: {reason}", frame.index + 1))
-                        }
-                    }
-                },
-            )?;
+            visit_object_frames(object, sequence, max_frame_bytes, |frame| {
+                if failure.is_some() {
+                    return;
+                }
+                let decoded = frame
+                    .bytes()
+                    .and_then(|bytes| decode_frame(syntax, &bytes, &geometry));
+                match decoded {
+                    Ok(native) => samples(&native, geometry.bytes_per_sample, &mut visit),
+                    Err(reason) => failure = Some(format!("Frame {}: {reason}", frame.index + 1)),
+                }
+            })?;
             failure.map_or(Ok(()), Err)
         }
         Value::Sequence(_) => Err("Pixel Data (7FE0,0010) is a Sequence".to_string()),

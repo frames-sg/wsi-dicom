@@ -9,11 +9,12 @@ use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 
 use super::capabilities;
-use super::client::{Exchange, Request};
+use super::client::Exchange;
+use super::media::JSON;
 use super::report::Verdict;
-use super::response::{sec, text};
+use super::response::{sec, tag_text, text};
 use super::search::{
-    return_keys, search_results, warning_agent, ABSENT_UID, INSTANCE_RETURN_KEYS, JSON,
+    return_keys, search, search_results, warning_agent, ABSENT_UID, INSTANCE_RETURN_KEYS, NO_STUDY,
     SERIES_RETURN_KEYS, STUDY_RETURN_KEYS,
 };
 use super::url::encode_query_value;
@@ -61,35 +62,18 @@ pub(super) fn run(session: &mut Session<'_>, target: &Target, held: Option<&InMe
         (ATTRIBUTES_NAME, ATTRIBUTES_SECTIONS),
         (RESOURCES_NAME, RESOURCES_SECTIONS),
     ];
-    let reason = if session.skipped(DicomWebTransaction::Search) {
-        Some("skipped by request (--skip search)")
-    } else if target.study.is_none() {
-        Some("no Study to search: none was given and none was found")
-    } else {
-        None
-    };
+    let reason = session
+        .skip_reason(DicomWebTransaction::Search)
+        .or_else(|| target.study.is_none().then(|| NO_STUDY.to_string()));
     if let Some(reason) = reason {
         for (name, sections) in names {
-            session.not_run(name, sections, reason);
+            session.not_run(name, sections, &reason);
         }
         return;
     }
     matching_parameters(session, target, held);
     matching_attributes(session, target);
     resources(session, target);
-}
-
-/// One search: its results, or `None` with the reason recorded.
-fn search(
-    session: &mut Session<'_>,
-    verdict: &mut Verdict,
-    path: &str,
-    query: &str,
-) -> Option<(Exchange, Vec<InMemDicomObject>)> {
-    let url = session.url(path, Some(query));
-    let exchange = session.send(verdict, &Request::get(url, JSON))?;
-    let results = search_results(verdict, &exchange)?;
-    Some((exchange, results))
 }
 
 /// The results' values of `key`.
@@ -131,10 +115,9 @@ const MULTIPLE: Flag = Flag {
 fn warns_unsupported(verdict: &mut Verdict, exchange: &Exchange, flag: &Flag) -> bool {
     let line = exchange.request_line();
     let warning = exchange
-        .headers
-        .iter()
-        .find(|(name, value)| name == "warning" && value.to_ascii_lowercase().contains(flag.name));
-    let Some((_, value)) = warning else {
+        .warnings()
+        .find(|value| value.to_ascii_lowercase().contains(flag.name));
+    let Some(value) = warning else {
         return false;
     };
     warning_agent(verdict, &line, value);
@@ -250,7 +233,7 @@ fn includefields(
             verdict.advise(format!(
                 "{}: the Study result lacks {keyword} {}, which the Study's Instance holds; {} ({})",
                 exchange.request_line(),
-                super::response::tag_text(tag),
+                tag_text(tag),
                 "an includefield Attribute should be included",
                 sec(reference)
             ));
@@ -674,8 +657,7 @@ fn resources(session: &mut Session<'_>, target: &Target) {
         ),
     ];
     for (resource, path, query, key, uid, keys, table) in probes {
-        let url = session.url(&path, Some(&query));
-        let Some(exchange) = session.send(&mut verdict, &Request::get(url, JSON)) else {
+        let Some(exchange) = session.get(&mut verdict, &path, Some(&query), JSON) else {
             continue;
         };
         if exchange.status != 200 {

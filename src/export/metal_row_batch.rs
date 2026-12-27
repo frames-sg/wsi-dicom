@@ -2,73 +2,77 @@ use std::time::Duration;
 
 use wsi_rs::Slide;
 
+use super::frame_region::{FrameRectOverflowReasons, OutputFrameRect};
 use super::j2k_policy::{DEFAULT_METAL_ROW_BATCH_TARGET_TILES, WSI_DICOM_METAL_ROW_BATCH_ROWS_ENV};
+use super::jobs::positive_usize_env;
 use super::jpeg_baseline::JpegBaselineFrameLocation;
 use super::metal_input::{
-    metal_j2k_encode_batch_count, MetalEncodedRowRunKey, MetalEncodedTileRun, MetalInputTileReader,
-    MetalSourceTileKey, PendingMetalEncodedGridRun, PendingMetalEncodedTileRun,
+    empty_metal_tile_run, MetalEncodedRowRunKey, MetalEncodedTileRun, MetalInputTileReader,
+    MetalInputTileRunRequest, PendingMetalEncodedTileRun,
 };
-use super::metal_route::{
-    output_tile_maps_to_wsi_rs_tile, regular_tiled_source_layout, whole_level_strip_layout,
-};
-use crate::encode::{self, DicomJ2kEncoder, EncodedDicomJ2kFrame};
+use super::metal_route::{metal_tile_source, MetalTileSource};
+use crate::encode::DicomJ2kEncoder;
 use crate::error::Error;
-use crate::tile::PixelProfile;
+use crate::writer::FrameGrid;
 
 mod aligned;
 mod whole_level;
 
-pub(super) use aligned::try_encode_metal_aligned_tile_run;
-pub(super) use whole_level::{
-    try_encode_metal_whole_level_strip_run, WholeLevelStripGridRunRequest, WholeLevelStripLayout,
-};
+pub(super) use whole_level::WholeLevelStripLayout;
 
-use aligned::{try_encode_metal_aligned_tile_grid_run, try_submit_metal_aligned_tile_grid_run};
-use whole_level::{
-    try_encode_metal_whole_level_strip_grid_run, try_submit_metal_whole_level_strip_grid_run,
-};
+use aligned::{submit_metal_aligned_tiles, ALIGNED_GRID_MESSAGES, ALIGNED_ROW_MESSAGES};
+use whole_level::{encode_metal_whole_level_row, submit_metal_whole_level_grid};
 
-type MetalDeviceTile = wsi_rs::output::metal::MetalDeviceTile;
-type MetalTileEntry = Option<(MetalDeviceTile, PixelProfile)>;
-
-struct EncodedMetalTileEntries {
-    tiles: Vec<Option<(EncodedDicomJ2kFrame, PixelProfile)>>,
-    encode_batches: u64,
-    gpu_encode_stats: encode::DicomJ2kGpuEncodeBatchStats,
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
-#[derive(Clone, Copy)]
-pub(super) struct MetalTileGridRunRequest<'a> {
-    pub(super) level: &'a wsi_rs::Level,
-    pub(super) location: JpegBaselineFrameLocation,
-    pub(super) row: u64,
-    pub(super) start_col: u64,
-    pub(super) tile_count: usize,
-    pub(super) matrix_columns: u64,
-    pub(super) matrix_rows: u64,
-    pub(super) tile_size: u32,
-    pub(super) first_row_key: MetalEncodedRowRunKey,
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
+/// A rectangle of output tiles encoded as one batch: `row_count` rows of
+/// `tiles_across` tiles from grid position (`start_col`, `start_row`).
 #[derive(Debug, Clone, Copy)]
-pub(super) struct MetalTileGridBatchRequest {
-    pub(super) location: JpegBaselineFrameLocation,
-    pub(super) start_row: u64,
-    pub(super) tiles_across: usize,
-    pub(super) row_count: usize,
-    pub(super) matrix_columns: u64,
-    pub(super) matrix_rows: u64,
-    pub(super) tile_size: u32,
+struct MetalTileGridBatchRequest {
+    location: JpegBaselineFrameLocation,
+    start_row: u64,
+    start_col: u64,
+    tiles_across: usize,
+    row_count: usize,
+    matrix_columns: u64,
+    matrix_rows: u64,
+    tile_size: u32,
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
-impl MetalTileGridRunRequest<'_> {
-    fn full_row_tiles_across(self) -> Option<u64> {
+impl MetalTileGridBatchRequest {
+    fn tile_count(self, overflow_reason: &'static str) -> Result<usize, Error> {
+        self.tiles_across
+            .checked_mul(self.row_count)
+            .ok_or_else(|| Error::Unsupported {
+                reason: overflow_reason.into(),
+            })
+    }
+
+    /// The in-matrix part of the batch's `index`th tile in row-major order.
+    fn tile_rect(self, index: usize) -> Result<OutputFrameRect, Error> {
+        // A saturated position fails the overflow check of its pixel offset.
+        let position = |start: u64, offset: usize| {
+            start.saturating_add(u64::try_from(offset).unwrap_or(u64::MAX))
+        };
+        OutputFrameRect::clamped(
+            position(self.start_col, index % self.tiles_across),
+            position(self.start_row, index / self.tiles_across),
+            FrameGrid {
+                matrix_columns: self.matrix_columns,
+                matrix_rows: self.matrix_rows,
+                frame_columns: self.tile_size,
+                frame_rows: self.tile_size,
+            },
+            FrameRectOverflowReasons {
+                x: "tile x offset overflow",
+                y: "tile y offset overflow",
+            },
+        )
+    }
+}
+
+impl MetalInputTileRunRequest<'_> {
+    fn is_full_row(self) -> bool {
         let tiles_across = self.matrix_columns.div_ceil(u64::from(self.tile_size));
-        (self.start_col == 0 && u64::try_from(self.tile_count).ok() == Some(tiles_across))
-            .then_some(tiles_across)
+        self.start_col == 0 && u64::try_from(self.tile_count).ok() == Some(tiles_across)
     }
 
     fn row_batch_rows(self, metal_input: &MetalInputTileReader) -> Result<usize, Error> {
@@ -93,21 +97,11 @@ impl MetalTileGridRunRequest<'_> {
         })
     }
 
-    fn whole_level_request(
-        self,
-        strip_layout: WholeLevelStripLayout,
-        row_count: usize,
-    ) -> WholeLevelStripGridRunRequest {
-        WholeLevelStripGridRunRequest {
-            strip_layout,
-            batch: self.batch_request(self.row, row_count),
-        }
-    }
-
     fn batch_request(self, start_row: u64, row_count: usize) -> MetalTileGridBatchRequest {
         MetalTileGridBatchRequest {
             location: self.location,
             start_row,
+            start_col: self.start_col,
             tiles_across: self.tile_count,
             row_count,
             matrix_columns: self.matrix_columns,
@@ -117,64 +111,102 @@ impl MetalTileGridRunRequest<'_> {
     }
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
-pub(super) fn try_encode_metal_input_tile_grid_run(
+pub(super) fn encode_metal_tile_row_run(
     slide: &Slide,
     metal_input: &mut MetalInputTileReader,
     j2k_encoder: &mut DicomJ2kEncoder,
-    request: MetalTileGridRunRequest<'_>,
+    source: MetalTileSource,
+    request: MetalInputTileRunRequest<'_>,
+) -> Result<MetalEncodedTileRun, Error> {
+    let batch = request.batch_request(request.row, 1);
+    match source {
+        MetalTileSource::Aligned => submit_metal_aligned_tiles(
+            slide,
+            metal_input,
+            j2k_encoder,
+            batch,
+            &ALIGNED_ROW_MESSAGES,
+        )?
+        .wait(),
+        MetalTileSource::Composed(strip_layout) => {
+            encode_metal_whole_level_row(slide, metal_input, j2k_encoder, strip_layout, batch)
+        }
+    }
+}
+
+/// Decodes and submits rows `start_row..start_row + row_count` of the
+/// request's grid as one batch, or returns `None` when the level's layout
+/// cannot supply them.
+fn try_submit_metal_tile_grid_batch(
+    slide: &Slide,
+    metal_input: &mut MetalInputTileReader,
+    j2k_encoder: &mut DicomJ2kEncoder,
+    request: MetalInputTileRunRequest<'_>,
+    start_row: u64,
+    row_count: usize,
+) -> Result<Option<PendingMetalEncodedTileRun>, Error> {
+    let Some(source) = metal_tile_source(request.level, request.tile_size) else {
+        return Ok(None);
+    };
+    let batch = request.batch_request(start_row, row_count);
+    match source {
+        MetalTileSource::Aligned => submit_metal_aligned_tiles(
+            slide,
+            metal_input,
+            j2k_encoder,
+            batch,
+            &ALIGNED_GRID_MESSAGES,
+        ),
+        MetalTileSource::Composed(strip_layout) => {
+            submit_metal_whole_level_grid(slide, metal_input, j2k_encoder, strip_layout, batch)
+        }
+    }
+    .map(Some)
+}
+
+fn try_encode_metal_input_tile_grid_run(
+    slide: &Slide,
+    metal_input: &mut MetalInputTileReader,
+    j2k_encoder: &mut DicomJ2kEncoder,
+    request: MetalInputTileRunRequest<'_>,
 ) -> Result<Option<MetalEncodedTileRun>, Error> {
-    if request.full_row_tiles_across().is_none() || metal_input.sparse_frames {
+    if !request.is_full_row() || metal_input.sparse_frames {
         return Ok(None);
     }
     let row_count = request.row_batch_rows(metal_input)?;
     if row_count <= 1 {
         return Ok(None);
     }
-    let whole_level_request = |strip_layout| request.whole_level_request(strip_layout, row_count);
-
-    let grid_run = if output_tile_maps_to_wsi_rs_tile(request.level, request.tile_size) {
-        try_encode_metal_aligned_tile_grid_run(
-            slide,
-            metal_input,
-            j2k_encoder,
-            request.batch_request(request.row, row_count),
-        )?
-    } else if let Some(source_layout) = regular_tiled_source_layout(request.level) {
-        try_encode_metal_whole_level_strip_grid_run(
-            slide,
-            metal_input,
-            j2k_encoder,
-            whole_level_request(source_layout),
-        )?
-    } else if let Some(strip_layout) = whole_level_strip_layout(request.level) {
-        try_encode_metal_whole_level_strip_grid_run(
-            slide,
-            metal_input,
-            j2k_encoder,
-            whole_level_request(strip_layout),
-        )?
-    } else {
+    let Some(pending) = try_submit_metal_tile_grid_batch(
+        slide,
+        metal_input,
+        j2k_encoder,
+        request,
+        request.row,
+        row_count,
+    )?
+    else {
         return Ok(None);
     };
-
+    let grid_run = pending.wait()?;
     Ok(Some(cache_split_metal_grid_run(
         metal_input,
-        request.first_row_key,
+        request.row_run_key(),
         grid_run,
-        request.tile_count,
         row_count,
     )?))
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
+/// Encodes the request's row as the first row of a multi-row batch, keeping
+/// up to the reader's pipeline depth of later batches submitted. Returns
+/// `None` when the row has to be encoded on its own.
 pub(super) fn try_encode_metal_input_tile_grid_pipeline_run(
     slide: &Slide,
     metal_input: &mut MetalInputTileReader,
     j2k_encoder: &mut DicomJ2kEncoder,
-    request: MetalTileGridRunRequest<'_>,
+    request: MetalInputTileRunRequest<'_>,
 ) -> Result<Option<MetalEncodedTileRun>, Error> {
-    if request.full_row_tiles_across().is_none() || metal_input.sparse_frames {
+    if !request.is_full_row() || metal_input.sparse_frames {
         return Ok(None);
     }
     if metal_input.pipeline_depth <= 1 {
@@ -207,18 +239,8 @@ pub(super) fn try_encode_metal_input_tile_grid_pipeline_run(
             break;
         }
         let submit_key = MetalEncodedRowRunKey {
-            scene: request.location.scene_idx,
-            series: request.location.series_idx,
-            level: request.location.level_idx,
-            z: request.location.z,
-            c: request.location.c,
-            t: request.location.t,
             row: submit_row,
-            start_col: request.start_col,
-            tile_count: request.tile_count,
-            matrix_columns: request.matrix_columns,
-            matrix_rows: request.matrix_rows,
-            tile_size: request.tile_size,
+            ..request.row_run_key()
         };
         if metal_input
             .pending_encoded_grid_runs
@@ -229,46 +251,38 @@ pub(super) fn try_encode_metal_input_tile_grid_pipeline_run(
                 Some(next_metal_grid_pipeline_row(submit_row, row_count)?);
             continue;
         }
-        let Some(run) = try_submit_metal_input_tile_grid_run(
+        let Some(run) = try_submit_metal_tile_grid_batch(
             slide,
             metal_input,
             j2k_encoder,
-            request.level,
-            request.batch_request(submit_row, row_count),
+            request,
+            submit_row,
+            row_count,
         )?
         else {
             break;
         };
-        metal_input.pending_encoded_grid_runs.insert(
-            submit_key,
-            PendingMetalEncodedGridRun {
-                run,
-                first_row_key: submit_key,
-                tiles_per_row: request.tile_count,
-                row_count,
-            },
-        );
+        metal_input
+            .pending_encoded_grid_runs
+            .insert(submit_key, run);
         metal_input.next_grid_pipeline_row =
             Some(next_metal_grid_pipeline_row(submit_row, row_count)?);
     }
 
-    let Some(pending) = metal_input
-        .pending_encoded_grid_runs
-        .remove(&request.first_row_key)
-    else {
+    let first_row_key = request.row_run_key();
+    let Some(pending) = metal_input.pending_encoded_grid_runs.remove(&first_row_key) else {
         return Ok(None);
     };
-    let grid_run = pending.run.wait()?;
+    let row_count = pending.row_batch_rows;
+    let grid_run = pending.wait()?;
     Ok(Some(cache_split_metal_grid_run(
         metal_input,
-        pending.first_row_key,
+        first_row_key,
         grid_run,
-        pending.tiles_per_row,
-        pending.row_count,
+        row_count,
     )?))
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 fn next_metal_grid_pipeline_row(row: u64, row_count: usize) -> Result<u64, Error> {
     row.checked_add(u64::try_from(row_count).map_err(|_| Error::Unsupported {
         reason: "Metal row batch pipeline row count exceeds u64".into(),
@@ -278,7 +292,6 @@ fn next_metal_grid_pipeline_row(row: u64, row_count: usize) -> Result<u64, Error
     })
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 fn metal_row_batch_rows(
     row: u64,
     tiles_down: u64,
@@ -293,7 +306,7 @@ fn metal_row_batch_rows(
         rows
     } else if let Some(target_tiles) = configured_target_tiles {
         target_tiles.div_ceil(tiles_across)
-    } else if let Some(rows) = configured_metal_row_batch_rows()? {
+    } else if let Some(rows) = positive_usize_env(WSI_DICOM_METAL_ROW_BATCH_ROWS_ENV)? {
         rows
     } else {
         DEFAULT_METAL_ROW_BATCH_TARGET_TILES.div_ceil(tiles_across)
@@ -305,42 +318,15 @@ fn metal_row_batch_rows(
     Ok(requested.min(remaining_rows))
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
-fn configured_metal_row_batch_rows() -> Result<Option<usize>, Error> {
-    let value = match std::env::var(WSI_DICOM_METAL_ROW_BATCH_ROWS_ENV) {
-        Ok(value) => value,
-        Err(std::env::VarError::NotPresent) => return Ok(None),
-        Err(err) => {
-            return Err(Error::InvalidOptions {
-                reason: format!("{WSI_DICOM_METAL_ROW_BATCH_ROWS_ENV} is not valid UTF-8: {err}"),
-            });
-        }
-    };
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let rows = trimmed
-        .parse::<usize>()
-        .map_err(|_| Error::InvalidOptions {
-            reason: format!("{WSI_DICOM_METAL_ROW_BATCH_ROWS_ENV} must be a positive integer"),
-        })?;
-    if rows == 0 {
-        return Err(Error::InvalidOptions {
-            reason: format!("{WSI_DICOM_METAL_ROW_BATCH_ROWS_ENV} must be greater than zero"),
-        });
-    }
-    Ok(Some(rows))
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
+/// Splits a multi-row batch into its rows: returns the first, which carries
+/// the batch's timings and counters, and caches the others under their keys.
 fn cache_split_metal_grid_run(
     metal_input: &mut MetalInputTileReader,
     first_row_key: MetalEncodedRowRunKey,
     mut grid_run: MetalEncodedTileRun,
-    tiles_per_row: usize,
     row_count: usize,
 ) -> Result<MetalEncodedTileRun, Error> {
+    let tiles_per_row = first_row_key.tile_count;
     let expected_tiles =
         tiles_per_row
             .checked_mul(row_count)
@@ -356,226 +342,55 @@ fn cache_split_metal_grid_run(
         });
     }
 
-    let mut rows = Vec::new();
-    rows.try_reserve_exact(row_count)
-        .map_err(|_| Error::Unsupported {
-            reason: "Metal row batch result allocation exceeds available memory".into(),
-        })?;
+    let used_gpu_input = grid_run.used_gpu_input;
     let mut tiles = std::mem::take(&mut grid_run.tiles).into_iter();
-    for _ in 0..row_count {
-        let row_tiles = tiles.by_ref().take(tiles_per_row).collect::<Vec<_>>();
-        rows.push(MetalEncodedTileRun {
-            used_gpu_input: grid_run.used_gpu_input,
-            tiles: row_tiles,
-            input_decode_duration: Duration::ZERO,
-            compose_duration: Duration::ZERO,
-            input_decode_batches: 0,
-            compose_batches: 0,
-            encode_batches: 0,
-            gpu_encode_stats: encode::DicomJ2kGpuEncodeBatchStats::default(),
-            row_batch_rows: 0,
-            row_batch_target_tiles: None,
-        });
-    }
-
-    let mut first = rows.remove(0);
-    first.input_decode_duration = grid_run.input_decode_duration;
-    first.compose_duration = grid_run.compose_duration;
-    first.input_decode_batches = grid_run.input_decode_batches;
-    first.compose_batches = grid_run.compose_batches;
-    first.encode_batches = grid_run.encode_batches;
-    first.gpu_encode_stats = grid_run.gpu_encode_stats;
-    first.row_batch_rows = row_count;
-    first.row_batch_target_tiles = grid_run.row_batch_target_tiles;
-
-    for (offset, run) in rows.into_iter().enumerate() {
-        let mut key = first_row_key;
-        key.row = key
-            .row
-            .checked_add(u64::try_from(offset + 1).map_err(|_| Error::Unsupported {
-                reason: "Metal row batch cache offset exceeds u64".into(),
-            })?)
+    let first = MetalEncodedTileRun {
+        tiles: tiles.by_ref().take(tiles_per_row).collect(),
+        row_batch_rows: row_count,
+        ..grid_run
+    };
+    for offset in 1..row_count {
+        let row = u64::try_from(offset)
+            .ok()
+            .and_then(|offset| first_row_key.row.checked_add(offset))
             .ok_or_else(|| Error::Unsupported {
                 reason: "Metal row batch cache row overflow".into(),
             })?;
-        metal_input.encoded_row_runs.insert(key, run);
+        metal_input.encoded_row_runs.insert(
+            MetalEncodedRowRunKey {
+                row,
+                ..first_row_key
+            },
+            MetalEncodedTileRun {
+                used_gpu_input,
+                tiles: tiles.by_ref().take(tiles_per_row).collect(),
+                ..empty_metal_tile_run(0)
+            },
+        );
     }
 
     Ok(first)
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
-fn try_submit_metal_input_tile_grid_run(
-    slide: &Slide,
-    metal_input: &mut MetalInputTileReader,
-    j2k_encoder: &mut DicomJ2kEncoder,
-    level: &wsi_rs::Level,
-    request: MetalTileGridBatchRequest,
-) -> Result<Option<PendingMetalEncodedTileRun>, Error> {
-    if output_tile_maps_to_wsi_rs_tile(level, request.tile_size) {
-        return try_submit_metal_aligned_tile_grid_run(slide, metal_input, j2k_encoder, request)
-            .map(Some);
-    }
-    let whole_level_request = |strip_layout| WholeLevelStripGridRunRequest {
-        strip_layout,
-        batch: request,
-    };
-    if let Some(source_layout) = regular_tiled_source_layout(level) {
-        return try_submit_metal_whole_level_strip_grid_run(
-            slide,
-            metal_input,
-            j2k_encoder,
-            whole_level_request(source_layout),
-        )
-        .map(Some);
-    }
-    if let Some(strip_layout) = whole_level_strip_layout(level) {
-        return try_submit_metal_whole_level_strip_grid_run(
-            slide,
-            metal_input,
-            j2k_encoder,
-            whole_level_request(strip_layout),
-        )
-        .map(Some);
-    }
-    Ok(None)
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
 fn empty_pending_metal_tile_run(
     j2k_encoder: &mut DicomJ2kEncoder,
     tile_count: usize,
-    output_width: u32,
-    output_height: u32,
+    tile_size: u32,
     row_batch_rows: usize,
     metal_input: &MetalInputTileReader,
 ) -> Result<PendingMetalEncodedTileRun, Error> {
     Ok(PendingMetalEncodedTileRun {
         tile_profiles: (0..tile_count).map(|_| None).collect(),
-        submission: j2k_encoder.submit_metal_tiles_owned(
-            Vec::new(),
-            output_width,
-            output_height,
-        )?,
+        submission: j2k_encoder.submit_metal_tiles_owned(Vec::new(), tile_size, tile_size)?,
         input_decode_duration: Duration::ZERO,
         compose_duration: Duration::ZERO,
         input_decode_batches: 0,
         compose_batches: 0,
-        encode_batches: 0,
         row_batch_rows,
         row_batch_target_tiles: metal_input.row_batch_target_tiles,
-        missing_encode_message:
-            "requested JPEG 2000 Metal tile encode did not dispatch all required stages",
+        missing_encode_message: ALIGNED_ROW_MESSAGES.missing_encode_message,
     })
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
-fn encode_metal_tile_entries(
-    j2k_encoder: &mut DicomJ2kEncoder,
-    tile_entries: Vec<MetalTileEntry>,
-    tile_width: u32,
-    tile_height: u32,
-    missing_encode_message: &'static str,
-) -> Result<EncodedMetalTileEntries, Error> {
-    let (batch_tiles, tile_profiles) = split_metal_tile_entries(tile_entries)?;
-    let encode_batches = metal_j2k_encode_batch_count(&batch_tiles, tile_width, tile_height);
-    let batch_encoded = j2k_encoder.encode_metal_tiles(&batch_tiles, tile_width, tile_height)?;
-    let gpu_encode_stats = batch_encoded.gpu_encode_stats;
-    let tiles =
-        merge_metal_tile_batch_frames(tile_profiles, batch_encoded.frames, missing_encode_message)?;
-    Ok(EncodedMetalTileEntries {
-        tiles,
-        encode_batches,
-        gpu_encode_stats,
-    })
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
-fn split_metal_tile_entries(
-    tile_entries: Vec<MetalTileEntry>,
-) -> Result<(Vec<MetalDeviceTile>, Vec<Option<PixelProfile>>), Error> {
-    let mut batch_tiles = Vec::new();
-    batch_tiles
-        .try_reserve_exact(tile_entries.len())
-        .map_err(|_| Error::Unsupported {
-            reason: "Metal input tile batch exceeds available memory".into(),
-        })?;
-    let mut tile_profiles = Vec::new();
-    tile_profiles
-        .try_reserve_exact(tile_entries.len())
-        .map_err(|_| Error::Unsupported {
-            reason: "Metal tile profile batch exceeds available memory".into(),
-        })?;
-    for entry in tile_entries {
-        if let Some((tile, profile)) = entry {
-            batch_tiles.push(tile);
-            tile_profiles.push(Some(profile));
-        } else {
-            tile_profiles.push(None);
-        }
-    }
-    Ok((batch_tiles, tile_profiles))
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
-fn merge_metal_tile_batch_frames(
-    tile_profiles: Vec<Option<PixelProfile>>,
-    frames: Vec<Option<EncodedDicomJ2kFrame>>,
-    missing_encode_message: &'static str,
-) -> Result<Vec<Option<(EncodedDicomJ2kFrame, PixelProfile)>>, Error> {
-    let mut frames = frames.into_iter();
-    let mut encoded = Vec::new();
-    encoded
-        .try_reserve_exact(tile_profiles.len())
-        .map_err(|_| Error::Unsupported {
-            reason: "Metal encoded tile batch exceeds available memory".into(),
-        })?;
-    for profile in tile_profiles {
-        let Some(profile) = profile else {
-            encoded.push(None);
-            continue;
-        };
-        let Some(encoded_frame) = frames.next() else {
-            return Err(Error::Encode {
-                message: "Metal batch encode result count did not match input tile count".into(),
-            });
-        };
-        match encoded_frame {
-            Some(codestream) => encoded.push(Some((codestream, profile))),
-            None => {
-                return Err(Error::Unsupported {
-                    reason: missing_encode_message.into(),
-                });
-            }
-        }
-    }
-    Ok(encoded)
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
-fn cache_and_store_whole_level_source_tile(
-    metal_input: &mut MetalInputTileReader,
-    source_tiles: &mut [Option<MetalDeviceTile>],
-    index: usize,
-    key: MetalSourceTileKey,
-    tile: MetalDeviceTile,
-) -> Result<(), Error> {
-    metal_input.whole_level_cache.insert(key, tile.clone())?;
-    source_tiles[index] = Some(tile);
-    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::metal_row_batch_rows;
-
-    #[test]
-    fn metal_row_batch_rows_prefers_explicit_rows_then_target_tiles_and_caps_remaining_rows() {
-        assert_eq!(
-            metal_row_batch_rows(0, 10, 5, Some(3), Some(96)).unwrap(),
-            3
-        );
-        assert_eq!(metal_row_batch_rows(0, 10, 20, None, Some(64)).unwrap(), 4);
-        assert_eq!(metal_row_batch_rows(8, 10, 20, None, Some(96)).unwrap(), 2);
-    }
-}
+mod tests;

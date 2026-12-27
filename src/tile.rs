@@ -11,6 +11,24 @@ pub(crate) struct PixelProfile {
     pub(crate) photometric_interpretation: &'static str,
 }
 
+impl PixelProfile {
+    pub(crate) const fn monochrome2(bits_allocated: u16) -> Self {
+        Self {
+            components: 1,
+            bits_allocated,
+            photometric_interpretation: "MONOCHROME2",
+        }
+    }
+
+    pub(crate) const fn rgb(bits_allocated: u16) -> Self {
+        Self {
+            components: 3,
+            bits_allocated,
+            photometric_interpretation: "RGB",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct PreparedTile {
     pub(crate) bytes: std::sync::Arc<Vec<u8>>,
@@ -50,14 +68,7 @@ pub(crate) fn prepare_tile_samples_with_limit(
         });
     }
     if let Some(bytes) = exact_size_u8_tile_bytes(tile, output_width, output_height, profile) {
-        if bytes.len() > max_prepared_bytes {
-            return Err(Error::UnsupportedPixelData {
-                reason: format!(
-                    "prepared tile buffer requires {} bytes, exceeding configured limit {max_prepared_bytes}",
-                    bytes.len()
-                ),
-            });
-        }
+        check_prepared_len(bytes.len(), max_prepared_bytes)?;
         return Ok(PreparedTile {
             bytes: tile
                 .pixels_arc()
@@ -67,13 +78,7 @@ pub(crate) fn prepare_tile_samples_with_limit(
     }
     let sample_size = usize::from(profile.bits_allocated / 8);
     let out_len = prepared_tile_len(output_width, output_height, profile.components, sample_size)?;
-    if out_len > max_prepared_bytes {
-        return Err(Error::UnsupportedPixelData {
-            reason: format!(
-                "prepared tile buffer requires {out_len} bytes, exceeding configured limit {max_prepared_bytes}"
-            ),
-        });
-    }
+    check_prepared_len(out_len, max_prepared_bytes)?;
     let mut out = vec![0u8; out_len];
     match tile.data() {
         CpuTileData::U8(bytes) => {
@@ -97,6 +102,30 @@ pub(crate) fn prepare_tile_samples_with_limit(
         bytes: std::sync::Arc::new(out),
         profile,
     })
+}
+
+fn check_prepared_len(len: usize, max_prepared_bytes: usize) -> Result<(), Error> {
+    if len > max_prepared_bytes {
+        return Err(Error::UnsupportedPixelData {
+            reason: format!(
+                "prepared tile buffer requires {len} bytes, exceeding configured limit {max_prepared_bytes}"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Samples in `width * height` pixels of `samples_per_pixel` samples, or
+/// `None` when the count overflows `usize`.
+pub(crate) fn checked_sample_count(
+    width: u32,
+    height: u32,
+    samples_per_pixel: usize,
+) -> Option<usize> {
+    usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(samples_per_pixel)
 }
 
 fn prepared_tile_len(
@@ -125,26 +154,10 @@ pub(crate) fn pixel_profile_from_device_format(
     format: j2k::PixelFormat,
 ) -> Result<PixelProfile, Error> {
     match format {
-        j2k::PixelFormat::Gray8 => Ok(PixelProfile {
-            components: 1,
-            bits_allocated: 8,
-            photometric_interpretation: "MONOCHROME2",
-        }),
-        j2k::PixelFormat::Rgb8 => Ok(PixelProfile {
-            components: 3,
-            bits_allocated: 8,
-            photometric_interpretation: "RGB",
-        }),
-        j2k::PixelFormat::Gray16 => Ok(PixelProfile {
-            components: 1,
-            bits_allocated: 16,
-            photometric_interpretation: "MONOCHROME2",
-        }),
-        j2k::PixelFormat::Rgb16 => Ok(PixelProfile {
-            components: 3,
-            bits_allocated: 16,
-            photometric_interpretation: "RGB",
-        }),
+        j2k::PixelFormat::Gray8 => Ok(PixelProfile::monochrome2(8)),
+        j2k::PixelFormat::Rgb8 => Ok(PixelProfile::rgb(8)),
+        j2k::PixelFormat::Gray16 => Ok(PixelProfile::monochrome2(16)),
+        j2k::PixelFormat::Rgb16 => Ok(PixelProfile::rgb(16)),
         j2k::PixelFormat::Rgba8 | j2k::PixelFormat::Rgba16 => Err(Error::UnsupportedPixelData {
             reason: "Metal RGBA tiles require an explicit alpha composite policy".into(),
         }),
@@ -177,21 +190,9 @@ fn pixel_profile(tile: &CpuTile) -> Result<PixelProfile, Error> {
         }
     };
     match (tile.color_space(), tile.channels()) {
-        (ColorSpace::Grayscale, 1) | (_, 1) => Ok(PixelProfile {
-            components: 1,
-            bits_allocated,
-            photometric_interpretation: "MONOCHROME2",
-        }),
-        (ColorSpace::Rgb, 3) | (_, 3) => Ok(PixelProfile {
-            components: 3,
-            bits_allocated,
-            photometric_interpretation: "RGB",
-        }),
-        (ColorSpace::Rgba, 4) => Ok(PixelProfile {
-            components: 3,
-            bits_allocated,
-            photometric_interpretation: "RGB",
-        }),
+        (_, 1) => Ok(PixelProfile::monochrome2(bits_allocated)),
+        // RGBA is written as RGB once its alpha is checked to be opaque.
+        (_, 3) | (ColorSpace::Rgba, 4) => Ok(PixelProfile::rgb(bits_allocated)),
         _ => Err(Error::UnsupportedPixelData {
             reason: format!(
                 "unsupported color space {:?} with {} channels",
@@ -219,14 +220,8 @@ fn exact_size_u8_tile_bytes(
     let CpuTileData::U8(bytes) = tile.data() else {
         return None;
     };
-    let expected_len = usize::try_from(tile.width())
-        .ok()
-        .and_then(|width| {
-            usize::try_from(tile.height())
-                .ok()
-                .and_then(|height| width.checked_mul(height))
-        })
-        .and_then(|pixels| pixels.checked_mul(usize::from(tile.channels())))?;
+    let expected_len =
+        checked_sample_count(tile.width(), tile.height(), usize::from(tile.channels()))?;
     (bytes.len() == expected_len).then_some(bytes.as_slice())
 }
 
@@ -303,39 +298,24 @@ fn copy_u8_tile(
         }
         return Ok(());
     }
-    for y in 0..geometry.tile_height {
-        for x in 0..geometry.tile_width {
-            let src = y
-                .checked_mul(geometry.tile_width)
-                .and_then(|row| row.checked_add(x))
-                .and_then(|pixel| pixel.checked_mul(geometry.src_components))
-                .ok_or_else(|| Error::UnsupportedPixelData {
-                    reason: "source tile index overflow".into(),
-                })?;
-            let dst = y
-                .checked_mul(geometry.output_width)
-                .and_then(|row| row.checked_add(x))
-                .and_then(|pixel| pixel.checked_mul(geometry.dst_components))
-                .ok_or_else(|| Error::UnsupportedPixelData {
-                    reason: "prepared tile index overflow".into(),
-                })?;
-            if geometry.src_components == 4 {
-                // wsi-rs represents sparse holes as zero-filled RGBA pixels.
-                // DICOM has no alpha channel; retain the zero background used
-                // for missing tiles and output padding.
-                if bytes[src..src + 4] == [0; 4] {
-                    continue;
-                }
-                if bytes[src + 3] != u8::MAX {
-                    return Err(Error::UnsupportedPixelData {
-                        reason: "non-opaque alpha requires an explicit composite policy".into(),
-                    });
-                }
-                out[dst..dst + 3].copy_from_slice(&bytes[src..src + 3]);
-            } else {
-                out[dst..dst + geometry.dst_components]
-                    .copy_from_slice(&bytes[src..src + geometry.dst_components]);
+    // The only supported channel conversion is RGBA to RGB. Sparse holes
+    // are transparent black; every other pixel must be opaque.
+    for (row, output_row) in bytes[..geometry.expected_src]
+        .chunks_exact(geometry.tile_width * 4)
+        .zip(out.chunks_exact_mut(geometry.output_width * 3))
+    {
+        for (&[r, g, b, a], dest) in row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(output_row.as_chunks_mut::<3>().0)
+        {
+            if a != u8::MAX && [r, g, b, a] != [0; 4] {
+                return Err(Error::UnsupportedPixelData {
+                    reason: "non-opaque alpha requires an explicit composite policy".into(),
+                });
             }
+            *dest = [r, g, b];
         }
     }
     Ok(())
@@ -358,33 +338,35 @@ fn copy_u16_tile(
             ),
         });
     }
-    for y in 0..geometry.tile_height {
-        for x in 0..geometry.tile_width {
-            let src = y
-                .checked_mul(geometry.tile_width)
-                .and_then(|row| row.checked_add(x))
-                .and_then(|pixel| pixel.checked_mul(geometry.src_components))
-                .ok_or_else(|| Error::UnsupportedPixelData {
-                    reason: "source tile sample index overflow".into(),
-                })?;
-            let dst = y
-                .checked_mul(geometry.output_width)
-                .and_then(|row| row.checked_add(x))
-                .and_then(|pixel| pixel.checked_mul(geometry.dst_components))
-                .and_then(|offset| offset.checked_mul(2))
-                .ok_or_else(|| Error::UnsupportedPixelData {
-                    reason: "prepared tile byte index overflow".into(),
-                })?;
-            if geometry.src_components == 4 && samples[src..src + 4] == [0; 4] {
-                continue;
+    if geometry.tile_width == 0 || geometry.tile_height == 0 {
+        return Ok(());
+    }
+    let source_stride = geometry.tile_width * geometry.src_components;
+    let output_stride = geometry.output_width * geometry.dst_components * 2;
+    for (row, output_row) in samples[..geometry.expected_src]
+        .chunks_exact(source_stride)
+        .zip(out.chunks_exact_mut(output_stride))
+    {
+        if geometry.src_components == geometry.dst_components {
+            for (sample, dest) in row.iter().zip(output_row.as_chunks_mut::<2>().0) {
+                *dest = sample.to_le_bytes();
             }
-            if geometry.src_components == 4 && samples[src + 3] != u16::MAX {
-                return Err(Error::UnsupportedPixelData {
-                    reason: "non-opaque alpha requires an explicit composite policy".into(),
-                });
-            }
-            for c in 0..geometry.dst_components {
-                out[dst + c * 2..dst + c * 2 + 2].copy_from_slice(&samples[src + c].to_le_bytes());
+        } else {
+            for (&[r, g, b, a], dest) in row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(output_row.as_chunks_mut::<6>().0)
+            {
+                if a != u16::MAX && [r, g, b, a] != [0; 4] {
+                    return Err(Error::UnsupportedPixelData {
+                        reason: "non-opaque alpha requires an explicit composite policy".into(),
+                    });
+                }
+                let [rl, rh] = r.to_le_bytes();
+                let [gl, gh] = g.to_le_bytes();
+                let [bl, bh] = b.to_le_bytes();
+                *dest = [rl, rh, gl, gh, bl, bh];
             }
         }
     }
@@ -392,13 +374,7 @@ fn copy_u16_tile(
 }
 
 pub(crate) fn optical_path_groups(channels: u32) -> Vec<u32> {
-    if channels == 0 {
-        Vec::new()
-    } else if channels == 1 {
-        vec![0]
-    } else {
-        (0..channels).collect()
-    }
+    (0..channels).collect()
 }
 
 #[cfg(test)]
@@ -423,20 +399,25 @@ mod tests {
     }
 
     #[test]
-    fn empty_u8_source_pads_without_row_chunks() {
+    fn empty_source_pads_without_row_chunks() {
         for (width, height) in [(0, 1), (1, 0)] {
-            let tile = cpu_tile(
-                width,
-                height,
-                3,
-                ColorSpace::Rgb,
-                CpuTileLayout::Interleaved,
-                CpuTileData::u8(Vec::new()),
-            );
-            assert_eq!(
-                prepare_tile_samples(&tile, 2, 2).unwrap().bytes.as_slice(),
-                &[0; 12]
-            );
+            for (data, expected) in [
+                (CpuTileData::u8(Vec::new()), vec![0; 12]),
+                (CpuTileData::u16(Vec::new()), vec![0; 24]),
+            ] {
+                let tile = cpu_tile(
+                    width,
+                    height,
+                    3,
+                    ColorSpace::Rgb,
+                    CpuTileLayout::Interleaved,
+                    data,
+                );
+                assert_eq!(
+                    prepare_tile_samples(&tile, 2, 2).unwrap().bytes.as_slice(),
+                    expected
+                );
+            }
         }
     }
 
@@ -449,6 +430,35 @@ mod tests {
         data: CpuTileData,
     ) -> CpuTile {
         CpuTile::new(width, height, channels, color_space, layout, data).unwrap()
+    }
+
+    #[test]
+    fn pixel_profile_follows_the_channel_count_and_sample_type() {
+        for (channels, data, expected) in [
+            (1, CpuTileData::u8(vec![0]), (1, 8, "MONOCHROME2")),
+            (1, CpuTileData::u16(vec![0]), (1, 16, "MONOCHROME2")),
+            (3, CpuTileData::u8(vec![0; 3]), (3, 8, "RGB")),
+            (3, CpuTileData::u16(vec![0; 3]), (3, 16, "RGB")),
+            (4, CpuTileData::u8(vec![u8::MAX; 4]), (3, 8, "RGB")),
+            (4, CpuTileData::u16(vec![u16::MAX; 4]), (3, 16, "RGB")),
+        ] {
+            let space = match channels {
+                1 => ColorSpace::Grayscale,
+                3 => ColorSpace::Rgb,
+                _ => ColorSpace::Rgba,
+            };
+            let tile = cpu_tile(1, 1, channels, space, CpuTileLayout::Interleaved, data);
+            let profile = prepare_tile_samples(&tile, 1, 1).unwrap().profile;
+            let (components, bits_allocated, photometric_interpretation) = expected;
+            assert_eq!(
+                profile,
+                PixelProfile {
+                    components,
+                    bits_allocated,
+                    photometric_interpretation,
+                }
+            );
+        }
     }
 
     #[test]
@@ -537,6 +547,23 @@ mod tests {
                 }
             ),
             None
+        );
+    }
+
+    #[test]
+    fn prepare_tile_samples_pads_each_u16_rgb_row_in_little_endian() {
+        let tile = cpu_tile(
+            1,
+            2,
+            3,
+            ColorSpace::Rgb,
+            CpuTileLayout::Interleaved,
+            CpuTileData::u16(vec![0x0102, 0x0304, 0x0506, 0x0708, 0x090a, 0x0b0c]),
+        );
+        let prepared = prepare_tile_samples(&tile, 2, 2).unwrap();
+        assert_eq!(
+            prepared.bytes.as_slice(),
+            &[2, 1, 4, 3, 6, 5, 0, 0, 0, 0, 0, 0, 8, 7, 10, 9, 12, 11, 0, 0, 0, 0, 0, 0,]
         );
     }
 

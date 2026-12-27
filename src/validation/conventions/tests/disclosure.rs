@@ -13,11 +13,12 @@ use crate::dicomweb::tests::fixture::to_json;
 use crate::validation::disclosure::Nesting;
 use crate::validation::{validate_dicom_json_path, DicomJsonOptions};
 
-const PROFILES: [ConventionProfile; 5] = [
+const PROFILES: [ConventionProfile; 6] = [
     ConventionProfile::Wg26,
     ConventionProfile::IheDpia,
-    ConventionProfile::IheDpiaDraft,
-    ConventionProfile::IheDpiaDraftJpeg,
+    ConventionProfile::IheDpiaPyramid,
+    ConventionProfile::IheDpiaJpeg,
+    ConventionProfile::IheDpiaComplete,
     ConventionProfile::Interop,
 ];
 
@@ -91,7 +92,7 @@ fn convention_messages_withhold_identifying_values() {
         "convention-wg26-annotation-identity",
         "convention-wg26-one-series-per-scan",
         "convention-ihe-dpia-request-attributes",
-        "convention-ihe-dpia-draft-completion-identity",
+        "convention-ihe-dpia-complete-identity",
     ] {
         assert!(
             failed.contains(check),

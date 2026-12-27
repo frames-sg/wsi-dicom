@@ -2,52 +2,66 @@ use dicom_dictionary_std::tags;
 use dicom_object::DefaultDicomObject;
 
 use super::dimensions::validate_dimension_indices;
-use super::fields::{required_finite_float64, sequence_items, PixelSpacingMm};
+use super::fields::{required, required_finite_float64, sequence_items, PixelSpacingMm};
 use super::wsi_image::{functional_group_items, integer, number, sequence, string, strings};
 use crate::validation::iod::EDITION;
 
-pub(super) fn validate_slide_coordinate_system_rule(
+#[derive(Debug, Clone)]
+pub(super) struct SlideCoordinateIdentity {
+    pub(super) origin: [f64; 3],
+    pub(super) orientation: [f64; 6],
+}
+
+/// Where C.8.12.14 places the Total Pixel Matrix on the slide: the one Total
+/// Pixel Matrix Origin, whose absent Z offset is 0, and the orthogonal unit
+/// vectors of Image Orientation (Slide); or why the object does not say.
+pub(super) fn slide_coordinate_identity(
     object: &DefaultDicomObject,
-) -> Result<(), String> {
+) -> Result<SlideCoordinateIdentity, String> {
     let origins = sequence_items(
         object,
         tags::TOTAL_PIXEL_MATRIX_ORIGIN_SEQUENCE,
         "Total Pixel Matrix Origin Sequence",
     )?;
-    if origins.len() != 1 {
+    let [origin] = origins else {
         return Err(format!(
             "Total Pixel Matrix Origin Sequence has {} items, expected one",
             origins.len()
         ));
-    }
-    let origin = &origins[0];
-    required_finite_float64(
+    };
+    let x = required_finite_float64(
         origin,
         tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
         "X Offset in Slide Coordinate System",
     )?;
-    required_finite_float64(
+    let y = required_finite_float64(
         origin,
         tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
         "Y Offset in Slide Coordinate System",
     )?;
-    if let Ok(element) = origin.element(tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM) {
-        let value = element
-            .to_float64()
-            .map_err(|err| format!("Z Offset in Slide Coordinate System is invalid: {err}"))?;
-        if !value.is_finite() {
-            return Err("Z Offset in Slide Coordinate System must be finite".into());
-        }
-    }
+    let z = if origin
+        .element(tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM)
+        .is_ok()
+    {
+        required_finite_float64(
+            origin,
+            tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
+            "Z Offset in Slide Coordinate System",
+        )?
+    } else {
+        0.0
+    };
 
-    let orientation = object
-        .element(tags::IMAGE_ORIENTATION_SLIDE)
-        .map_err(|_| "Image Orientation (Slide) is missing".to_string())?
-        .to_multi_float64()
-        .map_err(|err| format!("Image Orientation (Slide) is invalid: {err}"))?;
-    if orientation.len() != 6 || orientation.iter().any(|value| !value.is_finite()) {
-        return Err("Image Orientation (Slide) must contain six finite direction cosines".into());
-    }
+    let orientation = required(
+        object,
+        tags::IMAGE_ORIENTATION_SLIDE,
+        "Image Orientation (Slide)",
+        |element| element.to_multi_float64(),
+    )?;
+    let orientation = <[f64; 6]>::try_from(orientation)
+        .ok()
+        .filter(|cosines| cosines.iter().all(|value| value.is_finite()))
+        .ok_or("Image Orientation (Slide) must contain six finite direction cosines")?;
     let row_norm = orientation[..3]
         .iter()
         .map(|value| value * value)
@@ -69,53 +83,6 @@ pub(super) fn validate_slide_coordinate_system_rule(
                 .into(),
         );
     }
-    Ok(())
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct SlideCoordinateIdentity {
-    pub(super) origin: [f64; 3],
-    pub(super) orientation: [f64; 6],
-}
-
-pub(super) fn slide_coordinate_identity(
-    object: &DefaultDicomObject,
-) -> Result<SlideCoordinateIdentity, String> {
-    validate_slide_coordinate_system_rule(object)?;
-    let origin = &sequence_items(
-        object,
-        tags::TOTAL_PIXEL_MATRIX_ORIGIN_SEQUENCE,
-        "Total Pixel Matrix Origin Sequence",
-    )?[0];
-    let x = required_finite_float64(
-        origin,
-        tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
-        "X Offset in Slide Coordinate System",
-    )?;
-    let y = required_finite_float64(
-        origin,
-        tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
-        "Y Offset in Slide Coordinate System",
-    )?;
-    let z = origin
-        .element(tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM)
-        .ok()
-        .map(|element| {
-            element
-                .to_float64()
-                .map_err(|err| format!("Z Offset in Slide Coordinate System is invalid: {err}"))
-        })
-        .transpose()?
-        .unwrap_or(0.0);
-    let values = object
-        .element(tags::IMAGE_ORIENTATION_SLIDE)
-        .map_err(|_| "Image Orientation (Slide) is missing".to_string())?
-        .to_multi_float64()
-        .map_err(|err| format!("Image Orientation (Slide) is invalid: {err}"))?;
-    let orientation: [f64; 6] = values
-        .as_slice()
-        .try_into()
-        .map_err(|_| "Image Orientation (Slide) does not have six values".to_string())?;
     Ok(SlideCoordinateIdentity {
         origin: [x, y, z],
         orientation,

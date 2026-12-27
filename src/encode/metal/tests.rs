@@ -9,6 +9,18 @@ use j2k_core::PixelFormat as J2kPixelFormat;
 use wsi_rs::output::metal::MetalDeviceTile;
 use wsi_rs::PixelFormat as WsiPixelFormat;
 
+impl DicomJ2kEncoder {
+    fn encode_metal_tiles(
+        &mut self,
+        tiles: &[MetalDeviceTile],
+        output_width: u32,
+        output_height: u32,
+    ) -> Result<EncodedDicomJ2kMetalTileBatch, Error> {
+        self.submit_metal_tiles_owned(tiles.to_vec(), output_width, output_height)?
+            .wait()
+    }
+}
+
 fn rgb8_pixels_for_test(width: u32, height: u32, multiplier: u32) -> Vec<u8> {
     (0..width * height * 3)
         .map(|idx| ((idx * multiplier) & 0xFF) as u8)

@@ -73,7 +73,6 @@ fn on_segment(a: [f64; 2], b: [f64; 2], point: [f64; 2]) -> bool {
         && point[1] <= a[1].max(b[1])
 }
 
-/// Whether two segments share any point.
 fn intersects((a, b): Segment, (c, d): Segment) -> bool {
     let (o1, o2, o3, o4) = (
         orientation(a, b, c),
@@ -90,7 +89,6 @@ fn intersects((a, b): Segment, (c, d): Segment) -> bool {
         || (o4 == 0.0 && on_segment(c, d, b))
 }
 
-/// Whether two segments sharing a vertex overlap along a line beyond it.
 fn folds_back(first: Segment, second: Segment) -> bool {
     let shared = if first.1 == second.0 || first.1 == second.1 {
         first.1
@@ -109,7 +107,7 @@ fn folds_back(first: Segment, second: Segment) -> bool {
         return false;
     }
     // Collinear: they overlap when both run the same way from the vertex.
-    dot2(sub2(p, shared), sub2(q, shared)) > 0.0
+    dot(sub(p, shared), sub(q, shared)) > 0.0
 }
 
 /// The two axes to project an outline onto: those of the plane its normal
@@ -168,26 +166,18 @@ pub(super) fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-pub(super) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+pub(super) fn sub<const N: usize>(a: [f64; N], b: [f64; N]) -> [f64; N] {
+    std::array::from_fn(|axis| a[axis] - b[axis])
 }
 
 pub(super) fn scale(a: [f64; 3], factor: f64) -> [f64; 3] {
     [a[0] * factor, a[1] * factor, a[2] * factor]
 }
 
-pub(super) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+pub(super) fn dot<const N: usize>(a: [f64; N], b: [f64; N]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
 pub(super) fn norm(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
-}
-
-fn sub2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
-    [a[0] - b[0], a[1] - b[1]]
-}
-
-fn dot2(a: [f64; 2], b: [f64; 2]) -> f64 {
-    a[0] * b[0] + a[1] * b[1]
 }

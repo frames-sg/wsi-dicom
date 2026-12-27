@@ -26,7 +26,7 @@ fn the_window_width_bounds_follow_the_voi_lut_function() {
     assert_family_fails(
         "parametric-map",
         PARAMETRIC_MAP,
-        "it shall be greater than or equal to 1 (PS3.3 2026d C.11.2.1.2.1)",
+        "it shall be greater than or equal to 1 (PS3.3 2026e C.11.2.1.2.1)",
         voi(|item| {
             item.put(text(tags::WINDOW_WIDTH, VR::DS, "0.5"));
         }),
@@ -46,7 +46,7 @@ fn the_window_width_bounds_follow_the_voi_lut_function() {
         assert_family_fails(
             "parametric-map",
             PARAMETRIC_MAP,
-            &format!("it shall be greater than 0 (PS3.3 2026d {section})"),
+            &format!("it shall be greater than 0 (PS3.3 2026e {section})"),
             voi(move |item| {
                 item.put(text(tags::WINDOW_WIDTH, VR::DS, "0"));
                 item.put(text(tags::VOILUT_FUNCTION, VR::CS, function));
@@ -195,7 +195,7 @@ fn image_type_value_three_is_no_mixed_summary() {
     assert_family_fails(
         "parametric-map",
         PARAMETRIC_MAP,
-        "Shared Functional Groups Sequence[1] > Parametric Map Frame Type Sequence (0040,9092)[1] > Frame Type (0008,9007) Value 3 is MIXED; the Value MIXED is not allowed in a Parametric Map Frame Type (PS3.3 2026d Table C.8.32-3)",
+        "Shared Functional Groups Sequence[1] > Parametric Map Frame Type Sequence (0040,9092)[1] > Frame Type (0008,9007) Value 3 is MIXED; the Value MIXED is not allowed in a Parametric Map Frame Type (PS3.3 2026e Table C.8.32-3)",
         shared(|group| {
             first_item(group, tags::PARAMETRIC_MAP_FRAME_TYPE_SEQUENCE, |frame_type| {
                 frame_type.put(text(tags::FRAME_TYPE, VR::CS, "DERIVED\\PRIMARY\\MIXED\\NONE"));
@@ -331,7 +331,7 @@ fn a_parametric_map_palette_uses_exactly_one_lookup_table_encoding() {
 
 #[test]
 fn color_space_names_the_space_of_the_icc_profile() {
-    assert_family_fails("parametric-map", PARAMETRIC_MAP, "are not those of DISPLAYP3; it shall be consistent with the ICC Profile (PS3.3 2026d Table C.8.32-2", |object| {
+    assert_family_fails("parametric-map", PARAMETRIC_MAP, "are not those of DISPLAYP3; it shall be consistent with the ICC Profile (PS3.3 2026e Table C.8.32-2", |object| {
         object.put(ob(tags::ICC_PROFILE, &crate::icc::synthetic_srgb_icc_profile().unwrap()));
         object.put(text(tags::COLOR_SPACE, VR::CS, "DISPLAYP3"));
     });

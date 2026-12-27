@@ -1,28 +1,22 @@
 use std::collections::{HashMap, VecDeque};
 
+use crate::coordinate::InstanceCoordinate;
+
 const METAL_WHOLE_LEVEL_SOURCE_TILE_CACHE_CAPACITY: usize = 512;
 const METAL_SOURCE_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
+/// One source tile of a plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::export) struct MetalSourceTileKey {
-    pub(in crate::export) scene: usize,
-    pub(in crate::export) series: usize,
-    pub(in crate::export) level: u32,
-    pub(in crate::export) z: u32,
-    pub(in crate::export) c: u32,
-    pub(in crate::export) t: u32,
+    pub(in crate::export) location: InstanceCoordinate,
     pub(in crate::export) col: i64,
     pub(in crate::export) row: i64,
 }
 
+/// One row run of output tiles under a given output grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::export) struct MetalEncodedRowRunKey {
-    pub(in crate::export) scene: usize,
-    pub(in crate::export) series: usize,
-    pub(in crate::export) level: u32,
-    pub(in crate::export) z: u32,
-    pub(in crate::export) c: u32,
-    pub(in crate::export) t: u32,
+    pub(in crate::export) location: InstanceCoordinate,
     pub(in crate::export) row: u64,
     pub(in crate::export) start_col: u64,
     pub(in crate::export) tile_count: usize,
@@ -159,12 +153,7 @@ mod tests {
 
     fn key(col: i64) -> MetalSourceTileKey {
         MetalSourceTileKey {
-            scene: 0,
-            series: 0,
-            level: 0,
-            z: 0,
-            c: 0,
-            t: 0,
+            location: InstanceCoordinate::first_series_level(0),
             col,
             row: 0,
         }

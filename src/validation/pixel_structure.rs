@@ -1,3 +1,5 @@
+mod j2k_frames;
+
 use std::borrow::Cow;
 use std::path::PathBuf;
 
@@ -7,9 +9,11 @@ use dicom_dictionary_std::{tags, uids};
 use dicom_object::mem::InMemElement;
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
-use super::iod::EDITION;
+use super::iod::{unpadded, EDITION};
 use super::transfer_syntaxes::{pixel_encoding, smpte_st2110, Fragments, PixelEncoding};
 use super::{failed_check, intrinsic_check, ValidationCheck, ValidationStatus};
+
+pub(super) const PIXEL_STRUCTURE_RULE: &str = "intrinsic-pixel-structure";
 
 pub(super) fn run_intrinsic_pixel_structure_check(
     file: &PathBuf,
@@ -18,12 +22,12 @@ pub(super) fn run_intrinsic_pixel_structure_check(
 ) -> ValidationCheck {
     match check_pixel_structure(object, max_frame_bytes) {
         Ok(()) => intrinsic_check(
-            "intrinsic-pixel-structure",
+            PIXEL_STRUCTURE_RULE,
             Some(file.clone()),
             ValidationStatus::Passed,
             "intrinsic Pixel Data structure is valid".into(),
         ),
-        Err(message) => failed_check("intrinsic-pixel-structure", Some(file), message),
+        Err(message) => failed_check(PIXEL_STRUCTURE_RULE, Some(file), message),
     }
 }
 
@@ -210,12 +214,12 @@ fn check_encapsulated(
             return Ok(());
         }
     }
-    assemble_encapsulated_frames(
+    FrameSpans::of(
+        object.meta().transfer_syntax(),
         sequence,
         frame_count,
         extended_offsets.as_deref(),
         extended_lengths.as_deref(),
-        0,
         max_frame_bytes,
     )?;
     if extended && items.len() != frame_count {
@@ -481,7 +485,10 @@ pub(super) fn optional_u64_values(
         .map_err(|err| format!("failed to read DICOM element {tag}: {err}"))
 }
 
+/// The first `max_frames` Frames, each assembled from its Fragments.
+#[cfg(test)]
 pub(super) fn assemble_encapsulated_frames(
+    syntax: &str,
     sequence: &PixelFragmentSequence<Vec<u8>>,
     frame_count: usize,
     extended_offsets: Option<&[u64]>,
@@ -489,48 +496,21 @@ pub(super) fn assemble_encapsulated_frames(
     max_frames: usize,
     max_frame_bytes: usize,
 ) -> Result<Vec<Vec<u8>>, String> {
-    let fragments = sequence.fragments();
-    let (offsets, lengths) =
-        frame_offsets_and_lengths(sequence, frame_count, extended_offsets, extended_lengths)?;
-
-    visit_encapsulated_frame_spans(
-        fragments,
-        frame_count,
-        offsets,
-        lengths,
-        max_frame_bytes,
-        |_, _, _, _| Ok(()),
-    )?;
-
-    let selected_frames = max_frames.min(frame_count);
     let mut frames = Vec::new();
-    frames
-        .try_reserve_exact(selected_frames)
-        .map_err(|_| "Pixel Data frame list exceeds available memory".to_string())?;
-    visit_encapsulated_frame_spans(
-        fragments,
+    FrameSpans::of(
+        syntax,
+        sequence,
         frame_count,
-        offsets,
-        lengths,
+        extended_offsets,
+        extended_lengths,
         max_frame_bytes,
-        |frame_index, start, end, output_len| {
-            if frame_index < selected_frames {
-                let mut frame = Vec::new();
-                frame.try_reserve_exact(output_len).map_err(|_| {
-                    format!("Pixel Data frame {frame_index} exceeds available memory")
-                })?;
-                for fragment in &fragments[start..end] {
-                    let remaining = output_len.saturating_sub(frame.len());
-                    if remaining == 0 {
-                        break;
-                    }
-                    frame.extend_from_slice(&fragment[..fragment.len().min(remaining)]);
-                }
-                frames.push(frame);
-            }
-            Ok(())
-        },
-    )?;
+    )?
+    .try_for_each(|frame| {
+        if frame.index < max_frames {
+            frames.push(frame.bytes()?.into_owned());
+        }
+        Ok(())
+    })?;
     Ok(frames)
 }
 
@@ -552,10 +532,7 @@ impl<'a> EncapsulatedFrame<'a> {
         bytes
             .try_reserve_exact(self.len)
             .map_err(|_| format!("Pixel Data frame {} exceeds available memory", self.index))?;
-        for fragment in self.fragments {
-            let remaining = self.len - bytes.len();
-            bytes.extend_from_slice(&fragment[..fragment.len().min(remaining)]);
-        }
+        self.parts().for_each(|part| bytes.extend_from_slice(part));
         Ok(Cow::Owned(bytes))
     }
 
@@ -574,6 +551,7 @@ impl<'a> EncapsulatedFrame<'a> {
 /// Calls `visit` with every Frame in order, once the whole Fragment-to-Frame
 /// mapping is known to be valid, without copying Fragments.
 pub(super) fn visit_encapsulated_frames(
+    syntax: &str,
     sequence: &PixelFragmentSequence<Vec<u8>>,
     frame_count: usize,
     extended_offsets: Option<&[u64]>,
@@ -581,35 +559,44 @@ pub(super) fn visit_encapsulated_frames(
     max_frame_bytes: usize,
     mut visit: impl FnMut(EncapsulatedFrame<'_>),
 ) -> Result<(), String> {
-    let fragments = sequence.fragments();
-    let (offsets, lengths) =
-        frame_offsets_and_lengths(sequence, frame_count, extended_offsets, extended_lengths)?;
-    visit_encapsulated_frame_spans(
-        fragments,
+    FrameSpans::of(
+        syntax,
+        sequence,
         frame_count,
-        offsets,
-        lengths,
+        extended_offsets,
+        extended_lengths,
         max_frame_bytes,
-        |_, _, _, _| Ok(()),
-    )?;
-    visit_encapsulated_frame_spans(
-        fragments,
+    )?
+    .try_for_each(|frame| {
+        visit(frame);
+        Ok(())
+    })
+}
+
+/// Calls `visit` with every Frame of `sequence`, the encapsulated Pixel Data
+/// of `object`, which its Number of Frames and Extended Offset Table locate.
+pub(super) fn visit_object_frames(
+    object: &DefaultDicomObject,
+    sequence: &PixelFragmentSequence<Vec<u8>>,
+    max_frame_bytes: usize,
+    visit: impl FnMut(EncapsulatedFrame<'_>),
+) -> Result<(), String> {
+    let frame_count = dicom_frame_count(object)?;
+    let extended_offsets = optional_u64_values(object, tags::EXTENDED_OFFSET_TABLE)?;
+    let extended_lengths = optional_u64_values(object, tags::EXTENDED_OFFSET_TABLE_LENGTHS)?;
+    visit_encapsulated_frames(
+        object.meta().transfer_syntax(),
+        sequence,
         frame_count,
-        offsets,
-        lengths,
+        extended_offsets.as_deref(),
+        extended_lengths.as_deref(),
         max_frame_bytes,
-        |index, start, end, len| {
-            visit(EncapsulatedFrame {
-                index,
-                fragments: &fragments[start..end],
-                len,
-            });
-            Ok(())
-        },
+        visit,
     )
 }
 
 fn frame_offsets_and_lengths<'a>(
+    syntax: &str,
     sequence: &'a PixelFragmentSequence<Vec<u8>>,
     frame_count: usize,
     extended_offsets: Option<&'a [u64]>,
@@ -621,8 +608,19 @@ fn frame_offsets_and_lengths<'a>(
 
     let basic_offsets = sequence.offset_table();
     let offsets = match extended_offsets {
-        Some(offsets) if !offsets.is_empty() => EncapsulatedFrameOffsets::Extended(offsets),
+        Some(offsets) if !offsets.is_empty() => {
+            EncapsulatedFrameOffsets::Wide(Cow::Borrowed(offsets))
+        }
         _ if !basic_offsets.is_empty() => EncapsulatedFrameOffsets::Basic(basic_offsets),
+        _ if matches!(unpadded(syntax), uids::JPEG2000_LOSSLESS | uids::JPEG2000)
+            && frame_count > 1
+            && sequence.fragments().len() > frame_count =>
+        {
+            let offsets = j2k_frames::frame_offsets(sequence.fragments(), frame_count).ok_or_else(|| {
+                format!("cannot map {} Pixel Data fragments to {frame_count} frames without an offset table", sequence.fragments().len())
+            })?;
+            EncapsulatedFrameOffsets::Wide(Cow::Owned(offsets))
+        }
         _ => EncapsulatedFrameOffsets::None,
     };
     let lengths = extended_lengths.filter(|lengths| !lengths.is_empty());
@@ -640,173 +638,194 @@ fn frame_offsets_and_lengths<'a>(
     Ok((offsets, lengths))
 }
 
-#[derive(Clone, Copy)]
 enum EncapsulatedFrameOffsets<'a> {
     None,
     Basic(&'a [u32]),
-    Extended(&'a [u64]),
+    Wide(Cow<'a, [u64]>),
 }
 
 impl EncapsulatedFrameOffsets<'_> {
-    fn len(self) -> usize {
+    fn len(&self) -> usize {
         match self {
             Self::None => 0,
             Self::Basic(offsets) => offsets.len(),
-            Self::Extended(offsets) => offsets.len(),
+            Self::Wide(offsets) => offsets.len(),
         }
     }
 
-    fn get(self, index: usize) -> Option<u64> {
+    fn get(&self, index: usize) -> Option<u64> {
         match self {
             Self::None => None,
             Self::Basic(offsets) => offsets.get(index).copied().map(u64::from),
-            Self::Extended(offsets) => offsets.get(index).copied(),
+            Self::Wide(offsets) => offsets.get(index).copied(),
         }
     }
 }
 
-fn visit_encapsulated_frame_spans(
-    fragments: &[Vec<u8>],
+/// How the Fragments of encapsulated Pixel Data map to its Frames, known to
+/// be a valid mapping of Frames within the size limit.
+struct FrameSpans<'a> {
+    fragments: &'a [Vec<u8>],
     frame_count: usize,
-    offsets: EncapsulatedFrameOffsets<'_>,
-    lengths: Option<&[u64]>,
+    offsets: EncapsulatedFrameOffsets<'a>,
+    lengths: Option<&'a [u64]>,
     max_frame_bytes: usize,
-    mut visit: impl FnMut(usize, usize, usize, usize) -> Result<(), String>,
-) -> Result<(), String> {
-    if offsets.len() == 0 {
-        if frame_count == 1 {
-            return validate_and_visit_frame_span(
-                fragments,
-                lengths,
-                max_frame_bytes,
-                0,
-                0,
-                fragments.len(),
-                &mut visit,
-            );
-        }
-        if frame_count != fragments.len() {
-            return Err(format!(
-                "cannot map {} Pixel Data fragments to {frame_count} frames without an offset table",
-                fragments.len()
-            ));
-        }
-        for frame_index in 0..frame_count {
-            validate_and_visit_frame_span(
-                fragments,
-                lengths,
-                max_frame_bytes,
-                frame_index,
-                frame_index,
-                frame_index + 1,
-                &mut visit,
-            )?;
-        }
-        return Ok(());
-    }
+}
 
-    if offsets.len() != frame_count {
-        return Err(format!(
-            "Pixel Data offset table has {} entries for {frame_count} frames",
-            offsets.len()
-        ));
-    }
-    if offsets.get(0) != Some(0)
-        || (1..frame_count).any(|index| offsets.get(index - 1) >= offsets.get(index))
-    {
-        return Err("Pixel Data frame offsets are not strictly increasing from zero".to_string());
-    }
-
-    let mut fragment_index = 0usize;
-    let mut fragment_offset = 0u64;
-    for frame_index in 0..frame_count {
-        let expected_start = offsets.get(frame_index).expect("validated offset count");
-        if fragment_offset != expected_start {
-            return Err(format!(
-                "Pixel Data frame offset {expected_start} does not identify a fragment boundary"
-            ));
-        }
-        let start = fragment_index;
-        let expected_end = offsets.get(frame_index + 1);
-        while fragment_index < fragments.len()
-            && expected_end.is_none_or(|end| fragment_offset < end)
-        {
-            let fragment_len = u64::try_from(fragments[fragment_index].len())
-                .map_err(|_| "Pixel Data fragment length exceeds u64".to_string())?;
-            fragment_offset = fragment_offset
-                .checked_add(8)
-                .and_then(|offset| offset.checked_add(fragment_len))
-                .ok_or_else(|| "Pixel Data fragment offsets overflow u64".to_string())?;
-            fragment_index += 1;
-        }
-        if expected_end.is_some_and(|end| fragment_offset != end) {
-            return Err(format!(
-                "Pixel Data frame offset {} does not identify a fragment boundary",
-                expected_end.expect("checked Some")
-            ));
-        }
-        validate_and_visit_frame_span(
-            fragments,
+impl<'a> FrameSpans<'a> {
+    /// Maps the Fragments of `sequence` to `frame_count` Frames of at most
+    /// `max_frame_bytes` each, or says why they do not map.
+    fn of(
+        syntax: &str,
+        sequence: &'a PixelFragmentSequence<Vec<u8>>,
+        frame_count: usize,
+        extended_offsets: Option<&'a [u64]>,
+        extended_lengths: Option<&'a [u64]>,
+        max_frame_bytes: usize,
+    ) -> Result<Self, String> {
+        let (offsets, lengths) = frame_offsets_and_lengths(
+            syntax,
+            sequence,
+            frame_count,
+            extended_offsets,
+            extended_lengths,
+        )?;
+        let spans = Self {
+            fragments: sequence.fragments(),
+            frame_count,
+            offsets,
             lengths,
             max_frame_bytes,
-            frame_index,
-            start,
-            fragment_index,
-            &mut visit,
-        )?;
+        };
+        spans.try_for_each(|_| Ok(()))?;
+        Ok(spans)
     }
-    if fragment_index != fragments.len() {
-        return Err("Pixel Data offset table does not map all fragments".to_string());
-    }
-    Ok(())
-}
 
-fn validate_and_visit_frame_span(
-    fragments: &[Vec<u8>],
-    lengths: Option<&[u64]>,
-    max_frame_bytes: usize,
-    frame_index: usize,
-    start: usize,
-    end: usize,
-    visit: &mut impl FnMut(usize, usize, usize, usize) -> Result<(), String>,
-) -> Result<(), String> {
-    if start >= end || end > fragments.len() {
-        return Err(format!(
-            "Pixel Data frame {frame_index} has an empty or invalid fragment span"
-        ));
-    }
-    let assembled_len = fragments[start..end]
-        .iter()
-        .try_fold(0usize, |total, fragment| {
-            total
-                .checked_add(fragment.len())
-                .ok_or_else(|| "assembled Pixel Data frame length overflows usize".to_string())
-        })?;
-    let output_len = match lengths {
-        Some(lengths) => usize::try_from(lengths[frame_index]).map_err(|_| {
-            format!("Pixel Data frame {frame_index} length exceeds platform limits")
-        })?,
-        None => assembled_len,
-    };
-    if output_len == 0 {
-        return Err(format!("Pixel Data frame {frame_index} is empty"));
-    }
-    if output_len > assembled_len {
-        if end == start + 1 && output_len.checked_sub(assembled_len) == Some(8) {
+    /// Calls `visit` with each Frame in order, until one fails.
+    fn try_for_each(
+        &self,
+        mut visit: impl FnMut(EncapsulatedFrame<'a>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let (fragments, frame_count, offsets) = (self.fragments, self.frame_count, &self.offsets);
+        if offsets.len() == 0 {
+            if frame_count == 1 {
+                return self.visit_span(0, 0, fragments.len(), &mut visit);
+            }
+            if frame_count != fragments.len() {
+                return Err(format!(
+                    "cannot map {} Pixel Data fragments to {frame_count} frames without an offset table",
+                    fragments.len()
+                ));
+            }
+            for frame_index in 0..frame_count {
+                self.visit_span(frame_index, frame_index, frame_index + 1, &mut visit)?;
+            }
+            return Ok(());
+        }
+
+        if offsets.len() != frame_count {
             return Err(format!(
-                "Pixel Data frame {frame_index} Extended Offset Table Lengths entry includes the 8-byte Item header; DICOM requires only Frame payload bytes"
+                "Pixel Data offset table has {} entries for {frame_count} frames",
+                offsets.len()
             ));
         }
-        return Err(format!(
-            "Pixel Data frame {frame_index} declares {output_len} bytes but only {assembled_len} are available"
-        ));
+        if offsets.get(0) != Some(0)
+            || (1..frame_count).any(|index| offsets.get(index - 1) >= offsets.get(index))
+        {
+            return Err(
+                "Pixel Data frame offsets are not strictly increasing from zero".to_string(),
+            );
+        }
+
+        let mut fragment_index = 0usize;
+        let mut fragment_offset = 0u64;
+        for frame_index in 0..frame_count {
+            let expected_start = offsets.get(frame_index).expect("validated offset count");
+            if fragment_offset != expected_start {
+                return Err(format!(
+                    "Pixel Data frame offset {expected_start} does not identify a fragment boundary"
+                ));
+            }
+            let start = fragment_index;
+            let expected_end = offsets.get(frame_index + 1);
+            while fragment_index < fragments.len()
+                && expected_end.is_none_or(|end| fragment_offset < end)
+            {
+                let fragment_len = u64::try_from(fragments[fragment_index].len())
+                    .map_err(|_| "Pixel Data fragment length exceeds u64".to_string())?;
+                fragment_offset = fragment_offset
+                    .checked_add(8)
+                    .and_then(|offset| offset.checked_add(fragment_len))
+                    .ok_or_else(|| "Pixel Data fragment offsets overflow u64".to_string())?;
+                fragment_index += 1;
+            }
+            if expected_end.is_some_and(|end| fragment_offset != end) {
+                return Err(format!(
+                    "Pixel Data frame offset {} does not identify a fragment boundary",
+                    expected_end.expect("checked Some")
+                ));
+            }
+            self.visit_span(frame_index, start, fragment_index, &mut visit)?;
+        }
+        if fragment_index != fragments.len() {
+            return Err("Pixel Data offset table does not map all fragments".to_string());
+        }
+        Ok(())
     }
-    if output_len > max_frame_bytes {
-        return Err(format!(
-            "Pixel Data frame {frame_index} exceeds {max_frame_bytes} byte validation limit"
-        ));
+
+    /// Calls `visit` with Frame `frame_index`, which spans the Fragments
+    /// `start..end`, once its payload length is known to be valid.
+    fn visit_span(
+        &self,
+        frame_index: usize,
+        start: usize,
+        end: usize,
+        visit: &mut impl FnMut(EncapsulatedFrame<'a>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let fragments = self.fragments;
+        if start >= end || end > fragments.len() {
+            return Err(format!(
+                "Pixel Data frame {frame_index} has an empty or invalid fragment span"
+            ));
+        }
+        let assembled_len = fragments[start..end]
+            .iter()
+            .try_fold(0usize, |total, fragment| {
+                total
+                    .checked_add(fragment.len())
+                    .ok_or_else(|| "assembled Pixel Data frame length overflows usize".to_string())
+            })?;
+        let output_len = match self.lengths {
+            Some(lengths) => usize::try_from(lengths[frame_index]).map_err(|_| {
+                format!("Pixel Data frame {frame_index} length exceeds platform limits")
+            })?,
+            None => assembled_len,
+        };
+        if output_len == 0 {
+            return Err(format!("Pixel Data frame {frame_index} is empty"));
+        }
+        if output_len > assembled_len {
+            if end == start + 1 && output_len.checked_sub(assembled_len) == Some(8) {
+                return Err(format!(
+                    "Pixel Data frame {frame_index} Extended Offset Table Lengths entry includes the 8-byte Item header; DICOM requires only Frame payload bytes"
+                ));
+            }
+            return Err(format!(
+                "Pixel Data frame {frame_index} declares {output_len} bytes but only {assembled_len} are available"
+            ));
+        }
+        if output_len > self.max_frame_bytes {
+            return Err(format!(
+                "Pixel Data frame {frame_index} exceeds {} byte validation limit",
+                self.max_frame_bytes
+            ));
+        }
+        visit(EncapsulatedFrame {
+            index: frame_index,
+            fragments: &fragments[start..end],
+            len: output_len,
+        })
     }
-    visit(frame_index, start, end, output_len)
 }
 
 #[cfg(any(test, feature = "bench-internals"))]

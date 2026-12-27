@@ -21,7 +21,6 @@ fn deflate(native: &[u8]) -> Vec<u8> {
 }
 
 /// A grey `rows` x 6 Frame whose raw Deflate bit stream has the parity
-/// `odd`, with the stream and the Native bytes.
 fn stream(rows: u32, odd: bool) -> (Vec<u8>, Vec<u8>) {
     (0u8..=255)
         .map(|seed| {
@@ -66,7 +65,6 @@ fn even_streams_stand_alone_and_odd_streams_end_in_one_null_byte() {
     assert_conformant(&check_frame(&even, &grey(4)));
     let (odd, _) = stream(4, true);
     assert_conformant(&check_frame(&[odd.as_slice(), &[0]].concat(), &grey(4)));
-    // RGB and 16-bit Frames inflate to their Native length too.
     let rgb: Vec<u8> = (0..4 * 6 * 3).map(|index| index as u8).collect();
     let rgb_stream = deflate(&rgb);
     let padded = [rgb_stream.as_slice(), &vec![0; rgb_stream.len() % 2]].concat();
@@ -88,7 +86,7 @@ fn the_null_pad_follows_only_an_odd_stream_and_nothing_else_follows() {
     assert_violation(
         &check_frame(&odd, &grey(4)),
         &format!(
-            "its Deflate bit stream of {} bytes is followed by 0 byte(s) []; an odd-length stream is followed by a single trailing NULL byte, an even-length one by none (PS3.5 2026d A.4.13)",
+            "its Deflate bit stream of {} bytes is followed by 0 byte(s) []; an odd-length stream is followed by a single trailing NULL byte, an even-length one by none (PS3.5 2026e A.4.13)",
             odd.len()
         ),
     );
@@ -111,7 +109,7 @@ fn the_stream_inflates_to_exactly_the_native_frame() {
     let (even, _) = stream(4, false);
     assert_violation(
         &check_frame(&even, &grey(5)),
-        "inflates to 24 bytes, but its Native Frame of 5 Rows x 6 Columns x 1 Samples per Pixel x 1 Frame(s) at 8 Bits Allocated is 30 bytes (PS3.5 2026d A.4.13)",
+        "inflates to 24 bytes, but its Native Frame of 5 Rows x 6 Columns x 1 Samples per Pixel x 1 Frame(s) at 8 Bits Allocated is 30 bytes (PS3.5 2026e A.4.13)",
     );
     assert_violation(
         &check_frame(&even, &grey(2)),

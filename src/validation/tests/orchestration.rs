@@ -79,7 +79,6 @@ fn discovery_finds_each_file_set_root_in_its_one_walk() {
     // An entry named DICOMDIR that is not a regular file is a root too, so
     // the File-set check reports it.
     std::fs::create_dir(odd.join("DICOMDIR")).expect("create DICOMDIR directory");
-    // Neither a file of another name nor a lower-case one makes a root.
     std::fs::write(tmp.path().join("dicomdir"), b"not the File ID").expect("write");
     write_primitive_pixel_dicom(&tmp.path().join("image.dcm"), "1.2.840.10008.1.2.1", &[0]);
 
@@ -485,7 +484,7 @@ fn iod_validation_records_an_explicit_standard_edition() {
     assert!(check
         .command
         .windows(2)
-        .any(|pair| pair == ["--edition", "2026d"]));
+        .any(|pair| pair == ["--edition", "2026e"]));
 }
 
 #[test]
@@ -520,6 +519,21 @@ fn command_timeout_is_reported_as_failed_check() {
 
     assert_eq!(check.status, ValidationStatus::Failed);
     assert!(check.message.contains("timed out after 25ms"));
+}
+
+#[test]
+fn timeouts_are_named_in_whole_seconds_or_milliseconds() {
+    for (timeout, expected) in [
+        (Duration::ZERO, "0s"),
+        (Duration::from_micros(500), "0s"),
+        (Duration::from_millis(25), "25ms"),
+        (Duration::from_millis(999), "999ms"),
+        (Duration::from_secs(1), "1s"),
+        (Duration::from_millis(1500), "1500ms"),
+        (Duration::from_secs(60), "60s"),
+    ] {
+        assert_eq!(super::super::format_timeout(timeout), expected);
+    }
 }
 
 #[test]
@@ -646,4 +660,119 @@ fn validation_options_from_before_decoder_removal_still_deserialize() {
             ..ValidationOptions::default()
         }
     );
+}
+
+#[test]
+fn external_validators_run_in_report_order_with_their_own_arguments_and_verdicts() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let first = tmp.path().join("one.dcm");
+    let second = tmp.path().join("two.dcm");
+    std::fs::write(&first, b"not parsed without pixel checks").expect("write first");
+    std::fs::write(&second, b"not parsed without pixel checks").expect("write second");
+    let (one, two) = (first.display(), second.display());
+    // Each validator found exits 0 after printing an "Error" line.
+    let complaint = CommandOutcome {
+        return_code: Some(0),
+        elapsed_millis: 0,
+        success: true,
+        timed_out: false,
+        stdout: "Error - a complaint\n".to_string(),
+        stderr: String::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    };
+    let edition = crate::DICOM_EDITION;
+    let runner = FakeRunner::default()
+        .with_command("dciodvfy")
+        .with_command("dcentvfy")
+        .with_command("validate_iods")
+        .with_outcome(&format!("dciodvfy -new {one}"), complaint.clone())
+        .with_outcome(&format!("dcentvfy {one} {two}"), complaint.clone())
+        .with_outcome(
+            &format!("validate_iods --edition {edition} {one} {two}"),
+            complaint,
+        );
+
+    let report = validate_dicom_path_with_runner(
+        tmp.path(),
+        &ValidationOptions {
+            dcmvalidate_iod: Some(PathBuf::from("iod.xml")),
+            ..ValidationOptions::default()
+        },
+        &runner,
+    )
+    .expect("validation report");
+
+    let last_intrinsic = report
+        .checks
+        .iter()
+        .rposition(|check| check.execution.is_none())
+        .expect("intrinsic checks");
+    let external = report.checks[last_intrinsic + 1..]
+        .iter()
+        .map(|check| {
+            (
+                check.path.as_deref(),
+                check.command.join(" "),
+                check.status,
+                check.message.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    use ValidationStatus::{Failed, Passed};
+    assert_eq!(
+        external,
+        [
+            // dciodvfy and dcentvfy report defects as "Error" lines.
+            (
+                Some(first.as_path()),
+                format!("dciodvfy -new {one}"),
+                Failed,
+                "dciodvfy failed"
+            ),
+            (
+                Some(second.as_path()),
+                format!("dciodvfy -new {two}"),
+                Passed,
+                "dciodvfy passed"
+            ),
+            (
+                None,
+                format!("dcentvfy {one} {two}"),
+                Failed,
+                "dcentvfy failed"
+            ),
+            // validate_iods reports them by its exit status alone.
+            (
+                None,
+                format!("validate_iods --edition {edition} {one} {two}"),
+                Passed,
+                "validate_iods passed"
+            ),
+            // dcmvalidate was asked for, so its absence fails without strict.
+            (
+                Some(first.as_path()),
+                format!("dcmvalidate --iod iod.xml {one}"),
+                Failed,
+                "dcmvalidate not found"
+            ),
+            (
+                Some(second.as_path()),
+                format!("dcmvalidate --iod iod.xml {two}"),
+                Failed,
+                "dcmvalidate not found"
+            ),
+        ]
+    );
+    assert!(report.checks[last_intrinsic + 1..]
+        .iter()
+        .zip([
+            "dciodvfy",
+            "dciodvfy",
+            "dcentvfy",
+            "validate_iods",
+            "dcmvalidate",
+            "dcmvalidate"
+        ])
+        .all(|(check, name)| check.name == name));
 }

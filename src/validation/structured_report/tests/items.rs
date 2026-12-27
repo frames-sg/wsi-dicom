@@ -9,6 +9,7 @@ use dicom_object::InMemDicomObject;
 
 use super::fixtures::*;
 use super::{assert_fails, assert_passes};
+use crate::test_support::NoExternalTools;
 use crate::validation::structured_report::content_item_violations;
 
 /// Puts `element` into `item`, discarding the element it replaces.
@@ -83,7 +84,7 @@ fn each_measured_value_attribute_holds_a_single_value() {
         let object = measured(|value| drop_put(value, element));
         assert_fails(
             object,
-            &format!("{name}; only a single Value shall be present (PS3.3 2026d Table C.18.1-1)"),
+            &format!("{name}; only a single Value shall be present (PS3.3 2026e Table C.18.1-1)"),
         );
     }
 }
@@ -161,7 +162,7 @@ fn referenced_frame_numbers_count_from_one() {
     }));
     assert_fails(
         referenced(|sop| drop_put(sop, text(tags::REFERENCED_FRAME_NUMBER, VR::IS, "0"))),
-        "Referenced Frame Number (0008,1160) has Value 0; the first Frame shall be denoted as Frame number 1 (PS3.3 2026d Table C.18.4-1)",
+        "Referenced Frame Number (0008,1160) has Value 0; the first Frame shall be denoted as Frame number 1 (PS3.3 2026e Table C.18.4-1)",
     );
 }
 
@@ -205,7 +206,7 @@ fn graphic_data_has_the_points_of_its_graphic_type() {
     ));
     assert_fails(
         outline("POINT", &[5.0, 5.0, 6.0, 6.0]),
-        "Graphic Data (0070,0022) has 2 (column,row) pairs for Graphic Type (0070,0023) POINT, which is defined by exactly 1 (PS3.3 2026d C.18.6.1.2)",
+        "Graphic Data (0070,0022) has 2 (column,row) pairs for Graphic Type (0070,0023) POINT, which is defined by exactly 1 (PS3.3 2026e C.18.6.1.2)",
     );
     assert_fails(
         outline("POLYLINE", &[5.0, 5.0]),
@@ -225,7 +226,7 @@ fn graphic_data_has_the_points_of_its_graphic_type() {
 fn graphic_data_is_at_least_0_0() {
     assert_fails(
         outline("POLYLINE", &[-1.0, 5.0, 6.0, 6.0]),
-        "Graphic Data (0070,0022) has Value -1; the values must be within the range 0\\0 to Columns\\Rows (PS3.3 2026d Table C.18.6-1)",
+        "Graphic Data (0070,0022) has Value -1; the values must be within the range 0\\0 to Columns\\Rows (PS3.3 2026e Table C.18.6-1)",
     );
 }
 
@@ -261,13 +262,13 @@ fn a_polygon_closes_and_is_coplanar() {
     open[14] = 2.0;
     assert_fails(
         volume("POLYGON", &open),
-        "Graphic Data (0070,0022) of a POLYGON starts at [0.0, 0.0, 1.0] and ends at [0.0, 0.0, 2.0]; the first and last vertices shall be the same (PS3.3 2026d C.18.9.1.2)",
+        "Graphic Data (0070,0022) of a POLYGON starts at [0.0, 0.0, 1.0] and ends at [0.0, 0.0, 2.0]; the first and last vertices shall be the same (PS3.3 2026e C.18.9.1.2)",
     );
     let mut bent = square;
     bent[8] = 4.0;
     assert_fails(
         volume("POLYGON", &bent),
-        "off the plane of the others; the points shall be coplanar (PS3.3 2026d C.18.9.1.2)",
+        "off the plane of the others; the points shall be coplanar (PS3.3 2026e C.18.9.1.2)",
     );
 }
 
@@ -310,7 +311,7 @@ fn temporal_points_follow_the_temporal_range_type() {
     assert_passes(timed("MULTISEGMENT", "1\\2\\3\\4"));
     assert_fails(
         timed("SEGMENT", "1\\2\\3"),
-        "Referenced Time Offsets (0040,A138) has 3 Values for Temporal Range Type (0040,A130) SEGMENT, which is defined by exactly 2 temporal points (PS3.3 2026d C.18.7.1.1)",
+        "Referenced Time Offsets (0040,A138) has 3 Values for Temporal Range Type (0040,A130) SEGMENT, which is defined by exactly 2 temporal points (PS3.3 2026e C.18.7.1.1)",
     );
     assert_fails(timed("MULTISEGMENT", "1\\2\\3"), "two per segment");
 }
@@ -412,7 +413,7 @@ fn table_rows_columns_and_cells_are_sorted_and_within_the_table() {
         columns(),
         cells(),
     ));
-    assert!(unsorted.contains("Table Row Definition Sequence (0040,A806) has Table Row Number (0040,A804) Values [2, 1]; Items of this Sequence shall be sorted by Table Row Number (0040,A804) (PS3.3 2026d Table C.18.10-1)"), "{unsorted}");
+    assert!(unsorted.contains("Table Row Definition Sequence (0040,A806) has Table Row Number (0040,A804) Values [2, 1]; Items of this Sequence shall be sorted by Table Row Number (0040,A804) (PS3.3 2026e Table C.18.10-1)"), "{unsorted}");
     let unsorted = violations(table(
         rows(),
         columns().into_iter().rev().collect(),
@@ -519,25 +520,6 @@ fn record_violations_are_bounded() {
     assert_eq!(violations[50], "and 10 more Content Item violations");
 }
 
-/// No external validator: the report holds the crate's own checks alone.
-struct NoTools;
-
-impl crate::validation::ValidationCommandRunner for NoTools {
-    fn find_command(&self, _name: &str) -> Option<std::path::PathBuf> {
-        None
-    }
-
-    fn run(
-        &self,
-        _program: &std::path::Path,
-        _args: &[std::ffi::OsString],
-        _timeout: std::time::Duration,
-        _max_output_bytes: usize,
-    ) -> Result<crate::validation::CommandOutcome, std::io::Error> {
-        Err(std::io::Error::other("no external validator"))
-    }
-}
-
 /// Content Item Values that identify are withheld from every message by
 /// Value Type and Concept (PS3.15 E.3.4): TEXT, PNAME and DATETIME Values,
 /// and the measured value of a NUM and the code of a CODE whose Concepts
@@ -612,7 +594,7 @@ fn identifying_content_item_values_are_withheld_from_every_message() {
     let report = crate::validation::validate_dicom_path_with_runner(
         &path,
         &crate::validation::ValidationOptions::default(),
-        &NoTools,
+        &NoExternalTools,
     )
     .unwrap();
     let json = serde_json::to_string(&report).unwrap();

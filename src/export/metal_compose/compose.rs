@@ -2,7 +2,7 @@ use super::addressing::{ComposeAddressPlan, ComposeAddressWidth};
 use super::types::{MetalComposeStripsParams, MetalComposeTileRequest, PackedMetalStrips};
 use super::{metal_profile_stages_enabled, MetalStripComposer};
 use crate::encode::PendingDicomJ2kMetalTileBatch;
-use crate::error::Error;
+use crate::error::{allocation_error, Error};
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
@@ -10,9 +10,7 @@ use objc2_metal::{
     MTLResource,
 };
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(super) struct MetalComposeTileDispatch {
-    pub(super) request: MetalComposeTileRequest,
     pub(super) params: MetalComposeStripsParams,
     pub(super) output: crate::metal_interop::FreshMetalImageOutput,
 }
@@ -60,9 +58,9 @@ impl MetalStripComposer {
         let mut address_plans = Vec::new();
         address_plans
             .try_reserve_exact(requests.len())
-            .map_err(|_| Error::Unsupported {
-                reason: "Metal compose address-plan batch exceeds available memory".into(),
-            })?;
+            .map_err(allocation_error(
+                "Metal compose address-plan batch exceeds available memory",
+            ))?;
         for request in requests {
             address_plans.push(ComposeAddressPlan::new(
                 *request,
@@ -83,13 +81,13 @@ impl MetalStripComposer {
         let mut dispatches = Vec::new();
         dispatches
             .try_reserve_exact(address_plans.len())
-            .map_err(|_| Error::Unsupported {
-                reason: "Metal compose dispatch batch exceeds available memory".into(),
-            })?;
+            .map_err(allocation_error(
+                "Metal compose dispatch batch exceeds available memory",
+            ))?;
         for plan in address_plans {
             let output_layout = j2k_metal_support::MetalImageLayout::new(
                 0,
-                (plan.request.output_width, plan.request.output_height),
+                (plan.params.output_width, plan.params.output_height),
                 plan.dst_stride,
                 packed.format,
             )
@@ -105,7 +103,6 @@ impl MetalStripComposer {
                 crate::metal_interop::support_error("Metal composed tile allocation", source)
             })?;
             dispatches.push(MetalComposeTileDispatch {
-                request: plan.request,
                 params: plan.params,
                 output,
             });
@@ -135,10 +132,7 @@ impl MetalStripComposer {
             j2k_metal_support::dispatch_2d_pipeline(
                 &encoder,
                 pipeline,
-                (
-                    dispatch.request.output_width,
-                    dispatch.request.output_height,
-                ),
+                (dispatch.params.output_width, dispatch.params.output_height),
             );
         }
         encoder.endEncoding();

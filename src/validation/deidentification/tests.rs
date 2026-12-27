@@ -209,7 +209,7 @@ fn a_method_must_be_named_by_code_or_text() {
         text(
             tags::DEIDENTIFICATION_METHOD,
             VR::LO,
-            "PS3.15 2026d Basic Profile",
+            "PS3.15 2026e Basic Profile",
         ),
     );
     let result = check(described);
@@ -227,6 +227,40 @@ fn a_code_outside_cid_7050_alone_names_no_method() {
         ),
     );
     assert_fails(&check(data_set), "E.1.1 requires one or both");
+}
+
+/// A code outside CID 7050 is named by its identifier, whichever of Code
+/// Value, Long Code Value and URN Code Value carries it.
+#[test]
+fn a_code_outside_cid_7050_is_named_by_its_identifier_in_any_code_value_attribute() {
+    let long_coded = item(vec![
+        text(
+            tags::LONG_CODE_VALUE,
+            VR::UC,
+            "SITE-METHOD-OF-MORE-THAN-16-CHARACTERS",
+        ),
+        text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "99LOCAL"),
+        text(tags::CODE_MEANING, VR::LO, "Site method"),
+    ]);
+    let data_set = with(
+        deidentified(&[BASIC]),
+        sequence(
+            tags::DEIDENTIFICATION_METHOD_CODE_SEQUENCE,
+            vec![
+                code(BASIC, "DCM", "Basic Application Confidentiality Profile"),
+                long_coded,
+            ],
+        ),
+    );
+    let result = check(data_set);
+    assert_passes(&result);
+    assert!(
+        result.message.contains(
+            "(SITE-METHOD-OF-MORE-THAN-16-CHARACTERS, 99LOCAL, \"Site method\") outside CID 7050"
+        ),
+        "{}",
+        result.message
+    );
 }
 
 #[test]
@@ -461,6 +495,78 @@ fn clean_structured_content_removes_specimen_identifier_items() {
         &check(data_set),
         "Content Item (121041, DCM, \"Specimen Identifier\") TEXT is present; Table E.3.4-1 action X",
     );
+}
+
+/// A Concept Name is the code it names whichever of Code Value, Long Code
+/// Value and URN Code Value carries its identifier: which of them should is
+/// the IOD checks' finding (PS3.3 8.1), and the identifying Content Item
+/// stays one.
+#[test]
+fn an_identifying_content_item_is_recognised_in_any_code_value_attribute() {
+    for (identifier, vr) in [
+        (tags::LONG_CODE_VALUE, VR::UC),
+        (tags::URN_CODE_VALUE, VR::UR),
+    ] {
+        let concept = item(vec![
+            text(identifier, vr, "121041"),
+            text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "DCM"),
+            text(tags::CODE_MEANING, VR::LO, "Specimen Identifier"),
+        ]);
+        let specimen_identifier = item(vec![
+            text(tags::VALUE_TYPE, VR::CS, "TEXT"),
+            sequence(tags::CONCEPT_NAME_CODE_SEQUENCE, vec![concept]),
+            text(tags::TEXT_VALUE, VR::UT, "S26-1234 A1"),
+        ]);
+        let data_set = with_preparation(
+            &[BASIC, CLEAN_STRUCTURED],
+            vec![preparation_step(vec![specimen_identifier])],
+        );
+        let result = check(data_set);
+        assert_fails(
+            &result,
+            "Content Item (121041, DCM, \"Specimen Identifier\") TEXT is present; Table E.3.4-1 action X",
+        );
+        // The step holds the Item, so nothing says that it lacks one.
+        assert!(
+            !result.message.contains("lack a (121041, DCM"),
+            "{identifier}: {}",
+            result.message
+        );
+    }
+}
+
+/// Messages withhold the Value of a Content Item Table E.3.4-1 removes
+/// whichever Attribute carries its Concept Name's identifier.
+#[test]
+fn a_removed_content_item_is_withheld_in_any_code_value_attribute() {
+    use crate::validation::disclosure::withholds_item_content;
+    // Subject Sex (121032, DCM) CODE is removed (X); Finding (121071, DCM) is not.
+    let subject = |identifier: Tag, vr: VR, value: &str| {
+        item(vec![
+            text(tags::VALUE_TYPE, VR::CS, "CODE"),
+            sequence(
+                tags::CONCEPT_NAME_CODE_SEQUENCE,
+                vec![item(vec![
+                    text(identifier, vr, value),
+                    text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "DCM"),
+                ])],
+            ),
+        ])
+    };
+    for (identifier, vr) in [
+        (tags::CODE_VALUE, VR::SH),
+        (tags::LONG_CODE_VALUE, VR::UC),
+        (tags::URN_CODE_VALUE, VR::UR),
+    ] {
+        assert!(
+            withholds_item_content(&subject(identifier, vr, "121032")),
+            "{identifier}"
+        );
+        assert!(
+            !withholds_item_content(&subject(identifier, vr, "121071")),
+            "{identifier}"
+        );
+    }
 }
 
 #[test]
@@ -947,6 +1053,5 @@ fn a_directory_record_is_held_to_the_values_the_profile_removes() {
         &held(&described, &[BASIC]),
         "ROOT/DICOMDIR STUDY record at byte 412 > StudyDescription (0008,1030) is present; Table E.1-1 action X",
     );
-    // Clean Descriptors cleans it instead.
     assert_passes(&held(&described, &[BASIC, CLEAN_DESCRIPTORS]));
 }

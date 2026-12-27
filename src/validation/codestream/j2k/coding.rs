@@ -14,15 +14,8 @@ impl Context<'_, '_, '_> {
         let mut reader = Reader::new(payload);
         match marker {
             COD => {
-                let parsed = (|| {
-                    reader.u8()?;
-                    let progression = reader.u8()?;
-                    reader.u16()?;
-                    let transform = reader.u8()?;
-                    Some((progression, transform, CodingStyle::parse(&mut reader)?))
-                })();
                 let location = place.at("COD");
-                match parsed {
+                match parse_cod(&mut reader) {
                     Some((progression, multiple_component, style)) => {
                         self.check_style(location, &style, None);
                         self.check_progression(location, progression);
@@ -178,11 +171,21 @@ impl Context<'_, '_, '_> {
     }
 }
 
+/// The COD parameters: the SGcod progression order and multiple component
+/// transformation, then the SPcod coding style (ISO/IEC 15444-1 A.6.1).
+pub(super) fn parse_cod(reader: &mut Reader<'_>) -> Option<(u8, u8, CodingStyle)> {
+    reader.u8()?;
+    let progression = reader.u8()?;
+    reader.u16()?;
+    let multiple_component = reader.u8()?;
+    Some((progression, multiple_component, CodingStyle::parse(reader)?))
+}
+
 /// The SPcod / SPcoc parameters (ISO/IEC 15444-1 Table A.15).
-struct CodingStyle {
+pub(super) struct CodingStyle {
     levels: u8,
     block_style: u8,
-    transform: u8,
+    pub(super) transform: u8,
 }
 
 impl CodingStyle {

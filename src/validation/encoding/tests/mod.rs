@@ -37,7 +37,6 @@ fn long(vr: &[u8; 2]) -> bool {
     ) || dicom_core::VR::from_binary(*vr).is_none()
 }
 
-/// Writes Data Set bytes as one Transfer Syntax encodes them.
 #[derive(Clone, Default)]
 struct Stream {
     implicit: bool,
@@ -91,7 +90,6 @@ impl Stream {
         self.u16(group).u16(element)
     }
 
-    /// An element header with `length`, which may be Undefined Length.
     fn header(&mut self, tag: (u16, u16), vr: &[u8; 2], length: u32) -> &mut Self {
         self.tag(tag);
         if self.implicit {
@@ -134,7 +132,6 @@ impl Stream {
         self.tag((0xFFFE, 0xE0DD)).u32(0)
     }
 
-    /// A Sequence of Undefined Length holding `items` of Undefined Length.
     fn sequence(&mut self, tag: (u16, u16), items: &[Stream]) -> &mut Self {
         self.header(tag, b"SQ", u32::MAX);
         for item in items {
@@ -143,7 +140,6 @@ impl Stream {
         self.sequence_end()
     }
 
-    /// A Sequence of Explicit Length holding `items` of Explicit Length.
     fn defined_sequence(&mut self, tag: (u16, u16), items: &[Stream]) -> &mut Self {
         let content: usize = items.iter().map(|item| 8 + item.bytes.len()).sum();
         self.header(tag, b"SQ", content as u32);

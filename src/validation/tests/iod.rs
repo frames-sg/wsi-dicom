@@ -541,7 +541,7 @@ fn violation_messages_are_bounded() {
     );
     assert_eq!(check.status, ValidationStatus::Failed);
     assert!(check.message.starts_with(&format!(
-        "DICOM PS3.5 2026d 6.2 and 7.1: {frame_count} violations: "
+        "DICOM PS3.5 2026e 6.2 and 7.1: {frame_count} violations: "
     )));
     assert!(check
         .message
@@ -773,7 +773,7 @@ fn jpip_referenced_files_are_not_ps3_10_media() {
         assert!(
             file_meta.status == ValidationStatus::Failed
                 && file_meta.message.contains(&format!(
-                    "Transfer Syntax UID (0002,0010) \"{syntax}\" is a JPIP Referenced Transfer Syntax, which shall not be used for PS3.10 media storage (PS3.5 2026d 10.8"
+                    "Transfer Syntax UID (0002,0010) \"{syntax}\" is a JPIP Referenced Transfer Syntax, which shall not be used for PS3.10 media storage (PS3.5 2026e 10.8"
                 )),
             "{}",
             file_meta.message
@@ -877,10 +877,8 @@ fn requirement_catalog_names_only_emitted_rules_and_unchecked_statements_only_fa
         level_filter: None,
     })
     .unwrap();
-    // An object of each other IOD, for the checks that hold only theirs.
     pathology::write_fixtures(&output);
     structured_report::write_documents(&output);
-    // A File-set, for the File-set check.
     crate::validation::file_set::tests::write_empty_file_set(&output.join("FILESET"));
     let emitted: BTreeSet<String> = [ValidationProfile::General, ValidationProfile::Core]
         .into_iter()
@@ -1387,7 +1385,6 @@ fn a_private_functional_group_may_not_replicate_a_standard_one() {
             "Shared Functional Groups Sequence[1] > (0009,1001) (Private Creator \"ACME PRIVATE\")[1] > Pixel Spacing (0028,0030): a Private Functional Group replicates an Attribute of the Pixel Measures Functional Group Macro, which it may not (PS3.3 {edition} C.7.6.16.1.1)"
         ),
     );
-    // Private Attributes alone replicate nothing.
     let path = with_private_group(
         tmp.path(),
         "private-only",
@@ -1438,7 +1435,6 @@ fn the_catalog_reports_each_statement_s_strength() {
         .filter(|entry| entry.strength == RequirementStrength::Should)
         .collect();
     assert_eq!(recommendations.len(), 60);
-    // No recommendation is a normative sentence.
     assert!(recommendations
         .iter()
         .all(|entry| !entry.text.contains("shall")));

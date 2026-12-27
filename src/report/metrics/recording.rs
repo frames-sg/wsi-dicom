@@ -428,12 +428,7 @@ impl ExportMetrics {
 
     /// Ratio of summed GPU encode hardware time to observed GPU encode wall time.
     pub fn gpu_encode_effective_parallelism(&self) -> f64 {
-        if self.gpu_encode.gpu_encode_wall_micros == 0 {
-            0.0
-        } else {
-            self.gpu_encode.gpu_encode_hardware_micros as f64
-                / self.gpu_encode.gpu_encode_wall_micros as f64
-        }
+        self.gpu_encode.effective_parallelism()
     }
 }
 

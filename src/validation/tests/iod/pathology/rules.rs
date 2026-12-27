@@ -159,7 +159,6 @@ fn every_shared_rule_passes_every_valid_fixture_and_runs_where_the_catalog_says(
             }
         }
     }
-    // Each fixture as a set of its own: each set rule compares it and passes.
     for (name, build) in FIXTURES {
         let set = tmp.path().join(format!("{name}-set"));
         std::fs::create_dir(&set).unwrap();

@@ -194,7 +194,7 @@ fn shipped_binary_rejects_an_unknown_convention_profile() {
         .expect("execute validate");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("ihe-dpia-draft-jpeg"), "{stderr}");
+    assert!(stderr.contains("ihe-dpia-jpeg"), "{stderr}");
 }
 
 #[test]

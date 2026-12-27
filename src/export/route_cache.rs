@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
 
+use super::transaction::{open_regular_file, write_file_atomically};
+use crate::bounded_read::read_at_most;
+use crate::error::{allocation_error, io_error};
 use crate::routing::transfer_syntax_from_uid;
 use crate::{Error, TransferSyntax};
 
@@ -200,9 +202,9 @@ pub(super) fn load_persistent_auto_metal_input_route_cache_from_path(
         ensure_route_cache_entry_limit(entries.len())?;
         loaded_entries
             .try_reserve(entries.len())
-            .map_err(|_| Error::Unsupported {
-                reason: "auto route cache entry index exceeds available memory".into(),
-            })?;
+            .map_err(allocation_error(
+                "auto route cache entry index exceeds available memory",
+            ))?;
         for entry in entries {
             let Some(route) = entry
                 .route
@@ -270,10 +272,7 @@ pub(super) fn flush_persistent_auto_metal_input_route_cache_to_path(
 
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|source| Error::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
+            fs::create_dir_all(parent).map_err(io_error(parent))?;
         }
     }
 
@@ -321,7 +320,7 @@ pub(super) fn flush_persistent_auto_metal_input_route_cache_to_path(
             ),
         });
     }
-    atomic_write_route_cache(&path, &bytes)?;
+    write_file_atomically(&path, ".wsi-dicom-route-cache-", &bytes)?;
 
     cache.loaded_path = Some(path);
     cache.dirty = false;
@@ -346,94 +345,18 @@ fn reject_symlink_route_cache_path(path: &Path) -> Result<(), Error> {
     }
 }
 
-fn atomic_write_route_cache(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".wsi-dicom-route-cache-")
-        .tempfile_in(parent)
-        .map_err(|source| Error::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    temporary.write_all(bytes).map_err(|source| Error::Io {
-        path: temporary.path().to_path_buf(),
-        source,
-    })?;
-    temporary.flush().map_err(|source| Error::Io {
-        path: temporary.path().to_path_buf(),
-        source,
-    })?;
-    temporary.as_file().sync_all().map_err(|source| Error::Io {
-        path: temporary.path().to_path_buf(),
-        source,
-    })?;
-    temporary.persist(path).map_err(|error| Error::Io {
-        path: path.to_path_buf(),
-        source: error.error,
-    })?;
-    #[cfg(unix)]
-    fs::File::open(parent)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|source| Error::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    Ok(())
-}
-
 fn read_route_cache_file_capped(path: &Path) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-
-    let path_metadata = fs::symlink_metadata(path)?;
-    if path_metadata.file_type().is_symlink() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "auto route cache must not be a symbolic link",
-        ));
-    }
-    if !path_metadata.file_type().is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "auto route cache must be a regular file",
-        ));
-    }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    configure_route_cache_no_follow(&mut options);
-    let file = options.open(path)?;
-    if !file.metadata()?.file_type().is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "auto route cache changed to a non-regular file",
-        ));
-    }
-    let mut limited = file.take(ROUTE_CACHE_JSON_MAX_BYTES.saturating_add(1));
-    let mut bytes = Vec::new();
-    limited.read_to_end(&mut bytes)?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > ROUTE_CACHE_JSON_MAX_BYTES {
-        return Err(std::io::Error::new(
+    let (file, _) = open_regular_file(path, fs::OpenOptions::new().read(true), "auto route cache")?;
+    read_at_most(file, ROUTE_CACHE_JSON_MAX_BYTES)?.ok_or_else(|| {
+        std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!(
                 "auto route cache exceeds {} byte limit",
                 ROUTE_CACHE_JSON_MAX_BYTES
             ),
-        ));
-    }
-    Ok(bytes)
+        )
+    })
 }
-
-#[cfg(unix)]
-fn configure_route_cache_no_follow(options: &mut fs::OpenOptions) {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
-}
-
-#[cfg(not(unix))]
-fn configure_route_cache_no_follow(_options: &mut fs::OpenOptions) {}
 
 #[cfg(test)]
 mod tests {

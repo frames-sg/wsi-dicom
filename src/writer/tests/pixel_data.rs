@@ -244,8 +244,7 @@ fn background_spool_output_matches_direct_streaming_under_backpressure() {
     let direct = write(&tmp.path().join("direct.dcm"), &mut |writer| {
         frames.iter().try_for_each(|frame| writer.push_frame(frame))
     });
-    let mut spool =
-        BackgroundPixelDataSpool::create(tmp.path().join("frames.bin"), frames.len()).unwrap();
+    let mut spool = BackgroundPixelDataSpool::create(tmp.path().join("frames.bin")).unwrap();
     for frame in &frames {
         spool.push_owned_frame(frame.clone()).unwrap();
     }
@@ -261,7 +260,7 @@ fn background_spool_output_matches_direct_streaming_under_backpressure() {
 #[test]
 fn dropping_a_background_spool_removes_its_files() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut spool = BackgroundPixelDataSpool::create(tmp.path().join("frames.bin"), 4).unwrap();
+    let mut spool = BackgroundPixelDataSpool::create(tmp.path().join("frames.bin")).unwrap();
     spool.push_owned_frame(vec![1, 2, 3]).unwrap();
     drop(spool);
     let leftovers: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
@@ -274,7 +273,7 @@ fn dropping_a_background_spool_removes_its_files() {
 #[test]
 fn pixel_data_spool_records_padded_extended_offsets_and_raw_lengths() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut spool = super::PixelDataSpool::create(tmp.path().join("frames.bin"), 2).unwrap();
+    let mut spool = super::PixelDataSpool::create(tmp.path().join("frames.bin")).unwrap();
 
     spool.push_frame(&[1, 2, 3]).unwrap();
     spool.push_frame(&[4, 5]).unwrap();
@@ -303,8 +302,7 @@ fn streamed_pixel_data_writer_matches_spooled_output_and_patches_offset_tables()
         .collect::<Vec<_>>();
     let offsets = super::pixel_data_offsets_from_lengths(&lengths).unwrap();
 
-    let mut spool =
-        super::PixelDataSpool::create(tmp.path().join("frames.bin"), frames.len()).unwrap();
+    let mut spool = super::PixelDataSpool::create(tmp.path().join("frames.bin")).unwrap();
     for frame in &frames {
         spool.push_frame(frame).unwrap();
     }
@@ -562,5 +560,140 @@ fn streamed_pixel_data_writer_rejects_declared_frame_length_mismatches() {
         assert!(error.to_string().contains("declared frame length"));
         assert!(!path.exists());
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+}
+
+/// The Data Set the streamed writer is given, as dicom-rs holds it whole:
+/// with the Per-Frame Functional Groups of the grid frames in `written`
+/// and, for more than one Frame, the Extended Offset Tables of `lengths`.
+fn whole_data_set(written: &[u32], sparse: bool, lengths: &[u64]) -> InMemDicomObject {
+    let metadata = DicomMetadata::research_placeholder();
+    let icc_profile = synthetic_srgb_icc_profile().unwrap();
+    let mut params = sample_dicom_object_params(&metadata, Some(&icc_profile));
+    params.frame_count = u32::try_from(written.len()).unwrap();
+    params.sparse = sparse;
+    let (grid, (row_spacing_mm, column_spacing_mm)) =
+        (params.frame_grid, params.pixel_spacing_mm.unwrap());
+    let mut object = build_dicom_object(params).unwrap();
+    let every = per_frame_items(6, grid, row_spacing_mm, column_spacing_mm).unwrap();
+    let items: Vec<InMemDicomObject> = written
+        .iter()
+        .map(|index| every[*index as usize].clone())
+        .collect();
+    object.put(DataElement::new(
+        tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+        VR::SQ,
+        dicom_core::value::DataSetSequence::from(items),
+    ));
+    if lengths.len() > 1 {
+        let offsets = super::pixel_data_offsets_from_lengths(lengths).unwrap();
+        for (tag, values) in [
+            (tags::EXTENDED_OFFSET_TABLE, offsets),
+            (tags::EXTENDED_OFFSET_TABLE_LENGTHS, lengths.to_vec()),
+        ] {
+            object.put(DataElement::new(
+                tag,
+                VR::OV,
+                PrimitiveValue::U64(values.into()),
+            ));
+        }
+    }
+    object
+}
+
+/// The elements the streamed writer encodes itself (the Per-Frame Functional
+/// Groups Sequence, the Extended Offset Tables and the encapsulated Pixel
+/// Data) are, byte for byte, what dicom-rs writes for the same Data Set held
+/// whole: full and sparse grids, odd and even Frame lengths, and the Basic
+/// Offset Table of a single Frame.
+#[test]
+fn streamed_file_is_byte_identical_to_the_data_set_written_whole() {
+    let frames: [&[u8]; 6] = [
+        &[1, 2, 3],
+        &[4, 5],
+        &[6],
+        &[12; 2],
+        &[7, 8, 9, 10],
+        &[11; 301],
+    ];
+    for (case, written, sparse) in [
+        ("full", vec![0u32, 1, 2, 3, 4, 5], false),
+        ("sparse", vec![0, 2, 5], true),
+        ("single", vec![4], true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let frames: Vec<&[u8]> = written
+            .iter()
+            .map(|index| frames[*index as usize])
+            .collect();
+        let lengths: Vec<u64> = frames.iter().map(|frame| frame.len() as u64).collect();
+        let whole = whole_data_set(&written, sparse, &lengths);
+        let grid = super::FrameGrid {
+            frame_columns: 512,
+            frame_rows: 512,
+            matrix_columns: 1024,
+            matrix_rows: 1536,
+        };
+        let mut plan = super::PerFrameFunctionalGroupsPlan::new(6, grid, 0.0005, 0.0005).unwrap();
+        if sparse {
+            plan = plan.with_frame_indices(written.clone()).unwrap();
+        }
+
+        let streamed_path = tmp.path().join("streamed.dcm");
+        super::write_dicom_object_with_streamed_pixel_data(
+            &streamed_path,
+            super::StreamedDicomWritePlan {
+                object: whole.clone(),
+                meta: sample_file_meta(),
+                overwrite: false,
+                per_frame_plan: plan,
+                max_instance_metadata_bytes: u64::MAX,
+                frame_count: frames.len(),
+                deferred_lossy_compression: None,
+            },
+            |writer| frames.iter().try_for_each(|frame| writer.push_frame(frame)),
+        )
+        .unwrap();
+
+        let whole_path = tmp.path().join("whole.dcm");
+        if let [frame] = frames.as_slice() {
+            crate::writer::write_single_frame_dicom_object(
+                &whole_path,
+                whole,
+                sample_file_meta(),
+                false,
+                frame,
+            )
+            .unwrap();
+        } else {
+            write_dicom_object_with_pixel_data(
+                &whole_path,
+                whole,
+                sample_file_meta(),
+                false,
+                |file| {
+                    write_encapsulated_pixel_data_from_frames(file, &lengths, |index, output| {
+                        output.write_all(frames[index])
+                    })
+                },
+            )
+            .unwrap();
+        }
+
+        let streamed = std::fs::read(streamed_path).unwrap();
+        let whole = std::fs::read(whole_path).unwrap();
+        assert!(streamed == whole, "{case}: the streamed bytes differ");
+        // The file reads back with the Frames as written, padded to even.
+        let read = dicom_object::open_file(tmp.path().join("streamed.dcm")).unwrap();
+        let fragments = read
+            .element(tags::PIXEL_DATA)
+            .unwrap()
+            .value()
+            .fragments()
+            .unwrap();
+        for (fragment, frame) in fragments.iter().zip(&frames) {
+            assert_eq!(&fragment[..frame.len()], *frame, "{case}");
+            assert_eq!(fragment.len(), frame.len() + frame.len() % 2, "{case}");
+        }
     }
 }

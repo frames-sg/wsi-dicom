@@ -10,7 +10,10 @@ use dicom_dictionary_std::tags;
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
 use super::super::pixel_structure::{is_padded_length, NativeFrame};
+use super::fields::optional_u64 as integer;
 use super::nested::Nested;
+use super::PARAMETRIC_MAP;
+use crate::validation::image_semantics::PALETTE;
 use crate::validation::iod::{dicom_edition, EDITION};
 use crate::validation::iod::{integer_value, items};
 
@@ -102,7 +105,7 @@ fn top_level_palette(
     single_sample: bool,
     violations: &mut Vec<String>,
 ) {
-    if COLORS
+    if PALETTE
         .iter()
         .all(|(_, descriptor, _, _)| object.get(*descriptor).is_none())
     {
@@ -114,7 +117,7 @@ fn top_level_palette(
             "{label} are present, but Samples per Pixel is not 1; Palette Color Lookup Tables are used only with a single sample per pixel (PS3.3 {EDITION} C.7.6.3.1.6 and C.7.9.2)"
         ));
     }
-    let entry_bits = (iod == "A.75").then_some(16);
+    let entry_bits = (iod == PARAMETRIC_MAP).then_some(16);
     palette_lookup_tables(object, &label, entry_bits, violations);
 }
 
@@ -304,27 +307,6 @@ fn icon_pixel_data(icon: &InMemDicomObject, label: &dyn Display, violations: &mu
     }
 }
 
-const COLORS: [(&str, Tag, Tag, Tag); 3] = [
-    (
-        "Red",
-        tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
-        tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
-        tags::SEGMENTED_RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
-    ),
-    (
-        "Green",
-        tags::GREEN_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
-        tags::GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA,
-        tags::SEGMENTED_GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA,
-    ),
-    (
-        "Blue",
-        tags::BLUE_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
-        tags::BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA,
-        tags::SEGMENTED_BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA,
-    ),
-];
-
 /// PS3.3 C.7.6.3.1.5 descriptors and the tables they describe, plain
 /// (C.7.6.3.1.6) or segmented (C.7.9.2). `entry_bits` is the third Value the
 /// enclosing Module requires, if it narrows "8 or 16".
@@ -335,7 +317,7 @@ fn palette_lookup_tables(
     violations: &mut Vec<String>,
 ) {
     const CITATION: &str = concat!("PS3.3 ", dicom_edition!(), " C.7.6.3.1.5");
-    let descriptors: Vec<(&str, [u16; 3], Tag, Tag)> = COLORS
+    let descriptors: Vec<(&str, [u16; 3], Tag, Tag)> = PALETTE
         .iter()
         .filter_map(|(color, descriptor, data, segmented)| {
             descriptor_values(item, *descriptor).map(|values| (*color, values, *data, *segmented))
@@ -343,7 +325,7 @@ fn palette_lookup_tables(
         .collect();
     // An absent or malformed descriptor is a presence or VM violation the
     // IOD checks report; comparing the others would repeat it.
-    if descriptors.len() != COLORS.len() {
+    if descriptors.len() != PALETTE.len() {
         return;
     }
     for (position, name) in [(0, "first"), (1, "second"), (2, "third")] {
@@ -560,10 +542,6 @@ fn binary(item: &InMemDicomObject, tag: Tag) -> Option<Vec<u8>> {
         .to_bytes()
         .ok()
         .map(std::borrow::Cow::into_owned)
-}
-
-fn integer(item: &InMemDicomObject, tag: Tag) -> Option<u64> {
-    item.get(tag)?.to_int::<u64>().ok()
 }
 
 fn text(item: &InMemDicomObject, tag: Tag) -> Option<String> {

@@ -374,3 +374,87 @@ fn normalize_icc_profile_creation_datetime(profile: &mut [u8]) {
         created_at.fill(0);
     }
 }
+
+/// A source whose whole-level layout reports a zero virtual tile size.
+struct ZeroVirtualTileSource {
+    dataset: wsi_rs::Dataset,
+}
+
+impl wsi_rs::SlideReader for ZeroVirtualTileSource {
+    fn dataset(&self) -> &wsi_rs::Dataset {
+        &self.dataset
+    }
+
+    fn read_tile_cpu(
+        &self,
+        _request: &wsi_rs::TileRequest,
+    ) -> Result<wsi_rs::CpuTile, wsi_rs::WsiError> {
+        wsi_rs::CpuTile::from_u8_interleaved(1, 1, 3, wsi_rs::ColorSpace::Rgb, vec![1, 2, 3])
+    }
+
+    fn read_associated(&self, name: &str) -> Result<wsi_rs::CpuTile, wsi_rs::WsiError> {
+        Err(wsi_rs::WsiError::AssociatedImageNotFound(name.into()))
+    }
+}
+
+#[test]
+fn icc_preflight_refuses_a_whole_level_source_with_a_zero_virtual_tile_size() {
+    for (virtual_tile_width, virtual_tile_height) in [(0, 0), (0, 4), (4, 0)] {
+        let level = || {
+            wsi_rs::Level::new(
+                (8, 8),
+                1.0,
+                wsi_rs::TileLayout::WholeLevel {
+                    width: 8,
+                    height: 8,
+                    virtual_tile_width,
+                    virtual_tile_height,
+                },
+            )
+        };
+        let dataset = wsi_rs::Dataset::new(
+            wsi_rs::DatasetId::new(1),
+            vec![wsi_rs::Scene::new(
+                "scene-0",
+                vec![wsi_rs::Series::new(
+                    "series-0",
+                    wsi_rs::AxesShape::new(1, 1, 1),
+                    vec![level()],
+                    wsi_rs::SampleType::Uint8,
+                    vec![wsi_rs::ChannelInfo::new()],
+                )],
+            )],
+        );
+        let slide =
+            Slide::from_source_with_cache_bytes(Box::new(ZeroVirtualTileSource { dataset }), 0);
+        let output = tempfile::tempdir().unwrap();
+        let request = ExportRequest::new(
+            PathBuf::from("synthetic-zero-virtual-tile"),
+            output.path().to_path_buf(),
+            ExportOptions::default(),
+            ColorManagement::SourceOrSrgb,
+            MetadataSource::ResearchPlaceholder,
+        )
+        .unwrap();
+        let metadata = request.metadata.resolve().unwrap();
+
+        let Err(error) = crate::export::icc_profile::resolve_icc_profile(
+            &slide,
+            &request,
+            &metadata,
+            InstanceCoordinate::new(0, 0, 0, 0, 0, 0),
+            &level(),
+            PixelProfile::rgb(8),
+        ) else {
+            panic!("a {virtual_tile_width}x{virtual_tile_height} virtual tile size was accepted");
+        };
+        assert!(
+            matches!(
+                &error,
+                Error::Unsupported { reason }
+                    if reason == "ICC profile sampling requires nonzero WholeLevel virtual tile geometry"
+            ),
+            "{error}"
+        );
+    }
+}

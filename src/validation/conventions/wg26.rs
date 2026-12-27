@@ -8,11 +8,18 @@ use std::collections::BTreeSet;
 use dicom_dictionary_std::{tags, uids};
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
-use super::facts::{describe_code, is_code, text, volume_layers, Facts, Kind, SetIndex};
-use super::specimen::{specimens, EMBEDDING_MEDIUM, STAINING, TISSUE_FIXATIVE, USING_SUBSTANCE};
-use super::{advisory, check, ConventionEntry, ConventionProfile, Out, Subject, Violations};
-use crate::validation::disclosure::{difference, shown, shown_all, shown_or};
-use crate::validation::iod::{integer_value, items};
+use super::facts::{
+    describe_code, differing_z_offsets, distinct_values, pyramid_layers, text, volume_layers,
+    Facts, Kind, SetIndex,
+};
+use super::specimen::{
+    specimens, Specimen, EMBEDDING_MEDIUM, STAINING, TISSUE_FIXATIVE, USING_SUBSTANCE,
+};
+use super::{
+    advisory, check, difference_of, ConventionEntry, ConventionProfile, Out, Subject, Violations,
+};
+use crate::validation::disclosure::{shown, shown_all, shown_or};
+use crate::validation::iod::{integer_value, is_code, items};
 
 const P: ConventionProfile = ConventionProfile::Wg26;
 
@@ -169,7 +176,7 @@ pub(super) const SPECIMEN_PREPARATION: ConventionEntry = check(
     P,
     "convention-wg26-specimen-preparation",
     connectathon!("Acquisition Modality", "13.a"),
-    "Each Specimen Description Item's Specimen Preparation Sequence has coded (Value Type CODE) entries for the fixation (430864009, SCT, \"Tissue Fixative\"), the embedding (430863003, SCT, \"Embedding medium\") and, in a step of Processing type (127790008, SCT, \"Staining\"), the stain (424361007, SCT, \"Using substance\"), as IHE PaLM DPIA 1.4 Appendix B describes.",
+    "Each Specimen Description Item's Specimen Preparation Sequence has coded (Value Type CODE) entries for the fixation (430864009, SCT, \"Tissue Fixative\"), the embedding (430863003, SCT, \"Embedding medium\") and, in a step of Processing type (127790008, SCT, \"Staining\"), the stain (424361007, SCT, \"Using substance\"), as IHE PaLM DPIA 1.5 Appendix B describes.",
 );
 pub(super) const SPECIMEN_TYPE_SCT: ConventionEntry = check(
     P,
@@ -291,16 +298,17 @@ pub(super) fn file_checks(object: &DefaultDicomObject, facts: &Facts, out: &mut 
             )),
         },
     );
-    out.check(&SP_SPECIMEN_TYPE, file, specimen_type(root));
+    let specimens = specimens(root);
+    out.check(&SP_SPECIMEN_TYPE, file, specimen_type(&specimens));
     out.check(
         &SP_SPECIMEN_PREPARATION,
         file,
-        specimen_preparation_present(root),
+        specimen_preparation_present(&specimens),
     );
     out.check(
         &SP_PRIMARY_ANATOMIC_STRUCTURE,
         file,
-        primary_anatomic_structure(root),
+        primary_anatomic_structure(&specimens),
     );
     out.check(
         &TRUE_COLOR_BRIGHTFIELD,
@@ -313,8 +321,8 @@ pub(super) fn file_checks(object: &DefaultDicomObject, facts: &Facts, out: &mut 
         file,
         icc_single_optical_path(root),
     );
-    out.check(&SPECIMEN_PREPARATION, file, coded_preparation(root));
-    match specimen_type_sct(root) {
+    out.check(&SPECIMEN_PREPARATION, file, coded_preparation(&specimens));
+    match specimen_type_sct(&specimens) {
         Some(result) => out.check(&SPECIMEN_TYPE_SCT, file, result),
         None => out.skip(
             &SPECIMEN_TYPE_SCT,
@@ -402,27 +410,26 @@ fn focal_planes(root: &InMemDicomObject) -> Result<(), String> {
     }
 }
 
-fn specimen_type(root: &InMemDicomObject) -> Result<(), String> {
-    let specimens = items(root, tags::SPECIMEN_DESCRIPTION_SEQUENCE);
+fn specimen_type(specimens: &[Specimen<'_>]) -> Result<(), String> {
     if specimens.is_empty() {
         return Err("Specimen Description Sequence (0040,0560) has no Item, but is Type 1".into());
     }
     let mut found = Violations::default();
-    for (index, specimen) in specimens.iter().enumerate() {
-        let count = items(specimen, tags::SPECIMEN_TYPE_CODE_SEQUENCE).len();
+    for specimen in specimens {
+        let count = items(specimen.item, tags::SPECIMEN_TYPE_CODE_SEQUENCE).len();
         if count != 1 {
             found.push(|| format!(
                 "Specimen Description Sequence item {} has {count} Specimen Type Code Sequence (0040,059A) Items, but must have exactly one",
-                index + 1
+                specimen.number
             ));
         }
     }
     found.result()
 }
 
-fn specimen_preparation_present(root: &InMemDicomObject) -> Result<(), String> {
+fn specimen_preparation_present(specimens: &[Specimen<'_>]) -> Result<(), String> {
     let mut found = Violations::default();
-    for specimen in specimens(root) {
+    for specimen in specimens {
         if specimen.steps.is_empty() {
             found.push(|| {
                 format!(
@@ -442,9 +449,9 @@ fn specimen_preparation_present(root: &InMemDicomObject) -> Result<(), String> {
     found.result()
 }
 
-fn primary_anatomic_structure(root: &InMemDicomObject) -> Result<(), String> {
+fn primary_anatomic_structure(specimens: &[Specimen<'_>]) -> Result<(), String> {
     let mut found = Violations::default();
-    for specimen in specimens(root).iter().filter(|specimen| {
+    for specimen in specimens.iter().filter(|specimen| {
         items(specimen.item, tags::PRIMARY_ANATOMIC_STRUCTURE_SEQUENCE).is_empty()
     }) {
         found.push(|| format!(
@@ -541,9 +548,9 @@ fn icc_single_optical_path(root: &InMemDicomObject) -> Result<(), String> {
     }
 }
 
-fn coded_preparation(root: &InMemDicomObject) -> Result<(), String> {
+fn coded_preparation(specimens: &[Specimen<'_>]) -> Result<(), String> {
     let mut found = Violations::default();
-    for specimen in specimens(root) {
+    for specimen in specimens {
         if specimen.steps.is_empty() {
             found.push(|| {
                 format!(
@@ -563,15 +570,11 @@ fn coded_preparation(root: &InMemDicomObject) -> Result<(), String> {
                 "embedding (430863003, SCT, \"Embedding medium\")",
             ),
         ] {
-            if specimen.steps_coding(concept).is_empty() {
+            if !specimen.codes(concept) {
                 found.push(|| format!("{} has no coded {what} Content Item", specimen.describe()));
             }
         }
-        let stained = specimen
-            .steps_of(STAINING)
-            .iter()
-            .any(|step| step.coded(USING_SUBSTANCE).is_ok());
-        if !stained {
+        if !specimen.codes_in_step(STAINING, USING_SUBSTANCE) {
             found.push(|| format!(
                 "{} has no staining step (Processing type (127790008, SCT, \"Staining\")) with a coded (424361007, SCT, \"Using substance\") Content Item",
                 specimen.describe()
@@ -582,10 +585,10 @@ fn coded_preparation(root: &InMemDicomObject) -> Result<(), String> {
 }
 
 /// `None` when no Specimen Type Code Sequence Item is present.
-fn specimen_type_sct(root: &InMemDicomObject) -> Option<Result<(), String>> {
+fn specimen_type_sct(specimens: &[Specimen<'_>]) -> Option<Result<(), String>> {
     let mut seen = false;
     let mut found = Violations::default();
-    for specimen in specimens(root) {
+    for specimen in specimens {
         for code in items(specimen.item, tags::SPECIMEN_TYPE_CODE_SEQUENCE) {
             seen = true;
             if text(code, tags::CODING_SCHEME_DESIGNATOR).as_deref() != Some("SCT") {
@@ -598,13 +601,6 @@ fn specimen_type_sct(root: &InMemDicomObject) -> Option<Result<(), String>> {
         }
     }
     seen.then(|| found.result())
-}
-
-fn distinct<'a>(
-    members: &[&'a Facts],
-    value: impl Fn(&'a Facts) -> Option<&'a str>,
-) -> BTreeSet<&'a str> {
-    members.iter().filter_map(|fact| value(fact)).collect()
 }
 
 fn one_series_per_scan(index: &SetIndex<'_>, position: usize) -> Result<(), String> {
@@ -624,11 +620,11 @@ fn one_series_per_scan(index: &SetIndex<'_>, position: usize) -> Result<(), Stri
             tags::CONTAINER_IDENTIFIER,
             "Container Identifier (0040,0512)",
         ),
-        &distinct(&series.members, |fact| fact.container_identifier.as_deref()),
+        &distinct_values(&series.members, |fact| fact.container_identifier.as_deref()),
     );
     mixed(
         (tags::BARCODE_VALUE, "Barcode Value (2200,0005)"),
-        &distinct(&series.members, |fact| fact.barcode_value.as_deref()),
+        &distinct_values(&series.members, |fact| fact.barcode_value.as_deref()),
     );
     mixed(
         (tags::ACQUISITION_UID, "Acquisition UID (0008,0017)"),
@@ -735,7 +731,7 @@ fn pyramid(uid: &str, members: &[&Facts], out: &mut Out) {
 }
 
 fn single_z_plane(members: &[&Facts]) -> Result<(), String> {
-    let layers: Vec<&&Facts> = members.iter().filter(|fact| fact.is_layer()).collect();
+    let layers = pyramid_layers(members);
     let mut found = Violations::default();
     for fact in &layers {
         if let Some(planes) = fact.focal_planes.filter(|&planes| planes != 1) {
@@ -747,17 +743,9 @@ fn single_z_plane(members: &[&Facts]) -> Result<(), String> {
             });
         }
     }
-    let offsets: BTreeSet<String> = layers
-        .iter()
-        .map(|fact| match fact.origin.and_then(|origin| origin.z) {
-            Some(z) => format!("{z}"),
-            None => "absent".into(),
-        })
-        .collect();
-    if offsets.len() > 1 {
+    if let Some(offsets) = differing_z_offsets(&layers) {
         found.push(|| format!(
-            "the VOLUME and THUMBNAIL images have different Total Pixel Matrix Origin Z Offsets ({}), so the Series holds more than one Z-plane",
-            offsets.into_iter().collect::<Vec<_>>().join(", ")
+            "the VOLUME and THUMBNAIL images have different Total Pixel Matrix Origin Z Offsets ({offsets}), so the Series holds more than one Z-plane"
         ));
     }
     found.result()
@@ -833,9 +821,7 @@ fn annotation_identity(annotation: &Facts, index: &SetIndex<'_>, out: &mut Out) 
                         shown_or(tag, own, "absent"),
                         image.path.display(),
                         shown_or(tag, theirs, "absent"),
-                        own.zip(theirs)
-                            .map(|(own, theirs)| difference(tag, own, theirs).to_string())
-                            .unwrap_or_default()
+                        difference_of(tag, own, theirs)
                     )
                 });
             }

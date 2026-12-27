@@ -63,10 +63,7 @@ impl EncodedDicomJ2kFrame {
     pub(crate) fn materialize_codestream(&mut self) -> Result<&[u8], Error> {
         #[cfg(all(feature = "metal", target_os = "macos"))]
         if let EncodedDicomJ2kCodestream::Metal(encoded) = &self.codestream {
-            let bytes = encoded.codestream_bytes().map_err(|err| Error::Encode {
-                message: format!("JPEG 2000 Metal encoded buffer read failed: {err}"),
-            })?;
-            self.codestream = EncodedDicomJ2kCodestream::Host(bytes);
+            self.codestream = EncodedDicomJ2kCodestream::Host(read_metal_codestream(encoded)?);
         }
         match &self.codestream {
             EncodedDicomJ2kCodestream::Host(bytes) => Ok(bytes),
@@ -81,12 +78,9 @@ impl EncodedDicomJ2kFrame {
         match &self.codestream {
             EncodedDicomJ2kCodestream::Host(bytes) => Ok(Cow::Borrowed(bytes)),
             #[cfg(all(feature = "metal", target_os = "macos"))]
-            EncodedDicomJ2kCodestream::Metal(encoded) => encoded
-                .codestream_bytes()
-                .map(Cow::Owned)
-                .map_err(|err| Error::Encode {
-                    message: format!("JPEG 2000 Metal encoded buffer read failed: {err}"),
-                }),
+            EncodedDicomJ2kCodestream::Metal(encoded) => {
+                read_metal_codestream(encoded).map(Cow::Owned)
+            }
         }
     }
 
@@ -94,11 +88,7 @@ impl EncodedDicomJ2kFrame {
         match self.codestream {
             EncodedDicomJ2kCodestream::Host(bytes) => Ok(bytes),
             #[cfg(all(feature = "metal", target_os = "macos"))]
-            EncodedDicomJ2kCodestream::Metal(encoded) => {
-                encoded.codestream_bytes().map_err(|err| Error::Encode {
-                    message: format!("JPEG 2000 Metal encoded buffer read failed: {err}"),
-                })
-            }
+            EncodedDicomJ2kCodestream::Metal(encoded) => read_metal_codestream(&encoded),
         }
     }
 
@@ -106,6 +96,14 @@ impl EncodedDicomJ2kFrame {
     pub(crate) fn codestream_is_metal_buffer_backed(&self) -> bool {
         matches!(self.codestream, EncodedDicomJ2kCodestream::Metal(_))
     }
+}
+
+/// Copies a Metal-resident codestream to host memory.
+#[cfg(all(feature = "metal", target_os = "macos"))]
+fn read_metal_codestream(encoded: &j2k_metal::MetalEncodedJ2k) -> Result<Vec<u8>, Error> {
+    encoded.codestream_bytes().map_err(|err| Error::Encode {
+        message: format!("JPEG 2000 Metal encoded buffer read failed: {err}"),
+    })
 }
 
 impl DicomJ2kEncoder {
@@ -198,13 +196,7 @@ impl DicomJ2kEncoder {
         samples: J2kLosslessSamples<'_>,
     ) -> Result<EncodedDicomJ2kFrame, Error> {
         if self.preference == EncodeBackendPreference::CpuOnly {
-            return encode_lossless_cpu(
-                samples,
-                self.transfer_syntax,
-                self.codec_validation,
-                self.j2k_decomposition_levels,
-                self.reversible_transform,
-            );
+            return self.encode_on_cpu(samples);
         }
 
         match self.try_device(samples)? {
@@ -213,14 +205,21 @@ impl DicomJ2kEncoder {
                 reason: "requested JPEG 2000 device encode backend is unavailable or unsupported"
                     .into(),
             }),
-            None => encode_lossless_cpu(
-                samples,
-                self.transfer_syntax,
-                self.codec_validation,
-                self.j2k_decomposition_levels,
-                self.reversible_transform,
-            ),
+            None => self.encode_on_cpu(samples),
         }
+    }
+
+    fn encode_on_cpu(
+        &self,
+        samples: J2kLosslessSamples<'_>,
+    ) -> Result<EncodedDicomJ2kFrame, Error> {
+        encode_lossless_cpu(
+            samples,
+            self.transfer_syntax,
+            self.codec_validation,
+            self.j2k_decomposition_levels,
+            self.reversible_transform,
+        )
     }
 
     pub(crate) fn cpu_batch_settings(

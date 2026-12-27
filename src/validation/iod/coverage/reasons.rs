@@ -8,24 +8,14 @@
 // compile.
 #![deny(unreachable_patterns, non_snake_case)]
 
-use super::{BULK_ANNOTATIONS, DOCUMENT_IODS, FILE_SET, NO_DOCUMENT_PIXEL_DATA, NO_PIXEL_DATA};
+use super::{no_pixel_data, FILE_SET, PARAMETRIC_MAP, SEGMENTATION};
 use crate::validation::iod::requirements::Requirement::{self, *};
 use crate::validation::RequirementDisposition::{self, Behavior, OutsideScope, Undecidable};
-
-const SEGMENTATION: &str = "A.51";
-const PARAMETRIC_MAP: &str = "A.75";
 
 /// The reason in `iod` for `requirement`, where its VL WSI reason does not
 /// hold there.
 pub(super) fn reworded(requirement: Requirement, iod: &str) -> Option<RequirementDisposition> {
-    let pixel_less = if iod == BULK_ANNOTATIONS {
-        Some(NO_PIXEL_DATA)
-    } else if DOCUMENT_IODS.contains(&iod) {
-        Some(NO_DOCUMENT_PIXEL_DATA)
-    } else {
-        None
-    };
-    if let (Some(pixel_less), true) = (pixel_less, binds_pixel_data(requirement)) {
+    if let (Some(pixel_less), true) = (no_pixel_data(iod), binds_pixel_data(requirement)) {
         return Some(pixel_less);
     }
     let disposition = match requirement {

@@ -244,8 +244,16 @@ pub(super) fn check(frame: &Frame<'_>, syntax: Syntax, report: &mut FrameReport<
     context.check_size();
     let mut main = MainHeader::default();
     loop {
-        match context.segment(bytes, position) {
+        match segment(bytes, position) {
             Ok((SOT, _, _)) => break,
+            // SOD ends a tile-part header and has no length to step over
+            // (`segment`), so the walk cannot pass one here.
+            Ok((SOD, _, _)) => {
+                context.report.violation(ENCAPSULATION, || {
+                    "main header is malformed: SOD (FF93H) appears before the first SOT".into()
+                });
+                return;
+            }
             Ok((marker, payload, next)) => {
                 context.main_marker(marker, payload, &mut main);
                 position = next;
@@ -298,39 +306,58 @@ fn parse_size(bytes: &[u8]) -> Option<(Size, usize)> {
     ))
 }
 
-impl Context<'_, '_, '_> {
-    /// The marker at `position`, its parameters and the next position.
-    /// Delimiting markers carry no length and stop a header walk.
-    fn segment<'b>(
-        &self,
-        bytes: &'b [u8],
-        position: usize,
-    ) -> Result<(u16, &'b [u8], usize), String> {
-        let mut reader = Reader::new(bytes.get(position..).unwrap_or(&[]));
-        let marker = reader
-            .u16()
-            .ok_or_else(|| "the header ends before the first SOT".to_string())?;
-        if marker & 0xFF00 != 0xFF00 {
-            return Err(format!(
-                "byte {position} holds {marker:04X}H where a marker is expected"
-            ));
-        }
-        if matches!(marker, SOT | SOD) {
-            return Ok((marker, &[], position));
-        }
-        if matches!(marker, SOC | SIZ | EOC) {
-            return Err(format!("marker {marker:04X}H appears inside a header"));
-        }
-        let length = usize::from(reader.u16().ok_or("a marker segment has no length")?);
-        let payload = length
-            .checked_sub(2)
-            .and_then(|count| reader.take(count))
-            .ok_or_else(|| {
-                format!("marker {marker:04X}H declares length {length}, beyond the Frame")
-            })?;
-        Ok((marker, payload, position + 2 + length))
+/// The marker at `position`, its parameters and the next position.
+/// Delimiting markers carry no length and stop a header walk.
+fn segment(bytes: &[u8], position: usize) -> Result<(u16, &[u8], usize), String> {
+    let mut reader = Reader::new(bytes.get(position..).unwrap_or(&[]));
+    let marker = reader
+        .u16()
+        .ok_or_else(|| "the header ends before the first SOT".to_string())?;
+    if marker & 0xFF00 != 0xFF00 {
+        return Err(format!(
+            "byte {position} holds {marker:04X}H where a marker is expected"
+        ));
     }
+    if matches!(marker, SOT | SOD) {
+        return Ok((marker, &[], position));
+    }
+    if matches!(marker, SOC | SIZ | EOC) {
+        return Err(format!("marker {marker:04X}H appears inside a header"));
+    }
+    let length = usize::from(reader.u16().ok_or("a marker segment has no length")?);
+    let payload = length
+        .checked_sub(2)
+        .and_then(|count| reader.take(count))
+        .ok_or_else(|| {
+            format!("marker {marker:04X}H declares length {length}, beyond the Frame")
+        })?;
+    Ok((marker, payload, position + 2 + length))
+}
 
+/// The wavelet transformation selected by the main header COD of the
+/// codestream that `bytes` begin (ISO/IEC 15444-1 Table A.20): 0 the 9-7
+/// irreversible filter, 1 the 5-3 reversible one. The header is read by the
+/// marker grammar of `check`, so both read one codestream alike. `None`
+/// when the bytes do not begin a codestream (SOC, SIZ), or `check` finds
+/// its SIZ, its main header before the COD, or the COD malformed.
+pub(in crate::validation) fn main_header_wavelet(bytes: &[u8]) -> Option<u8> {
+    if !bytes.starts_with(&[0xFF, 0x4F, 0xFF, 0x51]) {
+        return None;
+    }
+    let (_, mut position) = parse_size(bytes)?;
+    loop {
+        match segment(bytes, position).ok()? {
+            (SOT | SOD, _, _) => return None,
+            (COD, payload, _) => {
+                return coding::parse_cod(&mut Reader::new(payload))
+                    .map(|(_, _, style)| style.transform)
+            }
+            (_, _, next) => position = next,
+        }
+    }
+}
+
+impl Context<'_, '_, '_> {
     fn main_marker(&mut self, marker: u16, payload: &[u8], main: &mut MainHeader) {
         match marker {
             CAP => main.capabilities = Reader::new(payload).u32(),
@@ -523,7 +550,7 @@ impl Context<'_, '_, '_> {
     ) -> bool {
         let bytes = &bytes[..end];
         loop {
-            let reason = match self.segment(bytes, position) {
+            let reason = match segment(bytes, position) {
                 Ok((SOD, _, _)) => {
                     if let Some(transforms) = transforms {
                         self.check_collections(tile, transforms);

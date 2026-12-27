@@ -46,17 +46,17 @@ sha1 = { version = "0.10.6", features = ["oid"] }
 sha2 = { version = "0.10", features = ["oid"] }
 sha3 = { version = "0.10.8", features = ["oid"] }
 shlex = "2"
-j2k-core = "0.13.1"
-j2k = "0.13.1"
-j2k-cuda = { version = "0.13.1", optional = true, default-features = false, features = ["cuda-runtime"] }
-j2k-metal = { version = "0.13.1", optional = true }
-j2k-metal-support = { version = "0.13.1", optional = true }
-j2k-jpeg = "0.13.1"
-j2k-jpeg-metal = { version = "0.13.1", optional = true }
-j2k-transcode = "0.13.1"
-j2k-transcode-metal = { version = "0.13.1", optional = true }
-wsi-rs = "0.8.0"
-wsi-dicom-annotations = { version = "0.2.1", default-features = false }
+j2k-core = "0.15.1"
+j2k = "0.15.1"
+j2k-cuda = { version = "0.15.1", optional = true, default-features = false, features = ["cuda-runtime"] }
+j2k-metal = { version = "0.15.1", optional = true }
+j2k-metal-support = { version = "0.15.1", optional = true }
+j2k-jpeg = "0.15.1"
+j2k-jpeg-metal = { version = "0.15.1", optional = true }
+j2k-transcode = "0.15.1"
+j2k-transcode-metal = { version = "0.15.1", optional = true }
+wsi-rs = "0.9.3"
+wsi-dicom-annotations = { version = "0.2.2", default-features = false }
 tempfile = "3"
 thiserror = "2"
 # DICOMweb conformance checks (feature `dicomweb`): a blocking HTTP/1.1 client
@@ -138,29 +138,11 @@ strip = "symbols"
 lto = "fat"
 codegen-units = 1
 
-# J2K and wsi-rs are consumed from their main branches until releases contain
-# the JPEG Lossless and optimized-Huffman encoders (J2K) and the NDPI retiling,
-# compositing and TIFF LZW changes (wsi-rs 6431c24). Remove this section once
-# both are on crates.io; crates.io rejects git dependencies.
 [patch.crates-io]
-# The two Frames revisions use the same Chrono-free DICOM calendar.
-wsi-dicom-annotations = { git = "https://github.com/frames-sg/wsi-dicom-annotations", rev = "78a8ddc4691bb438e3206925276eea1e5cf33fde" }
-dicom-core = { git = "https://github.com/frames-sg/dicom-rs", rev = "6878be43351145908b77105460bbc4aeff038f3a" }
-j2k = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-codec-math = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-core = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-cuda = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-cuda-build-support = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-cuda-j2k-engine = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-cuda-runtime = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-jpeg = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-jpeg-metal = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-metal = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-metal-support = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-native = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-profile = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-tilecodec = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-transcode = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-transcode-metal = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-j2k-types = { git = "https://github.com/frames-sg/j2k", branch = "main" }
-wsi-rs = { git = "https://github.com/frames-sg/wsi-rs", rev = "97ca1b4656b3cedb2b80738af3bd21ccc1960f0c" }
+# Keep all DICOM crates on the same Chrono-free calendar.
+dicom-core = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
+dicom-dictionary-std = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
+dicom-encoding = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
+dicom-object = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
+dicom-parser = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
+dicom-transfer-syntax-registry = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }

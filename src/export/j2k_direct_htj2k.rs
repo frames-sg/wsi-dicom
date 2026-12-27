@@ -10,7 +10,7 @@ use super::ensure_consistent_pixel_profile;
 use super::frame_region::FrameExtent;
 use super::raw_tile::raw_tile_copies_as_frame;
 use crate::error::Error;
-use crate::options::{CodecValidation, TransferSyntax};
+use crate::options::{CodecValidation, NormalizedExportOptions, TransferSyntax};
 use crate::report::ExportMetrics;
 use crate::tile::PixelProfile;
 
@@ -58,13 +58,25 @@ pub(super) fn frame(
     })
 }
 
-pub(super) fn encode_planned_batch(
-    planned: &[super::LosslessJ2kPlannedFrame],
-    transfer_syntax: TransferSyntax,
-    codec_validation: CodecValidation,
-    route_context: super::route_plan::RouteExecutionContext,
+/// Recodes the frames of `planned` that take the direct J2K route, indexed
+/// like the plan.
+///
+/// The plan admits every reversible classic JPEG 2000 frame, but only the
+/// recoder can tell whether a codestream's coding profile (its decomposition
+/// levels, tiling and quantization) can be recoded from coefficients. A frame
+/// it declines leaves the route here and has no recode: it is decoded and
+/// re-encoded under the pixel re-encode policy, like a source the plan could
+/// not route directly. So this runs before the batch is routed from the plan.
+pub(super) fn recode_planned_batch(
+    planned: &mut [super::LosslessJ2kPlannedFrame],
+    options: &NormalizedExportOptions,
 ) -> Result<Vec<Option<Result<BatchOutcome, Error>>>, Error> {
-    super::direct_batch::encode_selected_frames(
+    let transfer_syntax = options.semantics.transfer_syntax;
+    let route_context = super::route_plan::RouteExecutionContext::new(
+        transfer_syntax,
+        options.execution.encode_backend,
+    );
+    let mut recoded = super::direct_batch::encode_selected_frames(
         planned,
         "J2K",
         |frame| {
@@ -76,8 +88,17 @@ pub(super) fn encode_planned_batch(
                 message: "direct J2K route missing source J2K frame".into(),
             })
         },
-        |frames| encode_frame_refs_batch(frames, transfer_syntax, codec_validation),
-    )
+        |frames| {
+            encode_frame_refs_batch(frames, transfer_syntax, options.execution.codec_validation)
+        },
+    )?;
+    for (frame, outcome) in planned.iter_mut().zip(&mut recoded) {
+        if matches!(outcome, Some(Err(Error::Unsupported { .. }))) {
+            frame.leave_direct_j2k_route(options.semantics.pixel_reencode, transfer_syntax)?;
+            *outcome = None;
+        }
+    }
+    Ok(recoded)
 }
 
 pub(super) fn record_success(
@@ -162,9 +183,13 @@ fn options(
     .with_coefficient_only())
 }
 
+/// `Unsupported` is how the coefficient-only recoder declines a source it
+/// would have to decode; every other error is a failed recode.
 fn to_wsi_error(source: j2k::J2kError) -> Error {
-    Error::Encode {
-        message: format!("direct J2K to HTJ2K recode failed: {source}"),
+    let message = format!("direct J2K to HTJ2K recode failed: {source}");
+    match source {
+        j2k::J2kError::Unsupported(_) => Error::Unsupported { reason: message },
+        _ => Error::Encode { message },
     }
 }
 

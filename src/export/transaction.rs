@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::Error;
+use crate::bounded_read::read_at_most;
+use crate::error::{io_error, Error};
 use crate::report::InstanceReport;
 
 const LOCK_FILE_NAME: &str = ".wsi-dicom-export.lock";
@@ -20,55 +21,10 @@ pub(super) struct OutputDirectoryLock {
 impl OutputDirectoryLock {
     pub(super) fn acquire(output_dir: &Path) -> Result<Self, Error> {
         let path = output_dir.join(LOCK_FILE_NAME);
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(Error::Io {
-                    path,
-                    source: io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "export lock path must not be a symbolic link",
-                    ),
-                });
-            }
-            Ok(metadata) if !metadata.file_type().is_file() => {
-                return Err(Error::Io {
-                    path,
-                    source: io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "export lock path must be a regular file",
-                    ),
-                });
-            }
-            Ok(_) => {}
-            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => {
-                return Err(Error::Io { path, source });
-            }
-        }
         let mut options = OpenOptions::new();
         options.create(true).truncate(false).read(true).write(true);
-        configure_no_follow(&mut options);
-        let file = options.open(&path).map_err(|source| Error::Io {
-            path: path.clone(),
-            source,
-        })?;
-        if !file
-            .metadata()
-            .map_err(|source| Error::Io {
-                path: path.clone(),
-                source,
-            })?
-            .file_type()
-            .is_file()
-        {
-            return Err(Error::Io {
-                path,
-                source: io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "export lock path changed to a non-regular file",
-                ),
-            });
-        }
+        let (file, _) =
+            open_regular_file(&path, &mut options, "export lock path").map_err(io_error(&path))?;
         file.try_lock().map_err(|source| Error::Io {
             path: path.clone(),
             source: io::Error::new(
@@ -78,6 +34,37 @@ impl OutputDirectoryLock {
         })?;
         Ok(Self { _file: file })
     }
+}
+
+/// Open `path` with `options` as a regular file, never through a symbolic
+/// link: the path is checked, the open does not follow links, and the opened
+/// file is checked again. A missing path is left for the open to create or
+/// report. `what` names the path in a refusal.
+pub(super) fn open_regular_file(
+    path: &Path,
+    options: &mut OpenOptions,
+    what: &str,
+) -> io::Result<(File, fs::Metadata)> {
+    let refusal =
+        |problem: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{what} {problem}"));
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(refusal("must not be a symbolic link"));
+        }
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Err(refusal("must be a regular file"));
+        }
+        Ok(_) => {}
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(source),
+    }
+    configure_no_follow(options);
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_file() {
+        return Err(refusal("changed to a non-regular file"));
+    }
+    Ok((file, metadata))
 }
 
 #[cfg(unix)]
@@ -131,10 +118,7 @@ impl ExportTransaction {
         let directory = tempfile::Builder::new()
             .prefix(TRANSACTION_PREFIX)
             .tempdir_in(output_dir)
-            .map_err(|source| Error::Io {
-                path: output_dir.to_path_buf(),
-                source,
-            })?;
+            .map_err(io_error(output_dir))?;
         Ok(Self {
             output_dir: output_dir.to_path_buf(),
             directory: Some(directory),
@@ -164,10 +148,7 @@ impl ExportTransaction {
     ) -> Result<(), Error> {
         let transaction_dir = self.staging_dir().to_path_buf();
         let backup_dir = transaction_dir.join("backups");
-        fs::create_dir(&backup_dir).map_err(|source| Error::Io {
-            path: backup_dir.clone(),
-            source,
-        })?;
+        fs::create_dir(&backup_dir).map_err(io_error(&backup_dir))?;
 
         let mut manifest = TransactionManifest {
             version: 1,
@@ -291,10 +272,7 @@ fn prepare_entries(
                 message: format!("duplicate flat output file name {name}"),
             });
         }
-        let metadata = fs::symlink_metadata(&staged).map_err(|source| Error::Io {
-            path: staged.clone(),
-            source,
-        })?;
+        let metadata = fs::symlink_metadata(&staged).map_err(io_error(&staged))?;
         if !metadata.file_type().is_file() || metadata.len() == 0 {
             return Err(Error::DicomWrite {
                 path: staged,
@@ -378,10 +356,7 @@ fn commit_entries(
         let staged_path = transaction_dir.join(&entry.name);
         let backup_path = transaction_dir.join("backups").join(&entry.name);
         if entry.had_original {
-            fs::rename(&final_path, &backup_path).map_err(|source| Error::Io {
-                path: final_path.clone(),
-                source,
-            })?;
+            fs::rename(&final_path, &backup_path).map_err(io_error(&final_path))?;
             manifest.entries[index].state = EntryState::BackupMoved;
             write_manifest(transaction_dir, manifest)?;
         }
@@ -391,10 +366,7 @@ fn commit_entries(
                 source: io::Error::other("injected staged output rename failure"),
             });
         }
-        fs::rename(&staged_path, &final_path).map_err(|source| Error::Io {
-            path: final_path,
-            source,
-        })?;
+        fs::rename(&staged_path, &final_path).map_err(io_error(&final_path))?;
         manifest.entries[index].state = EntryState::Installed;
         write_manifest(transaction_dir, manifest)?;
     }
@@ -429,10 +401,7 @@ fn rollback_entries(
                 });
             }
         };
-        let staged_exists = staged_path.try_exists().map_err(|source| Error::Io {
-            path: staged_path.clone(),
-            source,
-        })?;
+        let staged_exists = staged_path.try_exists().map_err(io_error(&staged_path))?;
 
         if let Some(backup_metadata) = backup_metadata {
             restore_backup(output_dir, &backup_path, &backup_metadata, &final_path)?;
@@ -461,29 +430,17 @@ fn restore_backup(
     let mut restored = tempfile::Builder::new()
         .prefix(".wsi-dicom-rollback-")
         .tempfile_in(output_dir)
-        .map_err(|source| Error::Io {
-            path: output_dir.to_path_buf(),
-            source,
-        })?;
-    let mut backup = File::open(backup_path).map_err(|source| Error::Io {
-        path: backup_path.to_path_buf(),
-        source,
-    })?;
-    io::copy(&mut backup, &mut restored).map_err(|source| Error::Io {
-        path: restored.path().to_path_buf(),
-        source,
-    })?;
+        .map_err(io_error(output_dir))?;
+    let mut backup = File::open(backup_path).map_err(io_error(backup_path))?;
+    io::copy(&mut backup, &mut restored).map_err(io_error(restored.path()))?;
     restored
         .as_file()
         .set_permissions(backup_metadata.permissions())
-        .map_err(|source| Error::Io {
-            path: restored.path().to_path_buf(),
-            source,
-        })?;
-    restored.as_file().sync_all().map_err(|source| Error::Io {
-        path: restored.path().to_path_buf(),
-        source,
-    })?;
+        .map_err(io_error(restored.path()))?;
+    restored
+        .as_file()
+        .sync_all()
+        .map_err(io_error(restored.path()))?;
     remove_installed_file_if_present(final_path)?;
     restored.persist(final_path).map_err(|error| Error::Io {
         path: final_path.to_path_buf(),
@@ -495,10 +452,7 @@ fn restore_backup(
 fn remove_installed_file_if_present(path: &Path) -> Result<(), Error> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => {
-            fs::remove_file(path).map_err(|source| Error::Io {
-                path: path.to_path_buf(),
-                source,
-            })
+            fs::remove_file(path).map_err(io_error(path))
         }
         Ok(_) => Err(Error::Io {
             path: path.to_path_buf(),
@@ -526,92 +480,56 @@ fn write_manifest(transaction_dir: &Path, manifest: &TransactionManifest) -> Res
             reason: "export transaction manifest exceeds the 1 MiB safety limit".into(),
         });
     }
+    write_file_atomically(&path, ".manifest-", &bytes)
+}
+
+/// Replace `path` with `bytes` so that a crash leaves the old or the new
+/// content: a synced temporary file in the same directory is renamed over
+/// it, and the directory is synced.
+pub(super) fn write_file_atomically(
+    path: &Path,
+    temporary_prefix: &str,
+    bytes: &[u8],
+) -> Result<(), Error> {
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let mut temporary = tempfile::Builder::new()
-        .prefix(".manifest-")
-        .tempfile_in(transaction_dir)
-        .map_err(|source| Error::Io {
-            path: transaction_dir.to_path_buf(),
-            source,
-        })?;
-    temporary.write_all(&bytes).map_err(|source| Error::Io {
-        path: temporary.path().to_path_buf(),
-        source,
-    })?;
-    temporary.as_file().sync_all().map_err(|source| Error::Io {
-        path: temporary.path().to_path_buf(),
-        source,
-    })?;
-    temporary.persist(&path).map_err(|error| Error::Io {
-        path,
+        .prefix(temporary_prefix)
+        .tempfile_in(directory)
+        .map_err(io_error(directory))?;
+    temporary
+        .write_all(bytes)
+        .map_err(io_error(temporary.path()))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(io_error(temporary.path()))?;
+    temporary.persist(path).map_err(|error| Error::Io {
+        path: path.to_path_buf(),
         source: error.error,
     })?;
-    sync_directory(transaction_dir)
+    sync_directory(directory)
 }
 
 fn read_manifest(transaction_dir: &Path) -> Result<TransactionManifest, Error> {
     let path = transaction_dir.join(MANIFEST_FILE_NAME);
-    let path_metadata = fs::symlink_metadata(&path).map_err(|source| Error::Io {
-        path: path.clone(),
-        source,
-    })?;
-    if path_metadata.file_type().is_symlink() {
-        return Err(Error::Io {
-            path,
-            source: io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "transaction manifest must not be a symbolic link",
-            ),
-        });
-    }
-    if !path_metadata.file_type().is_file() {
-        return Err(Error::Io {
-            path,
-            source: io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "transaction manifest must be a regular file",
-            ),
-        });
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    configure_no_follow(&mut options);
-    let file = options.open(&path).map_err(|source| Error::Io {
-        path: path.clone(),
-        source,
-    })?;
-    let metadata = file.metadata().map_err(|source| Error::Io {
-        path: path.clone(),
-        source,
-    })?;
-    if !metadata.file_type().is_file() {
-        return Err(Error::Io {
-            path,
-            source: io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "transaction manifest changed to a non-regular file",
-            ),
-        });
-    }
+    let (file, metadata) =
+        open_regular_file(&path, OpenOptions::new().read(true), "transaction manifest")
+            .map_err(io_error(&path))?;
     if metadata.len() > MANIFEST_LIMIT_BYTES {
         return Err(Error::ExportTransaction {
             recovery_path: transaction_dir.to_path_buf(),
             reason: "abandoned transaction manifest exceeds the 1 MiB safety limit".into(),
         });
     }
-    let mut bytes = Vec::new();
-    let mut limited = file.take(MANIFEST_LIMIT_BYTES.saturating_add(1));
-    limited
-        .read_to_end(&mut bytes)
-        .map_err(|source| Error::Io {
-            path: path.clone(),
-            source,
-        })?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MANIFEST_LIMIT_BYTES {
-        return Err(Error::ExportTransaction {
+    let bytes = read_at_most(file, MANIFEST_LIMIT_BYTES)
+        .map_err(io_error(&path))?
+        .ok_or_else(|| Error::ExportTransaction {
             recovery_path: transaction_dir.to_path_buf(),
             reason: "abandoned transaction manifest exceeds the 1 MiB safety limit".into(),
-        });
-    }
+        })?;
     let manifest: TransactionManifest =
         serde_json::from_slice(&bytes).map_err(|source| Error::Json {
             path: path.clone(),
@@ -665,15 +583,9 @@ fn validate_manifest_names(
 }
 
 fn recover_abandoned_transactions(output_dir: &Path) -> Result<(), Error> {
-    let entries = fs::read_dir(output_dir).map_err(|source| Error::Io {
-        path: output_dir.to_path_buf(),
-        source,
-    })?;
+    let entries = fs::read_dir(output_dir).map_err(io_error(output_dir))?;
     for entry in entries {
-        let entry = entry.map_err(|source| Error::Io {
-            path: output_dir.to_path_buf(),
-            source,
-        })?;
+        let entry = entry.map_err(io_error(output_dir))?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             continue;
@@ -691,10 +603,10 @@ fn recover_abandoned_transactions(output_dir: &Path) -> Result<(), Error> {
         }
         let transaction_dir = entry.path();
         let manifest_path = transaction_dir.join(MANIFEST_FILE_NAME);
-        if !manifest_path.try_exists().map_err(|source| Error::Io {
-            path: manifest_path.clone(),
-            source,
-        })? {
+        if !manifest_path
+            .try_exists()
+            .map_err(io_error(&manifest_path))?
+        {
             fs::remove_dir_all(&transaction_dir).map_err(|source| Error::ExportTransaction {
                 recovery_path: transaction_dir.clone(),
                 reason: format!(
@@ -727,10 +639,7 @@ fn sync_directory(path: &Path) -> Result<(), Error> {
     {
         File::open(path)
             .and_then(|directory| directory.sync_all())
-            .map_err(|source| Error::Io {
-                path: path.to_path_buf(),
-                source,
-            })?;
+            .map_err(io_error(path))?;
     }
     Ok(())
 }
@@ -889,6 +798,47 @@ mod tests {
             .err()
             .expect("second lock should fail");
         assert!(error.to_string().contains("another export"));
+    }
+
+    #[test]
+    fn output_lock_rejects_a_directory_at_the_lock_path() {
+        let output = tempfile::tempdir().unwrap();
+        fs::create_dir(output.path().join(LOCK_FILE_NAME)).unwrap();
+
+        let error = OutputDirectoryLock::acquire(output.path())
+            .err()
+            .expect("a directory at the lock path should fail");
+
+        assert!(
+            error
+                .to_string()
+                .contains("export lock path must be a regular file"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn read_manifest_reports_a_missing_manifest_and_rejects_a_directory() {
+        let transaction = tempfile::tempdir().unwrap();
+        let manifest_path = transaction.path().join(MANIFEST_FILE_NAME);
+
+        match read_manifest(transaction.path()) {
+            Err(Error::Io { path, source }) => {
+                assert_eq!(path, manifest_path);
+                assert_eq!(source.kind(), io::ErrorKind::NotFound);
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+
+        fs::create_dir(&manifest_path).unwrap();
+        let error = read_manifest(transaction.path())
+            .expect_err("a directory at the manifest path should fail");
+        assert!(
+            error
+                .to_string()
+                .contains("transaction manifest must be a regular file"),
+            "{error}"
+        );
     }
 
     #[cfg(unix)]

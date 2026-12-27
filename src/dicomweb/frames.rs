@@ -9,13 +9,14 @@ use dicom_object::InMemDicomObject;
 
 use super::client::{Exchange, Request};
 use super::media::{
-    any_frame_accept, bulk_media_type, media_type_of, reported_transfer_syntax, MediaType,
+    any_frame_accept, bulk_media_type, media_type_of, reported_essence, reported_transfer_syntax,
+    MediaType,
 };
 use super::report::Verdict;
-use super::response::{expect_multipart, expect_status, integer, sec};
+use super::response::{expect_status, integer, sec};
 use super::url::Url;
 use super::{DicomWebTransaction, Session, Target};
-use crate::lossy::method_for_lossy_transfer_syntax;
+use crate::lossy::transfer_syntax_may_be_lossy;
 use crate::validation::check_retrieved_frames;
 use crate::validation::disclosure::withheld;
 
@@ -34,20 +35,13 @@ pub(super) fn run(
     object: Option<&InMemDicomObject>,
     pixel_uri: Option<&Url>,
 ) -> Option<String> {
-    let reason = if session.skipped(DicomWebTransaction::Frames) {
-        Some("skipped by request (--skip frames)")
-    } else if target.instance_path().is_none() {
-        Some("no Instance to target")
-    } else {
-        None
-    };
-    if let Some(reason) = reason {
+    if let Some(reason) = session.unavailable(target, DicomWebTransaction::Frames) {
         for (name, sections) in [
             (NAME, SECTIONS),
             (UNCOMPRESSED_NAME, UNCOMPRESSED_SECTIONS),
             (MISSING_NAME, MISSING_SECTIONS),
         ] {
-            session.not_run(name, sections, reason);
+            session.not_run(name, sections, &reason);
         }
         return None;
     }
@@ -82,8 +76,6 @@ fn list(numbers: &[usize]) -> String {
         .join(",")
 }
 
-/// The Frames in the Transfer Syntax the origin server holds: the one the
-/// Search named, else any of Table 8.7.3-5 ("transfer-syntax=*").
 /// What a Frames request asked for and the run knows of the Frames.
 struct Asked<'a> {
     numbers: &'a [usize],
@@ -95,6 +87,8 @@ struct Asked<'a> {
     pixel_uri: Option<&'a Url>,
 }
 
+/// The Frames in the Transfer Syntax the origin server holds: the one the
+/// Search named, else any of Table 8.7.3-5 ("transfer-syntax=*").
 fn native(
     session: &mut Session<'_>,
     target: &Target,
@@ -104,12 +98,8 @@ fn native(
 ) -> Option<String> {
     let mut verdict = Verdict::default();
     let path = target.instance_path().unwrap_or_default();
-    let known = target
-        .instance
-        .as_ref()
-        .and_then(|uid| target.syntaxes.get(uid))
-        .cloned();
-    let accept = match &known {
+    let known = target.syntax();
+    let accept = match known {
         Some(syntax) => format!(
             "multipart/related; type=\"{}\"; transfer-syntax={syntax}",
             media_type_of(syntax).unwrap_or("application/octet-stream")
@@ -120,7 +110,7 @@ fn native(
     let label = PathBuf::from(url.reported());
     let asked = Asked {
         numbers,
-        known: known.as_deref(),
+        known,
         object,
         instance: session.url(&path, None),
         pixel_uri,
@@ -196,8 +186,8 @@ fn frame_parts(
     label: PathBuf,
 ) -> Option<String> {
     let (numbers, known, object) = (asked.numbers, asked.known, asked.object);
-    let (media, parts) = expect_multipart(verdict, exchange, None, "10.4.4 Table 10.4.4-1")?;
-    session.audit.parts(exchange, &parts);
+    let (media, parts) =
+        session.retrieved_parts(verdict, exchange, None, "10.4.4 Table 10.4.4-1")?;
     let line = exchange.request_line();
     if parts.len() != numbers.len() {
         verdict.fail(format!(
@@ -232,9 +222,7 @@ fn frame_parts(
                 root.as_ref()
                     .map(|(_, shown)| shown.as_str())
                     .unwrap_or_default(),
-                MediaType::parse(&found.essence)
-                    .expect("part_syntax accepts a parsed media type")
-                    .reported_essence(),
+                reported_essence(&found.essence),
                 sec("8.6.1.2")
             ));
         }
@@ -352,7 +340,9 @@ pub(super) fn frame_bytes(object: &InMemDicomObject) -> Option<u64> {
 
 /// The Required multipart/related; type="application/octet-stream" in
 /// Explicit VR Little Endian (Table 10.4.4-1); 406 is permitted only when
-/// the origin server holds lossy compressed Pixel Data (8.7.3.4).
+/// the origin server holds lossy compressed Pixel Data (8.7.3.4), which the
+/// Transfer Syntax of the Frames shows, or leaves open, for every syntax
+/// that admits lossy coding.
 fn uncompressed(
     session: &mut Session<'_>,
     target: &Target,
@@ -361,14 +351,16 @@ fn uncompressed(
     native: Option<&str>,
 ) {
     let mut verdict = Verdict::default();
-    let path = target.instance_path().unwrap_or_default();
-    let url = session.url(&format!("{path}/frames/{number}"), None);
+    let frame = format!(
+        "{}/frames/{number}",
+        target.instance_path().unwrap_or_default()
+    );
     let accept = format!(
         "multipart/related; type=\"application/octet-stream\"; transfer-syntax={}",
         uids::EXPLICIT_VR_LITTLE_ENDIAN
     );
-    if let Some(exchange) = session.send(&mut verdict, &Request::get(url, &accept)) {
-        let lossy = native.is_some_and(|syntax| method_for_lossy_transfer_syntax(syntax).is_some());
+    if let Some(exchange) = session.get(&mut verdict, &frame, None, &accept) {
+        let lossy = native.is_some_and(transfer_syntax_may_be_lossy);
         if exchange.status == 406 && lossy {
             verdict.note(format!(
                 "406: the origin server holds the Pixel Data lossy compressed ({}), for which it may decline Explicit VR Little Endian ({})",
@@ -393,7 +385,7 @@ fn uncompressed_part(
     object: Option<&InMemDicomObject>,
     number: usize,
 ) {
-    let Some((_, parts)) = expect_multipart(
+    let Some((_, parts)) = session.retrieved_parts(
         verdict,
         exchange,
         Some("application/octet-stream"),
@@ -401,7 +393,6 @@ fn uncompressed_part(
     ) else {
         return;
     };
-    session.audit.parts(exchange, &parts);
     let line = exchange.request_line();
     let [part] = parts.as_slice() else {
         verdict.fail(format!(
@@ -419,9 +410,7 @@ fn uncompressed_part(
     {
         verdict.fail(format!(
             "{line}: the part is {} in {}; the request accepted application/octet-stream in {} only ({})",
-            MediaType::parse(&found.essence)
-                .expect("part_syntax accepts a parsed media type")
-                .reported_essence(),
+            reported_essence(&found.essence),
             reported_transfer_syntax(&found.syntax),
             uids::EXPLICIT_VR_LITTLE_ENDIAN,
             sec("8.7.8.2")
@@ -450,10 +439,12 @@ fn missing(session: &mut Session<'_>, target: &Target, count: Option<u64>) {
         return;
     };
     let mut verdict = Verdict::default();
-    let path = target.instance_path().unwrap_or_default();
-    let url = session.url(&format!("{path}/frames/{}", count + 1), None);
-    let accept = any_frame_accept();
-    if let Some(exchange) = session.send(&mut verdict, &Request::get(url, &accept)) {
+    let frame = format!(
+        "{}/frames/{}",
+        target.instance_path().unwrap_or_default(),
+        count + 1
+    );
+    if let Some(exchange) = session.get(&mut verdict, &frame, None, &any_frame_accept()) {
         expect_status(
             &mut verdict,
             &exchange,

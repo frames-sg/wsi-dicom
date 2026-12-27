@@ -8,7 +8,10 @@ use dicom_core::Tag;
 use dicom_dictionary_std::{tags, uids};
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
-use crate::validation::iod::{integer_value, items, string_value, MAX_NESTING};
+use crate::validation::iod::{
+    code_identifier, integer_value, is_code, items, string_value, unpadded, validated_sop_class,
+    MAX_NESTING,
+};
 
 /// The SOP Class of an object, as far as the profiles distinguish them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +106,7 @@ pub(super) struct Facts {
 impl Facts {
     pub(super) fn of(path: &Path, object: &DefaultDicomObject, gaps: super::Gaps) -> Self {
         let root: &InMemDicomObject = object;
-        let kind = match text(root, tags::SOP_CLASS_UID).as_deref() {
+        let kind = match validated_sop_class(object) {
             Some(crate::VL_WSI_SOP_CLASS_UID) => Kind::Wsi,
             Some(uids::MICROSCOPY_BULK_SIMPLE_ANNOTATIONS_STORAGE) => Kind::Annotation,
             Some(uids::KEY_OBJECT_SELECTION_DOCUMENT_STORAGE) => Kind::KeyObject,
@@ -161,11 +164,7 @@ impl Facts {
                     z: number(item, tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, 1),
                 }),
             optical_paths: integer_value(root, tags::NUMBER_OF_OPTICAL_PATHS),
-            transfer_syntax: object
-                .meta()
-                .transfer_syntax()
-                .trim_end_matches(['\0', ' '])
-                .to_string(),
+            transfer_syntax: unpadded(object.meta().transfer_syntax()).to_string(),
             photometric: text(root, tags::PHOTOMETRIC_INTERPRETATION),
             objective_lens_power: items(root, tags::OPTICAL_PATH_SEQUENCE)
                 .first()
@@ -347,6 +346,39 @@ pub(super) fn volume_layers(members: &[&Facts]) -> Vec<(u64, u64)> {
     layers
 }
 
+/// The VOLUME and THUMBNAIL images among `members`: the layers of a pyramid.
+pub(super) fn pyramid_layers<'a>(members: &[&'a Facts]) -> Vec<&'a Facts> {
+    members
+        .iter()
+        .copied()
+        .filter(|fact| fact.is_layer())
+        .collect()
+}
+
+/// The distinct Values `value` reads from `members`; those without one are
+/// left out.
+pub(super) fn distinct_values<'a>(
+    members: &[&'a Facts],
+    value: impl Fn(&'a Facts) -> Option<&'a str>,
+) -> BTreeSet<&'a str> {
+    members.iter().filter_map(|fact| value(fact)).collect()
+}
+
+/// The distinct Total Pixel Matrix Origin Z Offsets of `layers`, "absent"
+/// for a layer without one, listed when there is more than one: the layers
+/// of a single Z-plane share theirs.
+pub(super) fn differing_z_offsets(layers: &[&Facts]) -> Option<String> {
+    let offsets: BTreeSet<String> = layers
+        .iter()
+        .map(|fact| {
+            fact.origin
+                .and_then(|origin| origin.z)
+                .map_or("absent".to_string(), |z| z.to_string())
+        })
+        .collect();
+    (offsets.len() > 1).then(|| offsets.into_iter().collect::<Vec<_>>().join(", "))
+}
+
 pub(super) fn text(object: &InMemDicomObject, tag: Tag) -> Option<String> {
     string_value(object, tag, 1)
 }
@@ -371,20 +403,12 @@ fn unsigned(object: &InMemDicomObject, tag: Tag) -> Option<u64> {
     integer_value(object, tag).and_then(|value| u64::try_from(value).ok())
 }
 
-pub(super) fn is_code(item: &InMemDicomObject, scheme: &str, value: &str) -> bool {
-    text(item, tags::CODING_SCHEME_DESIGNATOR).as_deref() == Some(scheme)
-        && text(item, tags::CODE_VALUE).as_deref() == Some(value)
-}
-
 /// "(value, scheme, "meaning")" of a code Item, as encoded.
 pub(super) fn describe_code(item: &InMemDicomObject) -> String {
     let part = |tag| text(item, tag).unwrap_or_else(|| "?".into());
     format!(
         "({}, {}, \"{}\")",
-        text(item, tags::CODE_VALUE)
-            .or_else(|| text(item, tags::LONG_CODE_VALUE))
-            .or_else(|| text(item, tags::URN_CODE_VALUE))
-            .unwrap_or_else(|| "?".into()),
+        code_identifier(item).unwrap_or_else(|| "?".into()),
         part(tags::CODING_SCHEME_DESIGNATOR),
         text(item, tags::CODE_MEANING).unwrap_or_default()
     )

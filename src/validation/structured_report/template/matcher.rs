@@ -7,13 +7,14 @@ use dicom_dictionary_std::tags;
 
 use super::conditions::{Context, Need};
 use super::{
-    code_is, code_text, describe, prefix, template_of, Count, Report,
-    KEY_OBJECT_SELECTION_TEMPLATE, MAX_INCLUDE_DEPTH, MAX_WORK, UNSEALED,
+    code_is, code_text, describe, prefix, Count, Report, KEY_OBJECT_SELECTION_TEMPLATE,
+    MAX_INCLUDE_DEPTH, MAX_WORK, UNSEALED,
 };
 use crate::validation::disclosure::withholds_item_content;
+// `template_of`: the walk's functions have a `template` parameter.
 use crate::validation::iod::structured_report::{
-    code_finding, code_finding_in, CodeFinding, Concept, RowRequirement, Strength, Template,
-    TemplateRow, ValueSet,
+    code_finding, code_finding_in, template as template_of, CodeFinding, Concept, RowRequirement,
+    Strength, Template, TemplateRow, ValueSet,
 };
 use crate::validation::iod::{items, string_value};
 use crate::validation::structured_report::tree::Tree;
@@ -46,6 +47,11 @@ impl Slot {
     pub(super) fn row(&self) -> &'static TemplateRow {
         &self.template.rows[self.index]
     }
+
+    /// Whether it is row `name` of `template`.
+    pub(super) fn is_row(&self, template: &'static Template, name: &str) -> bool {
+        std::ptr::eq(self.template, template) && self.row().row == name
+    }
 }
 
 /// An INCLUDE row of a level and the INCLUDE it is nested in.
@@ -54,6 +60,17 @@ pub(super) struct Include {
     pub(super) template: &'static Template,
     pub(super) index: usize,
     pub(super) parent: Option<usize>,
+}
+
+impl Include {
+    pub(super) fn row(&self) -> &'static TemplateRow {
+        &self.template.rows[self.index]
+    }
+
+    /// Whether it is row `name` of `template`.
+    pub(super) fn is_row(&self, template: &'static Template, name: &str) -> bool {
+        std::ptr::eq(self.template, template) && self.row().row == name
+    }
 }
 
 /// What the INCLUDE rows above an expanded row pass down to it.

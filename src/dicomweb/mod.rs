@@ -42,9 +42,12 @@ use audit::{Audit, Resource};
 pub(crate) use client::Client;
 pub use client::DicomWebHttpOptions;
 use client::{Exchange, Request};
+use media::MediaType;
+use multipart::Part;
 use report::Verdict;
 pub use report::{DicomWebCheck, DicomWebExchange, DicomWebReport, DicomWebStatus};
-use response::sec;
+pub(crate) use response::hex_tag;
+use response::{expect_multipart, sec};
 pub(crate) use url::{split_scheme, Url};
 
 use crate::{
@@ -75,6 +78,22 @@ pub enum DicomWebTransaction {
     Thumbnail,
     /// Retrieve of a whole Instance, which can be large.
     Instance,
+}
+
+impl DicomWebTransaction {
+    /// The value that leaves the transaction out after `--skip`.
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Capabilities => "capabilities",
+            Self::Search => "search",
+            Self::Metadata => "metadata",
+            Self::Frames => "frames",
+            Self::Bulkdata => "bulkdata",
+            Self::Rendered => "rendered",
+            Self::Thumbnail => "thumbnail",
+            Self::Instance => "instance",
+        }
+    }
 }
 
 /// Options for a DICOMweb origin server conformance run.
@@ -239,20 +258,15 @@ fn check_with_validator(
             "the run retrieved no Series Metadata, so no convention of the profile was evaluated",
         )
     });
+    let withheld = |uid: &Option<String>| {
+        uid.as_deref()
+            .map(|value| crate::validation::disclosure::withheld(value).to_string())
+    };
     Ok(DicomWebReport {
         base_url: base.to_string(),
-        study: target
-            .study
-            .as_deref()
-            .map(|value| crate::validation::disclosure::withheld(value).to_string()),
-        series: target
-            .series
-            .as_deref()
-            .map(|value| crate::validation::disclosure::withheld(value).to_string()),
-        instance: target
-            .instance
-            .as_deref()
-            .map(|value| crate::validation::disclosure::withheld(value).to_string()),
+        study: withheld(&target.study),
+        series: withheld(&target.series),
+        instance: withheld(&target.instance),
         checks,
         objects: ValidationReport {
             profile: options.validation.profile,
@@ -296,6 +310,12 @@ impl Target {
         if missing && !self.missing_retrieve_url.iter().any(|known| known == level) {
             self.missing_retrieve_url.push(level.to_string());
         }
+    }
+
+    /// The Transfer Syntax the run knows the Instance's Frames to be in.
+    fn syntax(&self) -> Option<&str> {
+        let syntax = self.syntaxes.get(self.instance.as_ref()?)?;
+        Some(syntax.as_str())
     }
 
     fn series_path(&self) -> Option<String> {
@@ -346,6 +366,23 @@ struct Session<'s> {
 impl Session<'_> {
     fn skipped(&self, transaction: DicomWebTransaction) -> bool {
         self.options.skip.contains(&transaction)
+    }
+
+    /// Why the checks of `transaction` are not run, if it was left out.
+    fn skip_reason(&self, transaction: DicomWebTransaction) -> Option<String> {
+        self.skipped(transaction)
+            .then(|| format!("skipped by request (--skip {})", transaction.flag()))
+    }
+
+    /// Why the checks of `transaction` on the target's Instance are not run:
+    /// it was left out, or the run found no Instance.
+    fn unavailable(&self, target: &Target, transaction: DicomWebTransaction) -> Option<String> {
+        self.skip_reason(transaction).or_else(|| {
+            target
+                .instance_path()
+                .is_none()
+                .then(|| "no Instance to target".to_string())
+        })
     }
 
     /// The validation of a retrieved or stored file: its DICOM checks only,
@@ -399,10 +436,45 @@ impl Session<'_> {
         }
     }
 
+    /// `send` of a GET for the resource at `path` below the Base URI.
+    fn get(
+        &mut self,
+        verdict: &mut Verdict,
+        path: &str,
+        query: Option<&str>,
+        accept: &str,
+    ) -> Option<Exchange> {
+        let url = self.url(path, query);
+        self.send(verdict, &Request::get(url, accept))
+    }
+
+    /// The parts of a multipart/related Retrieve response held to
+    /// `expect_multipart`, and audited as representations of resources.
+    fn retrieved_parts<'e>(
+        &mut self,
+        verdict: &mut Verdict,
+        exchange: &'e Exchange,
+        root: Option<&str>,
+        reference: &str,
+    ) -> Option<(MediaType, Vec<Part<'e>>)> {
+        let (media, parts) = expect_multipart(verdict, exchange, root, reference)?;
+        self.audit.parts(exchange, &parts);
+        Some((media, parts))
+    }
+
     /// Records that the resources of `segment` (Table H-1) answered 200.
     fn served(&mut self, segment: &'static str) {
         self.served.insert(segment);
     }
+}
+
+/// The first value of `name` among header fields or media type parameters,
+/// whose names are held lowercase.
+fn first_value<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .find(|(candidate, _)| candidate == name)
+        .map(|(_, value)| value.as_str())
 }
 
 /// The kind of resource a request targeted.

@@ -68,6 +68,13 @@ fn request_attributes_repeat_the_accession_and_study() {
     assert!(!message.contains("A9"), "{message}");
     assert!(message.contains("Study Instance UID"), "{message}");
     assert!(message.contains("Issuer of Accession Number"), "{message}");
+    assert_eq!(
+        finding(
+            &report,
+            &crate::validation::conventions::ihe_dpia::REQUEST_ATTRIBUTES
+        ),
+        "Request Attributes Sequence item 1 has Accession Number (0008,0050) (value withheld: identifying; 2 characters), but the top level has (value withheld: identifying; 2 characters), first differing at character 2; Request Attributes Sequence item 1 has Study Instance UID (0020,000D) absent, but the top level has (value withheld: identifying; 33 characters); Request Attributes Sequence item 1 has an Issuer of Accession Number Sequence (0008,0051) that differs from the top level's"
+    );
     let absent = Scan::conformant(51).edit(LABEL, |object| {
         object.remove_element(tags::REQUEST_ATTRIBUTES_SEQUENCE);
     });

@@ -21,7 +21,11 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    match Cli::parse().command {
+    dispatch(Cli::parse().command)
+}
+
+fn dispatch(command: Command) -> Result<(), Box<dyn std::error::Error>> {
+    match command {
         Command::Convert {
             source,
             out,
@@ -54,36 +58,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::Coverage {
             source,
             encode,
-            max_frames_per_level,
-            full_frame_coverage,
-            max_levels,
-            max_level_ms,
+            sampling,
             json,
         } => Ok(cli_profile::handle_coverage(
-            source,
-            encode,
-            max_frames_per_level,
-            full_frame_coverage,
-            max_levels,
-            max_level_ms,
-            json,
+            source, encode, sampling, json,
         )?),
         Command::CoverageCorpus {
             root,
             encode,
-            max_frames_per_level,
-            full_frame_coverage,
-            max_levels,
-            max_level_ms,
+            sampling,
             json,
         } => Ok(cli_profile::handle_coverage_corpus(
-            root,
-            encode,
-            max_frames_per_level,
-            full_frame_coverage,
-            max_levels,
-            max_level_ms,
-            json,
+            root, encode, sampling, json,
         )?),
         Command::SustainConvert {
             source,
@@ -109,20 +95,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::Sustain {
             source,
             encode,
-            max_frames_per_level,
-            full_frame_coverage,
-            max_levels,
-            max_level_ms,
+            sampling,
             iterations,
             interval_ms,
             json,
         } => Ok(cli_profile::handle_sustain(
             source,
             encode,
-            max_frames_per_level,
-            full_frame_coverage,
-            max_levels,
-            max_level_ms,
+            sampling,
             iterations,
             interval_ms,
             json,

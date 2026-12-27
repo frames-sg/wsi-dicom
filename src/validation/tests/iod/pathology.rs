@@ -483,6 +483,44 @@ fn segmentation_constraints_bind_padding_types_and_sop_classes() {
     );
 }
 
+/// The conditions read the SOP Class the object is validated as, here the
+/// File Meta Information's because the Data Set's SOP Class UID names none:
+/// it is absent, or holds two Values.
+#[test]
+fn conditions_read_the_sop_class_the_object_is_validated_as() {
+    const SEGMENTATION: &str = "1.2.840.10008.5.1.4.1.1.66.4";
+    const LABEL_MAP: &str = "1.2.840.10008.5.1.4.1.1.66.7";
+    let tmp = tempfile::tempdir().unwrap();
+    let label_map = || {
+        let mut object = fixture("segmentation");
+        object.put(text(tags::SOP_CLASS_UID, VR::UI, LABEL_MAP));
+        object
+    };
+    let undeclared = write(tmp.path(), "label-map-undeclared", label_map(), |object| {
+        object.remove_element(tags::SOP_CLASS_UID);
+    });
+    let two_values = write(tmp.path(), "label-map-two-values", label_map(), |object| {
+        object.put(DataElement::new(
+            tags::SOP_CLASS_UID,
+            VR::UI,
+            PrimitiveValue::Strs([SEGMENTATION.to_string(), LABEL_MAP.to_string()].into()),
+        ));
+    });
+    for path in [&undeclared, &two_values] {
+        assert_iod_failure(
+            path,
+            ENUMERATED,
+            "Segmentation Type (0062,0001) \"BINARY\" is not an Enumerated Value [LABELMAP]",
+        );
+        // The difference itself stays a File Meta finding.
+        assert_iod_failure(
+            path,
+            "intrinsic-wsi-dicom-file-meta",
+            "Media Storage SOP Class UID (0002,0002) \"1.2.840.10008.5.1.4.1.1.66.7\" does not match SOP Class UID (0008,0016)",
+        );
+    }
+}
+
 #[test]
 fn an_object_of_another_sop_class_says_no_iod_rules_apply() {
     let tmp = tempfile::tempdir().unwrap();
@@ -540,7 +578,6 @@ fn a_parsed_object_is_checked_without_its_file_meta_or_pixel_values() {
     use crate::validation::iod::{run_iod_checks_on, Unavailable};
 
     let tmp = tempfile::tempdir().unwrap();
-    // Parsed as a reader would hold it, with multi-valued strings split.
     let mut file =
         dicom_object::open_file(write(tmp.path(), "parsed", fixture("segmentation"), |_| {}))
             .unwrap();

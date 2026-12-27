@@ -4,9 +4,9 @@
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 
-use super::facts::{describe_code, is_code, text};
+use super::facts::{describe_code, text};
 use crate::validation::disclosure::shown;
-use crate::validation::iod::items;
+use crate::validation::iod::{is_code, items};
 
 /// (111701, DCM, "Processing type").
 pub(super) const PROCESSING_TYPE: (&str, &str) = ("DCM", "111701");
@@ -118,10 +118,14 @@ impl Step<'_> {
         self.content.iter().find(|item| item.is(concept))
     }
 
+    /// The code of the step's Processing type.
+    fn processing(&self) -> Option<&InMemDicomObject> {
+        self.find(PROCESSING_TYPE).and_then(ContentItem::coded)
+    }
+
     /// Whether the step's Processing type is the code `processing`.
     pub(super) fn processing_is(&self, processing: (&str, &str)) -> bool {
-        self.find(PROCESSING_TYPE)
-            .and_then(ContentItem::coded)
+        self.processing()
             .is_some_and(|code| is_code(code, processing.0, processing.1))
     }
 
@@ -142,7 +146,7 @@ impl Step<'_> {
 
     /// "step N (processing type)" for messages.
     pub(super) fn describe(&self) -> String {
-        match self.find(PROCESSING_TYPE).and_then(ContentItem::coded) {
+        match self.processing() {
             Some(code) => format!(
                 "Specimen Preparation Sequence item {} (Processing type {})",
                 self.number,
@@ -165,7 +169,6 @@ impl Specimen<'_> {
         }
     }
 
-    /// The steps whose Processing type is `processing`.
     pub(super) fn steps_of(&self, processing: (&str, &str)) -> Vec<&Step<'_>> {
         self.steps
             .iter()
@@ -173,11 +176,16 @@ impl Specimen<'_> {
             .collect()
     }
 
-    /// The steps that record `concept` as a CODE Content Item.
-    pub(super) fn steps_coding(&self, concept: (&str, &str)) -> Vec<&Step<'_>> {
+    /// Whether a step of Processing type `processing` records `concept` as a
+    /// CODE Content Item.
+    pub(super) fn codes_in_step(&self, processing: (&str, &str), concept: (&str, &str)) -> bool {
         self.steps
             .iter()
-            .filter(|step| step.coded(concept).is_ok())
-            .collect()
+            .any(|step| step.processing_is(processing) && step.coded(concept).is_ok())
+    }
+
+    /// Whether a step records `concept` as a CODE Content Item.
+    pub(super) fn codes(&self, concept: (&str, &str)) -> bool {
+        self.steps.iter().any(|step| step.coded(concept).is_ok())
     }
 }

@@ -19,8 +19,10 @@ use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
 use super::disclosure::shown;
 use super::iod::{
-    dicom_edition, element_label, items, raw_tag, string_value, tag_text, Coded, Family,
+    dicom_edition, element_label, is_code, items, raw_tag, string_value, tag_text,
+    validated_sop_class, Family,
 };
+use super::wsi_conformance::{iod_of, SYNCHRONIZATION_IODS};
 use super::ValidationCheck;
 
 mod corpus;
@@ -35,13 +37,9 @@ pub(super) const SEGMENTATION_RULE: &str = "intrinsic-wsi-dicom-segmentation";
 pub(super) const PARAMETRIC_MAP_RULE: &str = "intrinsic-wsi-dicom-parametric-map";
 pub(super) const SYNCHRONIZATION_RULE: &str = "intrinsic-wsi-dicom-synchronization";
 
-/// The IODs that include the Synchronization Module (C.7.4.2): Parametric
-/// Map and the Enhanced, Comprehensive and Comprehensive 3D SR documents.
-const SYNCHRONIZED_IODS: [&str; 4] = ["A.75", "A.35.2", "A.35.3", "A.35.13"];
-
 /// Whether the object's IOD includes the Synchronization Module.
 pub(super) fn includes_synchronization(object: &DefaultDicomObject) -> bool {
-    super::wsi_conformance::iod_of(object).is_some_and(|iod| SYNCHRONIZED_IODS.contains(&iod))
+    iod_of(object).is_some_and(|iod| SYNCHRONIZATION_IODS.contains(&iod))
 }
 
 /// The Synchronization Module check of one object of an IOD that includes
@@ -74,24 +72,14 @@ pub(super) enum Iod {
 }
 
 impl Iod {
-    /// The IOD of the Data Set's SOP Class UID, or else of the File Meta
-    /// Information's, as the IOD checks select it.
+    /// The IOD of the SOP Class the object is validated as
+    /// (`validated_sop_class`), as the IOD checks select it; `None` for an
+    /// object of an IOD without a family check here.
     pub(super) fn of(object: &DefaultDicomObject) -> Option<Self> {
-        let declared = string_value(object, tags::SOP_CLASS_UID, 1);
-        let meta = Some(
-            object
-                .meta()
-                .media_storage_sop_class_uid()
-                .trim_end_matches(['\0', ' '])
-                .to_string(),
-        );
-        [declared, meta]
-            .into_iter()
-            .flatten()
-            .find_map(|uid| Self::of_sop_class(&uid))
+        validated_sop_class(object).and_then(Self::of_sop_class)
     }
 
-    pub(super) fn of_sop_class(uid: &str) -> Option<Self> {
+    fn of_sop_class(uid: &str) -> Option<Self> {
         Some(match uid {
             uids::MICROSCOPY_BULK_SIMPLE_ANNOTATIONS_STORAGE => Self::BulkAnnotations,
             uids::SEGMENTATION_STORAGE | uids::LABEL_MAP_SEGMENTATION_STORAGE => Self::Segmentation,
@@ -143,6 +131,21 @@ impl Findings {
             check.message.push_str(&self.unexamined.join("; "));
         }
         check
+    }
+}
+
+/// How many of something a check counted, and the first of them, numbered
+/// from 1.
+#[derive(Debug, Default)]
+pub(super) struct Occurrences {
+    pub(super) count: usize,
+    pub(super) first: Option<usize>,
+}
+
+impl Occurrences {
+    pub(super) fn add(&mut self, number: usize) {
+        self.count += 1;
+        self.first.get_or_insert(number);
     }
 }
 
@@ -206,10 +209,6 @@ pub(super) fn multiplicity(object: &InMemDicomObject, tag: Tag) -> Option<u32> {
         Value::Primitive(primitive) => Some(primitive.multiplicity()),
         _ => None,
     }
-}
-
-fn is_code(item: &InMemDicomObject, (scheme, value): (&str, &str)) -> bool {
-    Coded::of(item).is_some_and(|coded| coded.is(scheme, value))
 }
 
 /// The Attribute names messages give, by tag.
@@ -332,14 +331,12 @@ impl<'a> FunctionalGroups<'a> {
 
     /// Every Functional Group Item, with where it lies.
     pub(super) fn all(&self) -> impl Iterator<Item = (ItemPath, &'a InMemDicomObject)> + 'a {
-        let shared = self.shared.map(|item| (ItemPath::default(), item));
-        let per_frame = self.per_frame.iter().enumerate().map(|(index, item)| {
-            let path = ItemPath {
-                frame: Some(index),
-                item: None,
-            };
-            (path, item)
-        });
+        let shared = self.shared.map(|item| (ItemPath::shared(0), item));
+        let per_frame = self
+            .per_frame
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (ItemPath::frame(index), item));
         shared.into_iter().chain(per_frame)
     }
 
@@ -366,25 +363,50 @@ impl<'a> FunctionalGroups<'a> {
 
 /// Where a Functional Group Item, or an Item of a Macro in it, lies; it is
 /// formatted only when a message names it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct ItemPath {
-    /// The 0-based Per-Frame Functional Groups Item, or `None` for the
-    /// Shared one.
-    frame: Option<usize>,
+    group: Group,
     /// The Macro Sequence and the 0-based Item of it.
     item: Option<(Tag, usize)>,
 }
 
+/// A Functional Groups Sequence Item, by its 0-based index.
+#[derive(Clone, Copy, Debug)]
+enum Group {
+    Shared(usize),
+    PerFrame(usize),
+}
+
+impl ItemPath {
+    /// The 0-based Shared Functional Groups Item `index`: 0 for the one
+    /// Item the Sequence may hold (Table C.7.6.16-1).
+    pub(super) fn shared(index: usize) -> Self {
+        Self {
+            group: Group::Shared(index),
+            item: None,
+        }
+    }
+
+    /// The 0-based Per-Frame Functional Groups Item `index`.
+    pub(super) fn frame(index: usize) -> Self {
+        Self {
+            group: Group::PerFrame(index),
+            item: None,
+        }
+    }
+}
+
 impl std::fmt::Display for ItemPath {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.frame {
-            None => formatter.write_str("Shared Functional Groups Sequence[1] > ")?,
-            Some(index) => write!(
-                formatter,
-                "Per-Frame Functional Groups Sequence[{}] > ",
-                index + 1
-            )?,
-        }
+        let (sequence, index) = match self.group {
+            Group::Shared(index) => ("Shared", index),
+            Group::PerFrame(index) => ("Per-Frame", index),
+        };
+        write!(
+            formatter,
+            "{sequence} Functional Groups Sequence[{}] > ",
+            index + 1
+        )?;
         if let Some((sequence, index)) = self.item {
             write!(formatter, "{}[{}] > ", label(sequence), index + 1)?;
         }
@@ -482,13 +504,13 @@ const LATERALITY_CODES: [(&str, &str, &str); 6] = [
 ];
 
 /// The lateralities that the modifier codes of `modifiers` mean.
-fn modifier_lateralities(
+pub(super) fn modifier_lateralities(
     modifiers: &[InMemDicomObject],
 ) -> impl Iterator<Item = &'static str> + '_ {
     modifiers.iter().filter_map(|code| {
         LATERALITY_CODES
             .iter()
-            .find(|(scheme, value, _)| is_code(code, (scheme, value)))
+            .find(|(scheme, value, _)| is_code(code, scheme, value))
             .map(|(_, _, laterality)| *laterality)
     })
 }
@@ -543,9 +565,9 @@ pub(super) fn color_space(object: &InMemDicomObject, table: &str, findings: &mut
     }
 }
 
-/// The Palette Color Lookup Table Data and Segmented Data of red, green and
-/// blue, and their Descriptors.
-const PALETTE: [(&str, Tag, Tag, Tag); 3] = [
+/// Red, green and blue, each with its Palette Color Lookup Table Descriptor,
+/// Data and Segmented Data.
+pub(super) const PALETTE: [(&str, Tag, Tag, Tag); 3] = [
     (
         "Red",
         tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,

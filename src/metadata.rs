@@ -1,8 +1,9 @@
-use std::io::Read;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::bounded_read::read_at_most;
+use crate::error::io_error;
 use crate::Error;
 
 mod dicom_validation;
@@ -226,35 +227,22 @@ impl MetadataSource {
     /// Read a bounded JSON file and map it into FHIR R4 or strict DICOM metadata.
     pub fn from_json_file(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
-        let file = std::fs::File::open(path).map_err(|source| Error::Io {
+        let json_error = |source| Error::Json {
             path: path.to_path_buf(),
             source,
-        })?;
-        let mut limited = file.take(METADATA_JSON_MAX_BYTES.saturating_add(1));
-        let mut bytes = Vec::new();
-        limited
-            .read_to_end(&mut bytes)
-            .map_err(|source| Error::Io {
-                path: path.to_path_buf(),
-                source,
-            })?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > METADATA_JSON_MAX_BYTES {
-            return Err(Error::Metadata {
+        };
+        let file = std::fs::File::open(path).map_err(io_error(path))?;
+        let bytes = read_at_most(file, METADATA_JSON_MAX_BYTES)
+            .map_err(io_error(path))?
+            .ok_or_else(|| Error::Metadata {
                 reason: format!(
                     "metadata JSON {} exceeds {} byte limit",
                     path.display(),
                     METADATA_JSON_MAX_BYTES
                 ),
-            });
-        }
-        let value = serde_json::from_slice(&bytes).map_err(|source| Error::Json {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        Self::from_json_value(value).map_err(|source| Error::Json {
-            path: path.to_path_buf(),
-            source,
-        })
+            })?;
+        let value = serde_json::from_slice(&bytes).map_err(json_error)?;
+        Self::from_json_value(value).map_err(json_error)
     }
 
     /// Map metadata JSON into either FHIR R4 or strict DICOM metadata input.
@@ -271,7 +259,7 @@ impl MetadataSource {
         let metadata = match self {
             Self::Strict(metadata) => metadata.as_ref().clone(),
             Self::ResearchPlaceholder => DicomMetadata::research_placeholder(),
-            Self::FhirR4Bundle(bundle) => DicomMetadata::from_fhir_r4_bundle(bundle)?,
+            Self::FhirR4Bundle(bundle) => fhir_r4::map_bundle(bundle)?,
         };
         metadata.validate_for_export()?;
         Ok(metadata)

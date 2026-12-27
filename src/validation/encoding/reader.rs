@@ -44,6 +44,15 @@ enum Input {
     Inflate(Box<DeflateDecoder<BufReader<Take<File>>>>),
 }
 
+/// The file at `path`, positioned at `offset`, and how many bytes follow
+/// within its first `max_input_bytes`.
+fn open(path: &Path, offset: u64, max_input_bytes: u64) -> io::Result<(File, u64)> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len().min(max_input_bytes);
+    file.seek(SeekFrom::Start(offset))?;
+    Ok((file, length.saturating_sub(offset)))
+}
+
 pub(super) struct Source {
     input: Input,
     window: Vec<u8>,
@@ -57,12 +66,8 @@ pub(super) struct Source {
 
 impl Source {
     /// The Data Set of `path` from byte `offset`, within the first
-    /// `max_input_bytes` of the file.
     pub(super) fn file(path: &Path, offset: u64, max_input_bytes: u64) -> io::Result<Self> {
-        let mut file = File::open(path)?;
-        let length = file.metadata()?.len().min(max_input_bytes);
-        let limit = length.saturating_sub(offset);
-        file.seek(SeekFrom::Start(offset))?;
+        let (file, limit) = open(path, offset, max_input_bytes)?;
         Ok(Self::new(
             Input::File {
                 file,
@@ -80,10 +85,8 @@ impl Source {
         max_input_bytes: u64,
         max_inflated_bytes: u64,
     ) -> io::Result<Self> {
-        let mut file = File::open(path)?;
-        let length = file.metadata()?.len().min(max_input_bytes);
-        file.seek(SeekFrom::Start(offset))?;
-        let compressed = BufReader::new(file.take(length.saturating_sub(offset)));
+        let (file, length) = open(path, offset, max_input_bytes)?;
+        let compressed = BufReader::new(file.take(length));
         Ok(Self::new(
             Input::Inflate(Box::new(DeflateDecoder::new(compressed))),
             max_inflated_bytes,

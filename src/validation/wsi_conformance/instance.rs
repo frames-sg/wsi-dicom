@@ -2,8 +2,8 @@ use dicom_dictionary_std::tags;
 use dicom_object::DefaultDicomObject;
 
 use super::fields::{
-    optional_string, require_numeric_value, required_finite_float64, required_positive_u64,
-    required_string, required_type_two_string, sequence_items,
+    optional_string, optional_u64, require_numeric_value, required, required_finite_float64,
+    required_positive_u64, required_string, required_type_two_string, required_u64, sequence_items,
 };
 use super::lossy_encoding::{lossiness, Lossiness};
 use super::nested::Nested;
@@ -11,17 +11,15 @@ use super::pixel_syntax::{
     is_motion_syntax, is_native, motion_departures, planar_configuration_section,
     standard_photometric, validate_motion_syntax, validate_photometric_for_syntax, NOT_NATIVE,
 };
-use super::VL_WSI;
+use super::{PARAMETRIC_MAP, SEGMENTATION, VL_WSI};
 use crate::icc::validate_dicom_icc_profile;
 use crate::validation::disclosure::shown;
-use crate::validation::iod::EDITION;
+use crate::validation::iod::{unpadded, EDITION};
 
 pub(super) fn validate_core_image_profile_rule(object: &DefaultDicomObject) -> Result<(), String> {
-    let image_type = object
-        .element(tags::IMAGE_TYPE)
-        .map_err(|_| "Image Type is missing".to_string())?
-        .to_multi_str()
-        .map_err(|err| format!("Image Type is invalid: {err}"))?;
+    let image_type = required(object, tags::IMAGE_TYPE, "Image Type", |element| {
+        element.to_multi_str()
+    })?;
     if image_type.len() != 4 {
         return Err(format!(
             "Image Type has {} values, expected four",
@@ -343,16 +341,16 @@ pub(super) fn validate_lossy_rule(object: &DefaultDicomObject, iod: &str) -> Res
                     "Lossy Image Compression is 00, but the Frames are {evidence}; an image that has undergone lossy compression is 01"
                 ));
             }
-            lossy_history(object, iod, encoding, false)
+            lossy_history(object, encoding, false)
         }
-        Some("01") => lossy_history(object, iod, encoding, iod == VL_WSI),
+        Some("01") => lossy_history(object, encoding, iod == VL_WSI),
         None => {
             if let Lossiness::Lossy { evidence, .. } = encoding {
                 return Err(format!(
                     "Lossy Image Compression (0028,2110) is absent, but the Frames are {evidence}; the Value of an image that has undergone lossy compression is 01"
                 ));
             }
-            lossy_history(object, iod, encoding, false)
+            lossy_history(object, encoding, false)
         }
         Some(flag) => Err(format!(
             "Lossy Image Compression is {}, expected 00 or 01",
@@ -366,7 +364,6 @@ pub(super) fn validate_lossy_rule(object: &DefaultDicomObject, iod: &str) -> Res
 /// Method names the coding the Frames show. `required` asks for both.
 fn lossy_history(
     object: &DefaultDicomObject,
-    iod: &str,
     encoding: Lossiness,
     required: bool,
 ) -> Result<(), String> {
@@ -424,7 +421,6 @@ fn lossy_history(
         .map(|method| method.trim().to_string())
         .unwrap_or_default();
     if actual_method != expected_method {
-        let _ = iod;
         return Err(format!(
             "the Frames are {evidence}, so the last Lossy Image Compression Method is {expected_method}, but it is {}",
             shown(tags::LOSSY_IMAGE_COMPRESSION_METHOD, &actual_method)
@@ -437,7 +433,7 @@ fn lossy_history(
 /// stream is not validated. PS3.3 also advises against lossy compression
 /// of Segmentations and Parametric Maps.
 pub(super) fn video_syntax_advisory(object: &DefaultDicomObject, iod: &str) -> Option<String> {
-    let syntax = object.meta().transfer_syntax.trim_end_matches(['\0', ' ']);
+    let syntax = unpadded(&object.meta().transfer_syntax);
     if !is_motion_syntax(syntax) {
         return None;
     }
@@ -445,10 +441,10 @@ pub(super) fn video_syntax_advisory(object: &DefaultDicomObject, iod: &str) -> O
         VL_WSI => format!(
             "PS3.3 {EDITION} C.8.12.4.1.5 permits the MONOCHROME2 pixel format of single-component MPEG2"
         ),
-        "A.51" => format!(
+        SEGMENTATION => format!(
             "it is not advisable to lossy compress a Segmentation Instance, and in particular BINARY or LABELMAP Segmentation Instances should not be lossy compressed (PS3.3 {EDITION} C.8.20.2.2)"
         ),
-        "A.75" => format!(
+        PARAMETRIC_MAP => format!(
             "it is not advisable to lossy compress a Parametric Map SOP Instance, since that will alter the quantitative values that are the intent of the object (PS3.3 {EDITION} C.8.32.2.1)"
         ),
         _ => return None,
@@ -497,11 +493,7 @@ pub(super) fn validate_image_metadata_rule(
     }
     let allocated = required_positive_u64(object, tags::BITS_ALLOCATED, "Bits Allocated")?;
     let stored = required_positive_u64(object, tags::BITS_STORED, "Bits Stored")?;
-    let high_bit = object
-        .element(tags::HIGH_BIT)
-        .map_err(|_| "High Bit is missing".to_string())?
-        .to_int::<u64>()
-        .map_err(|err| format!("High Bit is invalid: {err}"))?;
+    let high_bit = required_u64(object, tags::HIGH_BIT, "High Bit")?;
     if !matches!(allocated, 8 | 16) || stored != allocated {
         return Err(format!(
             "VL WSI requires Bits Allocated 8 or 16 and equal Bits Stored, found {allocated}/{stored}"
@@ -512,11 +504,7 @@ pub(super) fn validate_image_metadata_rule(
             "High Bit {high_bit} does not equal Bits Stored - 1"
         ));
     }
-    let representation = object
-        .element(tags::PIXEL_REPRESENTATION)
-        .map_err(|_| "Pixel Representation is missing".to_string())?
-        .to_int::<u64>()
-        .map_err(|err| format!("Pixel Representation is invalid: {err}"))?;
+    let representation = required_u64(object, tags::PIXEL_REPRESENTATION, "Pixel Representation")?;
     if representation != 0 {
         return Err(format!(
             "Pixel Representation is {representation}, expected unsigned 0"
@@ -551,11 +539,7 @@ const COLOR_BY_PIXEL: [&str; 4] = ["YBR_FULL_422", "YBR_PARTIAL_420", "YBR_ICT",
 /// of any IOD. Absent attributes are presence violations the IOD checks
 /// report.
 fn general_image_metadata(object: &DefaultDicomObject, syntax: &str, violations: &mut Vec<String>) {
-    let integer = |tag| {
-        object
-            .get(tag)
-            .and_then(|element| element.to_int::<u64>().ok())
-    };
+    let integer = |tag| optional_u64(object, tag);
     if let Some((section, departures)) = motion_departures(object, syntax) {
         if !departures.is_empty() {
             violations.push(format!(
@@ -626,11 +610,7 @@ fn photometric_for_syntax(syntax: &str, photometric: &str, violations: &mut Vec<
 /// complement sample is the High Bit. Floating point Pixel Data has no Bits
 /// Stored, High Bit or Pixel Representation (PS3.5 8.2).
 fn sample_bits(object: &DefaultDicomObject, violations: &mut Vec<String>) {
-    let integer = |tag| {
-        object
-            .get(tag)
-            .and_then(|element| element.to_int::<u64>().ok())
-    };
+    let integer = |tag| optional_u64(object, tag);
     let allocated = integer(tags::BITS_ALLOCATED);
     if let Some(allocated) = allocated.filter(|bits| *bits != 1 && bits % 8 != 0) {
         violations.push(format!(

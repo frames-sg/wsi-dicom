@@ -29,15 +29,18 @@ use dicom_object::{DefaultDicomObject, InMemDicomObject};
 use super::disclosure::shown_or;
 use super::encoding::explicit_little_endian;
 use super::iod::{
-    element_label, integer_value, items, string_value, tag_values, Family, EDITION, MAX_NESTING,
+    element_label, integer_value, items, string_value, tag_values, unpadded, Family, EDITION,
+    MAX_NESTING,
 };
 use super::wsi_conformance::rule_path;
 use super::{intrinsic_check, ValidationCheck, ValidationStatus};
 use algorithm::MacAlgorithm;
+// Shared with the Encrypted Attributes check, which reads CMS from OB Values too.
+pub(super) use keys::{der_encoding, RSA_ENCRYPTION};
 use stream::{Hashing, MacStream, MacSyntax};
 use timestamp::Timestamp;
 
-const DIGITAL_SIGNATURES_RULE: &str = "intrinsic-wsi-dicom-digital-signatures";
+pub(super) const DIGITAL_SIGNATURES_RULE: &str = "intrinsic-wsi-dicom-digital-signatures";
 /// Length to End (retired) and the Item Delimitation Item, which a signature
 /// excludes (PS3.3 C.12.1.1.3.1.1).
 const LENGTH_TO_END: Tag = Tag(0x0008, 0x0001);
@@ -55,10 +58,7 @@ pub(super) fn run_digital_signatures_check(
 ) -> ValidationCheck {
     let citation = citation();
     let mut verifier = Verifier {
-        file_syntax: object
-            .meta()
-            .transfer_syntax()
-            .trim_end_matches(['\0', ' ']),
+        file_syntax: unpadded(object.meta().transfer_syntax()),
         findings: Family::default(),
         verified: 0,
         timestamps: 0,

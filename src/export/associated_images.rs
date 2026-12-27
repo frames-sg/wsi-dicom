@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use wsi_rs::Slide;
 
+use super::frame_region::decoded_frame_bytes;
 use super::icc_profile::{resolve_icc_profile, resolve_label_camera_icc_profile};
 use super::jobs::refuse_existing_output;
 use super::jpeg_baseline::{
@@ -21,7 +22,7 @@ use crate::coordinate::InstanceCoordinate;
 use crate::encode::encode_dicom_lossless;
 use crate::error::Error;
 use crate::instance_context::{associated_output_path, vl_wsi_file_meta, AssociatedInstanceIds};
-use crate::lossy::{uncompressed_pixel_bytes, LossyCompressionHistory, JPEG_BASELINE_METHOD};
+use crate::lossy::{LossyCompressionHistory, JPEG_BASELINE_METHOD};
 use crate::metadata::DicomMetadata;
 use crate::options::{
     AssociatedImageKind, ConformanceLevel, NormalizedExportOptions, PixelReencodePolicy,
@@ -388,12 +389,7 @@ fn encode_frame(
                 subsampling,
                 jpeg_baseline_cpu_restart_interval(width, height, subsampling),
             )?;
-            let uncompressed = uncompressed_pixel_bytes(
-                u64::from(width),
-                u64::from(height),
-                u64::from(profile.components),
-                profile.bits_allocated,
-            )?;
+            let uncompressed = decoded_frame_bytes(width, height, profile)?;
             let compressed = u64::try_from(encoded.data.len()).unwrap_or(u64::MAX);
             Ok(EncodedAssociatedFrame {
                 lossy_compression: LossyCompressionHistory::from_byte_counts(

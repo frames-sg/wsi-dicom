@@ -5,17 +5,19 @@ use wsi_rs::Slide;
 
 use super::j2k_policy::{
     effective_lossless_j2k_encode_backend, jpeg_direct_htj2k_supported_for_backend,
-    lossless_j2k_cpu_fallback_indices, validate_dicom_j2k_frame,
+    lossless_j2k_cpu_fallback_indices, reject_lossy_j2k_lossless_fallback,
+    validate_dicom_j2k_frame,
 };
 use super::lossless_j2k_cpu::{
     encode_cpu_input_lossless_j2k_planned_batch, LosslessJ2kCpuBatchOutcome,
     LosslessJ2kCpuBatchSettings,
 };
 use super::lossless_j2k_direct_routes::{
-    encode_cpu_input_tile, lossless_j2k_direct_route_succeeded, LosslessJ2kDirectRouteBatch,
+    encode_cpu_input_tile, encode_direct_lossless_j2k_routes, lossless_j2k_direct_route_succeeded,
+    ExistingLosslessJ2kFrameContext, LosslessJ2kDirectRouteBatch,
 };
 use super::lossless_j2k_plan::LosslessJ2kPlannedFrame;
-use super::{ensure_consistent_pixel_profile, hybrid_lane, jpeg_direct_htj2k};
+use super::{ensure_consistent_pixel_profile, hybrid_lane, j2k_direct_htj2k, jpeg_direct_htj2k};
 use crate::coordinate::InstanceCoordinate;
 use crate::encode::{DicomJ2kEncoder, EncodedDicomJ2kFrame};
 use crate::error::Error;
@@ -41,7 +43,7 @@ use super::metal_input::{
 #[cfg(all(feature = "metal", target_os = "macos"))]
 use super::route_cache::AutoLosslessJ2kRouteDecision;
 
-pub(super) struct ResolvedLosslessJ2kFallbackFrame {
+struct ResolvedLosslessJ2kFallbackFrame {
     encoded: Result<EncodedDicomJ2kFrame, Error>,
     profile: PixelProfile,
     used_gpu_input: bool,
@@ -60,12 +62,15 @@ pub(super) struct LosslessJ2kBatchContext<'a> {
 }
 
 pub(super) struct LosslessJ2kRoutePipeline {
-    pub(super) encoder: DicomJ2kEncoder,
+    encoder: DicomJ2kEncoder,
     #[cfg(all(feature = "metal", target_os = "macos"))]
     pub(super) metal_input: MetalInputTileReader,
     pub(super) metrics: ExportMetrics,
     pub(super) pixel_profile: Option<PixelProfile>,
-    pub(super) jpeg_direct_encoder: Option<jpeg_direct_htj2k::BatchEncoder>,
+    jpeg_direct_encoder: Option<jpeg_direct_htj2k::BatchEncoder>,
+    /// Frames the automatic route probe may examine.
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    auto_probe_frame_count: usize,
 }
 
 impl LosslessJ2kRoutePipeline {
@@ -75,6 +80,13 @@ impl LosslessJ2kRoutePipeline {
         _location: InstanceCoordinate,
         route_scope_frames: u64,
     ) -> Result<Self, Error> {
+        // An export's scope is a u32 frame count; only a route profile's can
+        // exceed usize.
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        let auto_probe_frame_count =
+            usize::try_from(route_scope_frames).map_err(|_| Error::Unsupported {
+                reason: "route profile frame count exceeds platform addressable memory".into(),
+            })?;
         let effective_backend = effective_lossless_j2k_encode_backend(options, route_scope_frames);
         let encoder = DicomJ2kEncoder::new(
             effective_backend,
@@ -152,11 +164,117 @@ impl LosslessJ2kRoutePipeline {
             metrics,
             pixel_profile: None,
             jpeg_direct_encoder,
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            auto_probe_frame_count,
         })
+    }
+
+    /// Run a planned batch, whose first tile row is `row`, through the
+    /// compressed-domain routes, then device input, then CPU encodes of the
+    /// frames no earlier route produced. `direct_j2k` holds the batch's
+    /// recodes from [`j2k_direct_htj2k::recode_planned_batch`], which runs
+    /// first because it can revise the plan.
+    pub(super) fn route_batch(
+        &mut self,
+        context: LosslessJ2kBatchContext<'_>,
+        direct_j2k: Vec<Option<Result<j2k_direct_htj2k::BatchOutcome, Error>>>,
+        _row: u64,
+    ) -> Result<LosslessJ2kRoutedBatch, Error> {
+        let direct_routes =
+            encode_direct_lossless_j2k_routes(context, &mut self.jpeg_direct_encoder, direct_j2k)?;
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        let routed_tiles = route_lossless_j2k_metal_input_runs(
+            context,
+            &mut self.metal_input,
+            &mut self.encoder,
+            _row,
+            &direct_routes,
+            self.auto_probe_frame_count,
+            &mut self.metrics,
+        )?;
+        let cpu_batch_results = encode_lossless_j2k_cpu_fallback_batch(
+            context,
+            &mut self.encoder,
+            &mut self.metrics,
+            |idx| {
+                #[cfg(all(feature = "metal", target_os = "macos"))]
+                if routed_tiles[idx].is_some() {
+                    return true;
+                }
+                lossless_j2k_direct_route_succeeded(&direct_routes, idx)
+            },
+        )?;
+        Ok(LosslessJ2kRoutedBatch {
+            direct_routes,
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            routed_tiles,
+            cpu_batch_results,
+        })
+    }
+
+    /// Frame `idx` of a routed batch, for recording the codestream a
+    /// passthrough or direct route left for it.
+    pub(super) fn existing_frame<'a>(
+        &'a mut self,
+        context: LosslessJ2kBatchContext<'a>,
+        batch: &'a mut LosslessJ2kRoutedBatch,
+        idx: usize,
+    ) -> ExistingLosslessJ2kFrameContext<'a> {
+        ExistingLosslessJ2kFrameContext {
+            idx,
+            planned_frame: &context.planned[idx],
+            direct_routes: &mut batch.direct_routes,
+            options: context.options,
+            metrics: &mut self.metrics,
+            pixel_profile: &mut self.pixel_profile,
+        }
+    }
+
+    /// The validated encode of frame `idx`, which no compressed-domain route
+    /// produced: the batch's device or CPU result, or else a CPU encode now.
+    /// `map_encode_error` adapts an encode or validation failure.
+    pub(super) fn encoded_frame(
+        &mut self,
+        context: LosslessJ2kBatchContext<'_>,
+        batch: &mut LosslessJ2kRoutedBatch,
+        idx: usize,
+        mismatch_reason: &'static str,
+        map_encode_error: impl FnOnce(Error) -> Error,
+    ) -> Result<EncodedDicomJ2kFrame, Error> {
+        let planned_frame = &context.planned[idx];
+        let transfer_syntax = context.options.semantics.transfer_syntax;
+        reject_lossy_j2k_lossless_fallback(planned_frame, transfer_syntax)?;
+        if planned_frame.compressed_source_reencode {
+            self.metrics.record_compressed_source_reencode();
+        }
+        let resolved = resolve_lossless_j2k_fallback_frame(
+            context,
+            &mut self.encoder,
+            planned_frame,
+            &mut batch.cpu_batch_results[idx],
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            batch.routed_tiles[idx].take(),
+        )?;
+        record_resolved_lossless_j2k_fallback_frame(
+            &mut self.metrics,
+            &mut self.pixel_profile,
+            resolved,
+            transfer_syntax,
+            mismatch_reason,
+            map_encode_error,
+        )
     }
 }
 
-pub(super) fn encode_lossless_j2k_cpu_fallback_batch(
+/// One planned batch after every route has run, indexed like its plan.
+pub(super) struct LosslessJ2kRoutedBatch {
+    direct_routes: LosslessJ2kDirectRouteBatch,
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    routed_tiles: Vec<Option<RoutedLosslessJ2kTile>>,
+    cpu_batch_results: Vec<Option<LosslessJ2kCpuBatchOutcome>>,
+}
+
+fn encode_lossless_j2k_cpu_fallback_batch(
     context: LosslessJ2kBatchContext<'_>,
     j2k_encoder: &mut DicomJ2kEncoder,
     _metrics: &mut ExportMetrics,
@@ -226,19 +344,7 @@ pub(super) fn encode_lossless_j2k_cpu_fallback_batch(
     Ok(cpu_batch_results)
 }
 
-pub(super) fn encode_lossless_j2k_cpu_fallback_after_routes(
-    context: LosslessJ2kBatchContext<'_>,
-    j2k_encoder: &mut DicomJ2kEncoder,
-    metrics: &mut ExportMetrics,
-    direct_routes: &LosslessJ2kDirectRouteBatch,
-    mut routed_result_is_ready: impl FnMut(usize) -> bool,
-) -> Result<Vec<Option<LosslessJ2kCpuBatchOutcome>>, Error> {
-    encode_lossless_j2k_cpu_fallback_batch(context, j2k_encoder, metrics, |idx| {
-        routed_result_is_ready(idx) || lossless_j2k_direct_route_succeeded(direct_routes, idx)
-    })
-}
-
-pub(super) fn resolve_lossless_j2k_fallback_frame(
+fn resolve_lossless_j2k_fallback_frame(
     context: LosslessJ2kBatchContext<'_>,
     j2k_encoder: &mut DicomJ2kEncoder,
     planned_frame: &LosslessJ2kPlannedFrame,
@@ -266,34 +372,27 @@ pub(super) fn resolve_lossless_j2k_fallback_frame(
         });
     }
 
-    let (encoded, profile, input_decode_duration, compose_duration) =
-        if let Some(outcome) = cpu_batch_result.take() {
-            (
-                outcome.encoded,
-                outcome.profile,
-                outcome.input_decode_duration,
-                outcome.compose_duration,
-            )
-        } else {
-            encode_cpu_input_tile(
-                slide,
-                j2k_encoder,
-                location,
-                planned_frame.rect(),
-                tile_size,
-            )?
-        };
+    let outcome = match cpu_batch_result.take() {
+        Some(outcome) => outcome,
+        None => encode_cpu_input_tile(
+            slide,
+            j2k_encoder,
+            location,
+            planned_frame.rect(),
+            tile_size,
+        )?,
+    };
 
     Ok(ResolvedLosslessJ2kFallbackFrame {
-        encoded,
-        profile: j2k_encoded_lossless_profile(profile, transfer_syntax),
+        encoded: outcome.encoded,
+        profile: j2k_encoded_lossless_profile(outcome.profile, transfer_syntax),
         used_gpu_input: false,
-        input_decode_duration,
-        compose_duration,
+        input_decode_duration: outcome.input_decode_duration,
+        compose_duration: outcome.compose_duration,
     })
 }
 
-pub(super) fn record_resolved_lossless_j2k_fallback_frame(
+fn record_resolved_lossless_j2k_fallback_frame(
     metrics: &mut ExportMetrics,
     pixel_profile: &mut Option<PixelProfile>,
     resolved: ResolvedLosslessJ2kFallbackFrame,
@@ -328,7 +427,7 @@ pub(super) fn record_resolved_lossless_j2k_fallback_frame(
 }
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
-pub(super) fn route_lossless_j2k_metal_input_runs(
+fn route_lossless_j2k_metal_input_runs(
     context: LosslessJ2kBatchContext<'_>,
     metal_input: &mut MetalInputTileReader,
     j2k_encoder: &mut DicomJ2kEncoder,

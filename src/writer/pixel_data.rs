@@ -3,15 +3,18 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use dicom_core::{header::Header, DataElement, PrimitiveValue, VR};
+use dicom_core::{header::Header, DataElement, PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::tags;
 use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
 
-use super::encoding::{format_ds, write_item_header, write_tag};
-use super::frame_index::FrameIndexSpool;
-use super::functional_groups::PerFrameFunctionalGroupsPlan;
+use super::encoding::{
+    format_ds, write_item_header, write_long_element_header, write_sequence_delimiter,
+};
+use super::frame_index::{FrameIndexRecord, FrameIndexSpool};
+use super::functional_groups::{dimension_organization_type, PerFrameFunctionalGroupsPlan};
 use super::persistence::{flush_and_sync_dicom_writer, PendingDicomOutput};
 use super::spool_path::frame_index_spool_path;
+use crate::error::io_error;
 use crate::Error;
 
 pub(super) const DICOM_FILE_WRITE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
@@ -35,12 +38,7 @@ pub(crate) fn pixel_data_offsets_from_lengths(lengths: &[u64]) -> Result<Vec<u64
     for &raw_len in lengths {
         let padded_len = u64::from(padded_fragment_len(raw_len)?);
         offsets.push(next_extended_offset);
-        next_extended_offset = next_extended_offset
-            .checked_add(8)
-            .and_then(|offset| offset.checked_add(padded_len))
-            .ok_or_else(|| Error::Unsupported {
-                reason: "extended offset table overflow".into(),
-            })?;
+        next_extended_offset = following_fragment_offset(next_extended_offset, padded_len)?;
     }
     Ok(offsets)
 }
@@ -170,23 +168,10 @@ impl StreamingPixelDataFrameWriter<'_> {
                 ),
             });
         }
-        let padded_len_u32 = padded_fragment_len(raw_len)?;
-        let padded_len = u64::from(padded_len_u32);
+        let padded_len = padded_fragment_len(raw_len)?;
         let started = Instant::now();
-        write_item_header(self.output, padded_len_u32).map_err(|source| Error::Io {
-            path: self.path.clone(),
-            source,
-        })?;
-        write_frame(self.output).map_err(|source| Error::Io {
-            path: self.path.clone(),
-            source,
-        })?;
-        if raw_len != padded_len {
-            self.output.write_all(&[0]).map_err(|source| Error::Io {
-                path: self.path.clone(),
-                source,
-            })?;
-        }
+        write_fragment(self.output, raw_len, padded_len, write_frame)
+            .map_err(io_error(&self.path))?;
         self.streaming_write_duration = self
             .streaming_write_duration
             .saturating_add(started.elapsed());
@@ -198,13 +183,8 @@ impl StreamingPixelDataFrameWriter<'_> {
                 .ok_or_else(|| Error::Unsupported {
                     reason: "total streamed PixelData length overflow".into(),
                 })?;
-        self.next_extended_offset = self
-            .next_extended_offset
-            .checked_add(8)
-            .and_then(|offset| offset.checked_add(padded_len))
-            .ok_or_else(|| Error::Unsupported {
-                reason: "extended offset table overflow".into(),
-            })?;
+        self.next_extended_offset =
+            following_fragment_offset(self.next_extended_offset, u64::from(padded_len))?;
         self.frames_written += 1;
         Ok(())
     }
@@ -273,11 +253,7 @@ pub(crate) fn write_dicom_object_with_streamed_pixel_data(
         .element(tags::DIMENSION_ORGANIZATION_TYPE)
         .ok()
         .and_then(|element| element.to_str().ok().map(|value| value.trim().to_string()));
-    let expected = if per_frame_plan.is_sparse() {
-        "TILED_SPARSE"
-    } else {
-        "TILED_FULL"
-    };
+    let expected = dimension_organization_type(per_frame_plan.is_sparse());
     if organization.as_deref() != Some(expected) {
         return Err(Error::DicomWrite {
             path: path.to_path_buf(),
@@ -349,24 +325,13 @@ pub(crate) fn write_dicom_object_with_streamed_pixel_data(
     let deferred_lossy_ratio_offset = if deferred_lossy_compression.is_some() {
         let mut prefix = object.clone();
         prefix.retain(|element| element.tag() <= tags::LOSSY_IMAGE_COMPRESSION_RATIO);
-        let prefix_file = prefix
-            .with_meta(meta.clone())
-            .map_err(|err| Error::DicomWrite {
-                path: path.to_path_buf(),
-                message: err.to_string(),
-            })?;
         let mut sink = io::sink();
         let mut counter = ExactFrameLengthWriter {
             inner: &mut sink,
             expected: u64::MAX,
             written: 0,
         };
-        prefix_file
-            .write_all(&mut counter)
-            .map_err(|err| Error::DicomWrite {
-                path: path.to_path_buf(),
-                message: err.to_string(),
-            })?;
+        write_data_set(path, prefix, meta.clone(), &mut counter)?;
         Some(
             counter
                 .written
@@ -379,29 +344,13 @@ pub(crate) fn write_dicom_object_with_streamed_pixel_data(
     } else {
         None
     };
-    object
-        .with_meta(meta)
-        .map_err(|err| Error::DicomWrite {
-            path: path.to_path_buf(),
-            message: err.to_string(),
-        })?
-        .write_all(&mut file)
-        .map_err(|err| Error::DicomWrite {
-            path: path.to_path_buf(),
-            message: err.to_string(),
-        })?;
+    write_data_set(path, object, meta, &mut file)?;
     let per_frame_bytes = per_frame_plan.write_to(&mut file, per_frame_budget)?;
     let extended_offset_table_locations = if use_basic_offset_table {
         None
     } else {
-        Some(
-            write_empty_extended_offset_tables(&mut file, frame_count).map_err(|source| {
-                Error::Io {
-                    path: path.to_path_buf(),
-                    source,
-                }
-            })?,
-        )
+        let value_bytes = extended_offset_table_value_bytes(frame_count)?;
+        Some(write_empty_extended_offset_tables(&mut file, value_bytes).map_err(io_error(path))?)
     };
     let metadata_bytes = per_frame_bytes
         .checked_add(offset_table_bytes)
@@ -409,10 +358,7 @@ pub(crate) fn write_dicom_object_with_streamed_pixel_data(
             reason: "DICOM metadata byte count overflow".into(),
         })?;
     let basic_offsets: &[u32] = if use_basic_offset_table { &[0] } else { &[] };
-    write_encapsulated_pixel_data_header(&mut file, basic_offsets).map_err(|source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    write_encapsulated_pixel_data_header(&mut file, basic_offsets).map_err(io_error(path))?;
 
     let mut writer = StreamingPixelDataFrameWriter {
         path: path.to_path_buf(),
@@ -433,14 +379,8 @@ pub(crate) fn write_dicom_object_with_streamed_pixel_data(
                 .into(),
         });
     }
-    write_encapsulated_pixel_data_trailer(&mut file).map_err(|source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    file.flush().map_err(|source| Error::Io {
-        path: output.path().to_path_buf(),
-        source,
-    })?;
+    write_sequence_delimiter(&mut file).map_err(io_error(path))?;
+    file.flush().map_err(io_error(output.path()))?;
     let patch_started = Instant::now();
     if let Some(locations) = extended_offset_table_locations {
         patch_extended_offset_tables_from_spool(
@@ -481,21 +421,8 @@ pub(super) fn write_dicom_object_with_pixel_data(
     let output = PendingDicomOutput::create(path, overwrite)?;
     let file = output.reopen()?;
     let mut file = dicom_file_writer(file);
-    object
-        .with_meta(meta)
-        .map_err(|err| Error::DicomWrite {
-            path: path.to_path_buf(),
-            message: err.to_string(),
-        })?
-        .write_all(&mut file)
-        .map_err(|err| Error::DicomWrite {
-            path: path.to_path_buf(),
-            message: err.to_string(),
-        })?;
-    write_pixel_data(&mut file).map_err(|source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    write_data_set(path, object, meta, &mut file)?;
+    write_pixel_data(&mut file).map_err(io_error(path))?;
     flush_and_sync_dicom_writer(&mut file, output.path())?;
     drop(file);
     output.persist()
@@ -514,13 +441,43 @@ pub(crate) fn write_single_frame_dicom_object(
     let padded_len = padded_fragment_len(raw_len)?;
     write_dicom_object_with_pixel_data(path, object, meta, overwrite, |file| {
         write_encapsulated_pixel_data_header(file, &[0])?;
-        write_item_header(file, padded_len)?;
-        file.write_all(frame)?;
-        if raw_len % 2 != 0 {
-            file.write_all(&[0])?;
-        }
-        write_encapsulated_pixel_data_trailer(file)
+        write_fragment(file, raw_len, padded_len, |file| file.write_all(frame))?;
+        write_sequence_delimiter(file)
     })
+}
+
+/// Writes the File Meta Information and the Data Set of `object`.
+fn write_data_set(
+    path: &Path,
+    object: InMemDicomObject,
+    meta: FileMetaTableBuilder,
+    output: &mut impl Write,
+) -> Result<(), Error> {
+    let failed = |message: String| Error::DicomWrite {
+        path: path.to_path_buf(),
+        message,
+    };
+    object
+        .with_meta(meta)
+        .map_err(|err| failed(err.to_string()))?
+        .write_all(output)
+        .map_err(|err| failed(err.to_string()))
+}
+
+/// One Fragment of encapsulated Pixel Data (PS3.5 A.4): its Item header,
+/// the frame, and the pad byte that makes an odd length even.
+fn write_fragment<W: Write>(
+    output: &mut W,
+    raw_len: u64,
+    padded_len: u32,
+    write_frame: impl FnOnce(&mut W) -> io::Result<()>,
+) -> io::Result<()> {
+    write_item_header(output, padded_len)?;
+    write_frame(output)?;
+    if raw_len != u64::from(padded_len) {
+        output.write_all(&[0])?;
+    }
+    Ok(())
 }
 
 pub(super) fn dicom_file_writer(file: File) -> BufWriter<File> {
@@ -536,25 +493,17 @@ pub(crate) fn write_encapsulated_pixel_data_from_frames(
     write_encapsulated_pixel_data_header(output, &[])?;
     for (idx, &raw_len) in lengths.iter().enumerate() {
         let padded_len = padded_fragment_len_io(raw_len)?;
-        write_item_header(output, padded_len)?;
-        {
-            let mut limited = LimitedFragmentWriter {
+        write_fragment(output, raw_len, padded_len, |output| {
+            let mut exact = ExactFrameLengthWriter {
                 inner: output,
-                remaining: raw_len,
+                expected: raw_len,
+                written: 0,
             };
-            write_frame(idx, &mut limited)?;
-            if limited.remaining != 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "direct PixelData frame ended before declared length",
-                ));
-            }
-        }
-        if raw_len % 2 != 0 {
-            output.write_all(&[0])?;
-        }
+            write_frame(idx, &mut exact)?;
+            exact.finish()
+        })?;
     }
-    write_encapsulated_pixel_data_trailer(output)
+    write_sequence_delimiter(output)
 }
 
 #[cfg(test)]
@@ -598,17 +547,14 @@ pub(crate) fn write_encapsulated_pixel_data_from_spool(
                 )
             })?;
     }
-    write_encapsulated_pixel_data_trailer(output)
+    write_sequence_delimiter(output)
 }
 
 fn write_encapsulated_pixel_data_header(
     output: &mut impl Write,
     basic_offsets: &[u32],
 ) -> std::io::Result<()> {
-    write_tag(output, 0x7FE0, 0x0010)?;
-    output.write_all(b"OB")?;
-    output.write_all(&[0, 0])?;
-    output.write_all(&u32::MAX.to_le_bytes())?;
+    write_long_element_header(output, tags::PIXEL_DATA, b"OB", u32::MAX)?;
     let value_bytes = u32::try_from(
         basic_offsets
             .len()
@@ -633,44 +579,6 @@ fn write_encapsulated_pixel_data_header(
     Ok(())
 }
 
-fn write_encapsulated_pixel_data_trailer(output: &mut impl Write) -> std::io::Result<()> {
-    write_tag(output, 0xFFFE, 0xE0DD)?;
-    output.write_all(&0u32.to_le_bytes())
-}
-
-#[cfg(test)]
-struct LimitedFragmentWriter<'a, W: Write + ?Sized> {
-    inner: &'a mut W,
-    remaining: u64,
-}
-
-#[cfg(test)]
-impl<W: Write + ?Sized> Write for LimitedFragmentWriter<'_, W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if u64::try_from(buf.len()).unwrap_or(u64::MAX) > self.remaining {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "direct PixelData frame exceeded declared length",
-            ));
-        }
-        let written = self.inner.write(buf)?;
-        self.remaining = self
-            .remaining
-            .checked_sub(u64::try_from(written).unwrap_or(u64::MAX))
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "direct PixelData frame length accounting underflowed",
-                )
-            })?;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
 pub(super) fn padded_fragment_len(raw_len: u64) -> Result<u32, Error> {
     let padded_len = raw_len
         .checked_add(raw_len % 2)
@@ -680,6 +588,18 @@ pub(super) fn padded_fragment_len(raw_len: u64) -> Result<u32, Error> {
     u32::try_from(padded_len).map_err(|_| Error::Unsupported {
         reason: "encoded frame exceeds DICOM fragment item length limit".into(),
     })
+}
+
+/// The offset of the Fragment after one of `padded_len` bytes at `offset`,
+/// as the Extended Offset Table counts it: from the first Fragment's Item
+/// tag, each Fragment preceded by its 8-byte Item header.
+pub(super) fn following_fragment_offset(offset: u64, padded_len: u64) -> Result<u64, Error> {
+    offset
+        .checked_add(8)
+        .and_then(|offset| offset.checked_add(padded_len))
+        .ok_or_else(|| Error::Unsupported {
+            reason: "extended offset table overflow".into(),
+        })
 }
 
 pub(super) fn checked_frame_len(len: usize) -> Result<u64, Error> {
@@ -693,10 +613,9 @@ fn padded_fragment_len_io(raw_len: u64) -> io::Result<u32> {
     padded_fragment_len(raw_len).map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))
 }
 
-fn extended_offset_table_encoded_bytes(frame_count: usize) -> Result<u64, Error> {
-    if frame_count == 1 {
-        return Ok(0);
-    }
+/// The Value Length of an Extended Offset Table of `frame_count` 64-bit
+/// entries.
+fn extended_offset_table_value_bytes(frame_count: usize) -> Result<u32, Error> {
     let value_bytes = u64::try_from(frame_count)
         .ok()
         .and_then(|count| count.checked_mul(std::mem::size_of::<u64>() as u64))
@@ -705,13 +624,18 @@ fn extended_offset_table_encoded_bytes(frame_count: usize) -> Result<u64, Error>
         })?;
     u32::try_from(value_bytes).map_err(|_| Error::InvalidOptions {
         reason: "extended offset table value exceeds the DICOM element length limit".into(),
-    })?;
-    value_bytes
-        .checked_mul(2)
-        .and_then(|bytes| bytes.checked_add(24))
-        .ok_or_else(|| Error::InvalidOptions {
-            reason: "extended offset table metadata estimate overflow".into(),
-        })
+    })
+}
+
+/// The bytes of the Extended Offset Table and its Lengths, each a 12-byte
+/// element header and one 64-bit entry per frame; a single frame is indexed
+/// by the Basic Offset Table instead.
+fn extended_offset_table_encoded_bytes(frame_count: usize) -> Result<u64, Error> {
+    if frame_count == 1 {
+        return Ok(0);
+    }
+    let value_bytes = u64::from(extended_offset_table_value_bytes(frame_count)?);
+    Ok(value_bytes * 2 + 24)
 }
 
 pub(crate) fn extended_offset_table_metadata_bytes(frame_count: u32) -> Result<u64, Error> {
@@ -721,26 +645,16 @@ pub(crate) fn extended_offset_table_metadata_bytes(frame_count: u32) -> Result<u
     extended_offset_table_encoded_bytes(frame_count)
 }
 
+/// Reserves the Extended Offset Table and its Lengths, zero-filled, to be
+/// patched once the frames are written.
 fn write_empty_extended_offset_tables(
     output: &mut (impl Write + Seek),
-    frame_count: usize,
+    value_bytes: u32,
 ) -> io::Result<ExtendedOffsetTableLocations> {
-    let value_bytes = frame_count
-        .checked_mul(std::mem::size_of::<u64>())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "extended offset table byte length overflow",
-            )
-        })?;
-    let value_bytes = u32::try_from(value_bytes).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "extended offset table exceeds DICOM element length limit",
-        )
-    })?;
-    let offset_table_value_offset = write_empty_ov_element(output, 0x7FE0, 0x0001, value_bytes)?;
-    let length_table_value_offset = write_empty_ov_element(output, 0x7FE0, 0x0002, value_bytes)?;
+    let offset_table_value_offset =
+        write_empty_ov_element(output, tags::EXTENDED_OFFSET_TABLE, value_bytes)?;
+    let length_table_value_offset =
+        write_empty_ov_element(output, tags::EXTENDED_OFFSET_TABLE_LENGTHS, value_bytes)?;
     Ok(ExtendedOffsetTableLocations {
         offset_table_value_offset,
         length_table_value_offset,
@@ -749,14 +663,10 @@ fn write_empty_extended_offset_tables(
 
 fn write_empty_ov_element(
     output: &mut (impl Write + Seek),
-    group: u16,
-    element: u16,
+    tag: Tag,
     value_len: u32,
 ) -> io::Result<u64> {
-    write_tag(output, group, element)?;
-    output.write_all(b"OV")?;
-    output.write_all(&[0, 0])?;
-    output.write_all(&value_len.to_le_bytes())?;
+    write_long_element_header(output, tag, b"OV", value_len)?;
     let value_offset = output.stream_position()?;
     write_zero_bytes(output, u64::from(value_len))?;
     Ok(value_offset)
@@ -778,31 +688,18 @@ fn patch_extended_offset_tables_from_spool(
     locations: ExtendedOffsetTableLocations,
     frame_index: &mut FrameIndexSpool,
 ) -> Result<(), Error> {
-    file.seek(SeekFrom::Start(locations.offset_table_value_offset))
-        .map_err(|source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    frame_index.replay(|record| {
-        file.write_all(&record.extended_offset.to_le_bytes())
-            .map_err(|source| Error::Io {
-                path: path.to_path_buf(),
-                source,
-            })
+    let mut patch = |value_offset: u64, entry: fn(FrameIndexRecord) -> u64| {
+        file.seek(SeekFrom::Start(value_offset))
+            .map_err(io_error(path))?;
+        frame_index.replay(|record| {
+            file.write_all(&entry(record).to_le_bytes())
+                .map_err(io_error(path))
+        })
+    };
+    patch(locations.offset_table_value_offset, |record| {
+        record.extended_offset
     })?;
-    file.seek(SeekFrom::Start(locations.length_table_value_offset))
-        .map_err(|source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    frame_index.replay(|record| {
-        file.write_all(&record.raw_len.to_le_bytes())
-            .map_err(|source| Error::Io {
-                path: path.to_path_buf(),
-                source,
-            })
-    })?;
-    Ok(())
+    patch(locations.length_table_value_offset, |record| record.raw_len)
 }
 
 fn patch_deferred_lossy_ratio(
@@ -828,10 +725,7 @@ fn patch_deferred_lossy_ratio(
     padded[..ratio.len()].copy_from_slice(ratio.as_bytes());
     file.seek(SeekFrom::Start(value_offset))
         .and_then(|_| file.write_all(&padded))
-        .map_err(|source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        })
+        .map_err(io_error(path))
 }
 
 #[derive(Clone, Copy)]

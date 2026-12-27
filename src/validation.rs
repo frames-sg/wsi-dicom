@@ -46,21 +46,23 @@ use discovery::discover_dicom_files;
 pub use doctor::doctor_dicom_environment;
 #[cfg(test)]
 use doctor::doctor_dicom_environment_with_runner;
-pub(crate) use iod::{check_value_format, is_image_storage_sop_class, registered};
+pub(crate) use iod::{check_value_format, is_image_storage_sop_class, registered, unpadded};
 #[cfg(test)]
 use pixel_structure::assemble_encapsulated_frames;
 #[cfg(any(test, feature = "bench-internals"))]
 pub(crate) use pixel_structure::fragment_payload_without_padding;
-use pixel_structure::run_intrinsic_pixel_structure_check;
+use pixel_structure::{run_intrinsic_pixel_structure_check, PIXEL_STRUCTURE_RULE};
+#[cfg(test)]
+pub(crate) use process::CommandOutcome;
 use process::SystemCommandRunner;
-pub(crate) use process::{CommandOutcome, ValidationCommandRunner};
+pub(crate) use process::ValidationCommandRunner;
 #[cfg(all(test, feature = "dicomweb"))]
 pub(crate) use wsi_conformance::DICOMWEB_RULES;
 use wsi_conformance::{
     run_intrinsic_wsi_conformance_checks, Origin, SetResults, WsiConformanceCorpus,
 };
 
-/// The DICOM edition validation holds objects to, e.g. `2026d`.
+/// The DICOM edition validation holds objects to, e.g. `2026e`.
 pub const DICOM_EDITION: &str = iod::EDITION;
 
 /// Intrinsic validation contract; general checks remain compatible with legacy catalogs.
@@ -167,33 +169,28 @@ impl DoctorReport {
 
     /// Count tools that are available.
     pub fn available_tools(&self) -> usize {
-        self.tools
-            .iter()
-            .filter(|tool| tool.status == DoctorStatus::Available)
-            .count()
+        self.count(DoctorStatus::Available)
     }
 
     /// Count tools that were found but failed their doctor check.
     pub fn failed_tools(&self) -> usize {
-        self.tools
-            .iter()
-            .filter(|tool| tool.status == DoctorStatus::Failed)
-            .count()
+        self.count(DoctorStatus::Failed)
     }
 
     /// Count tools that were required but missing.
     pub fn missing_tools(&self) -> usize {
-        self.tools
-            .iter()
-            .filter(|tool| tool.status == DoctorStatus::Missing)
-            .count()
+        self.count(DoctorStatus::Missing)
     }
 
     /// Count optional or unconfigured tools skipped by doctor.
     pub fn skipped_tools(&self) -> usize {
+        self.count(DoctorStatus::Skipped)
+    }
+
+    fn count(&self, status: DoctorStatus) -> usize {
         self.tools
             .iter()
-            .filter(|tool| tool.status == DoctorStatus::Skipped)
+            .filter(|tool| tool.status == status)
             .count()
     }
 }
@@ -366,25 +363,23 @@ impl ValidationReport {
 
     /// Count validation checks that passed.
     pub fn passed_checks(&self) -> usize {
-        self.checks
-            .iter()
-            .filter(|check| check.status == ValidationStatus::Passed)
-            .count()
+        self.count(ValidationStatus::Passed)
     }
 
     /// Count validation checks that failed.
     pub fn failed_checks(&self) -> usize {
-        self.checks
-            .iter()
-            .filter(|check| check.status == ValidationStatus::Failed)
-            .count()
+        self.count(ValidationStatus::Failed)
     }
 
     /// Count validation checks that were skipped.
     pub fn skipped_checks(&self) -> usize {
+        self.count(ValidationStatus::Skipped)
+    }
+
+    fn count(&self, status: ValidationStatus) -> usize {
         self.checks
             .iter()
-            .filter(|check| check.status == ValidationStatus::Skipped)
+            .filter(|check| check.status == status)
             .count()
     }
 }
@@ -465,27 +460,34 @@ struct ValidatorToolSpec {
     name: &'static str,
     required: bool,
     doctor_args: &'static [&'static str],
+    /// The tool reports defects as output lines that start with "Error",
+    /// whatever its exit status.
+    error_line_is_failure: bool,
 }
 
 const DCIODVFY_TOOL: ValidatorToolSpec = ValidatorToolSpec {
     name: "dciodvfy",
     required: true,
     doctor_args: &["-version"],
+    error_line_is_failure: true,
 };
 const DCENTVFY_TOOL: ValidatorToolSpec = ValidatorToolSpec {
     name: "dcentvfy",
     required: true,
     doctor_args: &["-version"],
+    error_line_is_failure: true,
 };
 const VALIDATE_IODS_TOOL: ValidatorToolSpec = ValidatorToolSpec {
     name: "validate_iods",
     required: true,
     doctor_args: &["-h"],
+    error_line_is_failure: false,
 };
 const DCMVALIDATE_TOOL: ValidatorToolSpec = ValidatorToolSpec {
     name: "dcmvalidate",
     required: true,
     doctor_args: &["--help"],
+    error_line_is_failure: false,
 };
 const VALIDATOR_DOCTOR_TOOLS: &[ValidatorToolSpec] =
     &[DCIODVFY_TOOL, DCENTVFY_TOOL, VALIDATE_IODS_TOOL];
@@ -564,7 +566,7 @@ pub(crate) fn validate_dicom_path_with_runner(
             Ok(object) => object,
             Err(err) => {
                 checks.push(failed_check(
-                    "intrinsic-pixel-structure",
+                    PIXEL_STRUCTURE_RULE,
                     Some(file),
                     format!("failed to read DICOM file: {err}"),
                 ));
@@ -599,14 +601,7 @@ pub(crate) fn validate_dicom_path_with_runner(
             options.max_pixel_frame_bytes,
         );
         checks.extend(wsi_checks);
-        if let Some(notes) = notes {
-            optional.push(OptionalConformance {
-                path: file.clone(),
-                present: notes.present,
-                absent: notes.absent,
-                advisories: notes.advisories,
-            });
-        }
+        optional.extend(notes.map(|notes| notes.report(file)));
         corpus.observe(file, &object, origin);
         convention_run.observe(file, &object);
     }
@@ -623,73 +618,7 @@ pub(crate) fn validate_dicom_path_with_runner(
     checks.extend(set.checks);
     add_set_advisories(&mut optional, set.advisories);
 
-    for file in &files {
-        checks.push(run_named_command_check(
-            runner,
-            CommandCheckRequest {
-                check_name: DCIODVFY_TOOL.name,
-                command_name: DCIODVFY_TOOL.name,
-                args: vec![OsString::from("-new"), file.as_os_str().to_os_string()],
-                path: Some(file),
-                required: options.strict && DCIODVFY_TOOL.required,
-                error_line_is_failure: true,
-                timeout: options.command_timeout(),
-                max_output_bytes: options.max_child_output_bytes,
-            },
-        ));
-    }
-
-    checks.extend(run_set_level_command_checks(
-        runner,
-        &files,
-        SetLevelCommandCheckRequest {
-            prefix_args: Vec::new(),
-            check_name: DCENTVFY_TOOL.name,
-            command_name: DCENTVFY_TOOL.name,
-            required: options.strict && DCENTVFY_TOOL.required,
-            error_line_is_failure: true,
-            timeout: options.command_timeout(),
-            max_output_bytes: options.max_child_output_bytes,
-            chunk_size: VALIDATOR_SET_FILE_CHUNK_SIZE,
-        },
-    ));
-
-    checks.extend(run_set_level_command_checks(
-        runner,
-        &files,
-        SetLevelCommandCheckRequest {
-            prefix_args: vec![OsString::from("--edition"), OsString::from(DICOM_EDITION)],
-            check_name: VALIDATE_IODS_TOOL.name,
-            command_name: VALIDATE_IODS_TOOL.name,
-            required: options.strict && VALIDATE_IODS_TOOL.required,
-            error_line_is_failure: false,
-            timeout: options.command_timeout(),
-            max_output_bytes: options.max_child_output_bytes,
-            chunk_size: VALIDATOR_SET_FILE_CHUNK_SIZE,
-        },
-    ));
-
-    if let Some(iod) = &options.dcmvalidate_iod {
-        for file in &files {
-            checks.push(run_named_command_check(
-                runner,
-                CommandCheckRequest {
-                    check_name: DCMVALIDATE_TOOL.name,
-                    command_name: DCMVALIDATE_TOOL.name,
-                    args: vec![
-                        OsString::from("--iod"),
-                        iod.as_os_str().to_os_string(),
-                        file.as_os_str().to_os_string(),
-                    ],
-                    path: Some(file),
-                    required: true,
-                    error_line_is_failure: false,
-                    timeout: options.command_timeout(),
-                    max_output_bytes: options.max_child_output_bytes,
-                },
-            ));
-        }
-    }
+    checks.extend(external_checks(runner, &files, options));
 
     Ok(ValidationReport {
         profile: options.profile,
@@ -699,6 +628,71 @@ pub(crate) fn validate_dicom_path_with_runner(
         optional,
         conventions: convention_run.finish(),
     })
+}
+
+/// The checks of the external validators, in report order: dciodvfy on each
+/// file, dcentvfy and validate_iods on the set, then dcmvalidate on each file
+/// when its IOD is configured.
+fn external_checks(
+    runner: &impl ValidationCommandRunner,
+    files: &[PathBuf],
+    options: &ValidationOptions,
+) -> Vec<ValidationCheck> {
+    let request = |tool: &ValidatorToolSpec| CommandCheckRequest {
+        check_name: tool.name,
+        command_name: tool.name,
+        args: Vec::new(),
+        path: None,
+        required: options.strict && tool.required,
+        error_line_is_failure: tool.error_line_is_failure,
+        timeout: options.command_timeout(),
+        max_output_bytes: options.max_child_output_bytes,
+    };
+    let mut checks = Vec::new();
+    for file in files {
+        checks.push(run_named_command_check(
+            runner,
+            CommandCheckRequest {
+                args: vec![OsString::from("-new"), file.as_os_str().to_os_string()],
+                path: Some(file),
+                ..request(&DCIODVFY_TOOL)
+            },
+        ));
+    }
+    checks.extend(run_set_level_command_checks(
+        runner,
+        files,
+        VALIDATOR_SET_FILE_CHUNK_SIZE,
+        request(&DCENTVFY_TOOL),
+    ));
+    checks.extend(run_set_level_command_checks(
+        runner,
+        files,
+        VALIDATOR_SET_FILE_CHUNK_SIZE,
+        CommandCheckRequest {
+            args: vec![OsString::from("--edition"), OsString::from(DICOM_EDITION)],
+            ..request(&VALIDATE_IODS_TOOL)
+        },
+    ));
+    if let Some(iod) = &options.dcmvalidate_iod {
+        for file in files {
+            checks.push(run_named_command_check(
+                runner,
+                CommandCheckRequest {
+                    args: vec![
+                        OsString::from("--iod"),
+                        iod.as_os_str().to_os_string(),
+                        file.as_os_str().to_os_string(),
+                    ],
+                    path: Some(file),
+                    // Asked for by naming its IOD, so required without strict.
+                    required: true,
+                    ..request(&DCMVALIDATE_TOOL)
+                },
+            ));
+        }
+    }
+    checks
 }
 
 /// What the set checks compare, gathered from each object a validator reads.

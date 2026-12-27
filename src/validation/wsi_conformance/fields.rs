@@ -1,5 +1,8 @@
+use std::fmt::Display;
+
 use dicom_core::Tag;
 use dicom_dictionary_std::tags;
+use dicom_object::mem::InMemElement;
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
 #[derive(Clone, Copy, Debug)]
@@ -26,11 +29,9 @@ impl PixelSpacingMm {
         )?
         .first()
         .ok_or_else(|| "Pixel Measures Sequence is empty".to_string())?;
-        let spacing = measures
-            .element(tags::PIXEL_SPACING)
-            .map_err(|_| "Pixel Spacing is missing".to_string())?
-            .to_multi_float64()
-            .map_err(|err| format!("Pixel Spacing is invalid: {err}"))?;
+        let spacing = required(measures, tags::PIXEL_SPACING, "Pixel Spacing", |element| {
+            element.to_multi_float64()
+        })?;
         if spacing.len() != 2
             || spacing
                 .iter()
@@ -61,14 +62,34 @@ impl PixelSpacingMm {
     }
 }
 
+/// The Attribute `tag`, which the reason it is missing calls `name`.
+fn present<'a>(
+    object: &'a InMemDicomObject,
+    tag: Tag,
+    name: &str,
+) -> Result<&'a InMemElement, String> {
+    object
+        .element(tag)
+        .map_err(|_| format!("{name} is missing"))
+}
+
+/// The Value of the Attribute `tag` as `read` converts it; the reason it is
+/// missing or invalid calls it `name`.
+pub(super) fn required<'a, T, E: Display>(
+    object: &'a InMemDicomObject,
+    tag: Tag,
+    name: &str,
+    read: impl FnOnce(&'a InMemElement) -> Result<T, E>,
+) -> Result<T, String> {
+    read(present(object, tag, name)?).map_err(|err| format!("{name} is invalid: {err}"))
+}
+
 pub(super) fn sequence_items<'a>(
     object: &'a InMemDicomObject,
     tag: Tag,
     name: &str,
 ) -> Result<&'a [InMemDicomObject], String> {
-    object
-        .element(tag)
-        .map_err(|_| format!("{name} is missing"))?
+    present(object, tag, name)?
         .items()
         .ok_or_else(|| format!("{name} is not a sequence"))
 }
@@ -78,13 +99,7 @@ pub(super) fn required_string(
     tag: Tag,
     name: &str,
 ) -> Result<String, String> {
-    let value = object
-        .element(tag)
-        .map_err(|_| format!("{name} is missing"))?
-        .to_str()
-        .map_err(|err| format!("{name} is invalid: {err}"))?
-        .trim()
-        .to_string();
+    let value = required_type_two_string(object, tag, name)?;
     if value.is_empty() {
         Err(format!("{name} is empty"))
     } else {
@@ -97,12 +112,7 @@ pub(super) fn required_type_two_string(
     tag: Tag,
     name: &str,
 ) -> Result<String, String> {
-    object
-        .element(tag)
-        .map_err(|_| format!("{name} is missing"))?
-        .to_str()
-        .map(|value| value.trim().to_string())
-        .map_err(|err| format!("{name} is invalid: {err}"))
+    required(object, tag, name, InMemElement::to_str).map(|value| value.trim().to_string())
 }
 
 pub(super) fn optional_string(
@@ -126,16 +136,21 @@ pub(super) fn optional_string(
     }
 }
 
+/// An integer Attribute's Value, when it is present and not negative.
+pub(super) fn optional_u64(object: &InMemDicomObject, tag: Tag) -> Option<u64> {
+    object.get(tag)?.to_int::<u64>().ok()
+}
+
+pub(super) fn required_u64(object: &InMemDicomObject, tag: Tag, name: &str) -> Result<u64, String> {
+    required(object, tag, name, InMemElement::to_int::<u64>)
+}
+
 pub(super) fn required_positive_u64(
     object: &InMemDicomObject,
     tag: Tag,
     name: &str,
 ) -> Result<u64, String> {
-    let value = object
-        .element(tag)
-        .map_err(|_| format!("{name} is missing"))?
-        .to_int::<u64>()
-        .map_err(|err| format!("{name} is invalid: {err}"))?;
+    let value = required_u64(object, tag, name)?;
     if value == 0 {
         Err(format!("{name} must be positive"))
     } else {
@@ -148,11 +163,7 @@ pub(super) fn required_finite_float64(
     tag: Tag,
     name: &str,
 ) -> Result<f64, String> {
-    let value = object
-        .element(tag)
-        .map_err(|_| format!("{name} is missing"))?
-        .to_float64()
-        .map_err(|err| format!("{name} is invalid: {err}"))?;
+    let value = required(object, tag, name, InMemElement::to_float64)?;
     if value.is_finite() {
         Ok(value)
     } else {
@@ -166,11 +177,7 @@ pub(super) fn require_numeric_value(
     name: &str,
     expected: f64,
 ) -> Result<(), String> {
-    let value = object
-        .element(tag)
-        .map_err(|_| format!("{name} is missing"))?
-        .to_float64()
-        .map_err(|err| format!("{name} is invalid: {err}"))?;
+    let value = required(object, tag, name, InMemElement::to_float64)?;
     if value == expected {
         Ok(())
     } else {

@@ -7,14 +7,14 @@
 use dicom_dictionary_std::{tags, uids};
 use dicom_object::InMemDicomObject;
 
-use super::client::{Exchange, Request};
+use super::client::Exchange;
 use super::frames::frame_bytes;
-use super::media::{bulk_media_type, media_type_of, MediaType};
+use super::media::{bulk_media_type, media_type_of};
 use super::multipart::Part;
 use super::report::Verdict;
-use super::response::{expect_multipart, expect_status, integer, sec};
+use super::response::{expect_status, integer, sec};
 use super::{DicomWebTransaction, Session, Target};
-use crate::lossy::method_for_lossy_transfer_syntax;
+use crate::lossy::transfer_syntax_may_be_lossy;
 
 const NAME: &str = "dicomweb-transfer-syntaxes";
 const SECTIONS: &str = "8.6.2.1, 8.7.3, 8.7.3.1 Table 8.7.3-2, 8.7.3.3, 8.7.3.4 and 8.7.8.2";
@@ -27,20 +27,15 @@ const UNOFFERED_SYNTAX: &str = "1.2.840.10008.1.2.4.100";
 /// What the run knows of the target's encoding.
 struct Native {
     syntax: Option<String>,
+    /// Whether Pixel Data in `syntax` is, or may be, lossy compressed.
     lossy: bool,
 }
 
 pub(super) fn run(session: &mut Session<'_>, target: &Target, object: Option<&InMemDicomObject>) {
     let mut verdict = Verdict::default();
-    let syntax = target
-        .instance
-        .as_ref()
-        .and_then(|uid| target.syntaxes.get(uid))
-        .cloned();
+    let syntax = target.syntax().map(str::to_string);
     let native = Native {
-        lossy: syntax
-            .as_deref()
-            .is_some_and(|syntax| method_for_lossy_transfer_syntax(syntax).is_some()),
+        lossy: syntax.as_deref().is_some_and(transfer_syntax_may_be_lossy),
         syntax,
     };
     match target.instance_path() {
@@ -79,7 +74,7 @@ pub(super) fn finish(session: &mut Session<'_>, forbidden: Vec<String>) {
 fn part_syntaxes(parts: &[Part<'_>]) -> Vec<(String, Option<String>)> {
     parts
         .iter()
-        .filter_map(|part| MediaType::parse(part.header("content-type")?).ok())
+        .filter_map(Part::media_type)
         .map(|media| {
             let syntax = media
                 .parameter("transfer-syntax")
@@ -91,11 +86,11 @@ fn part_syntaxes(parts: &[Part<'_>]) -> Vec<(String, Option<String>)> {
 }
 
 fn frames(session: &mut Session<'_>, verdict: &mut Verdict, path: &str, native: &Native) {
-    let url = |session: &Session<'_>| session.url(&format!("{path}/frames/1"), None);
+    let frame = format!("{path}/frames/1");
     // Table 8.7.3-4: application/octet-stream defaults to Explicit VR Little
     // Endian (8.7.3.3).
     let accept = format!("multipart/related; type=\"{OCTET}\"");
-    if let Some(exchange) = session.send(verdict, &Request::get(url(session), &accept)) {
+    if let Some(exchange) = session.get(verdict, &frame, None, &accept) {
         defaulted(
             session,
             verdict,
@@ -116,7 +111,7 @@ fn frames(session: &mut Session<'_>, verdict: &mut Verdict, path: &str, native: 
     // Table 8.7.3-5: the Media Type of the held Frames without a Transfer
     // Syntax parameter defaults to the first syntax of its row (8.7.3).
     let accept = format!("multipart/related; type=\"{media}\"");
-    if let Some(exchange) = session.send(verdict, &Request::get(url(session), &accept)) {
+    if let Some(exchange) = session.get(verdict, &frame, None, &accept) {
         let default = bulk_media_type(media).map_or(syntax, |row| row.syntaxes[0]);
         if exchange.status == 406 && default != syntax {
             verdict.note(format!(
@@ -142,7 +137,7 @@ fn frames(session: &mut Session<'_>, verdict: &mut Verdict, path: &str, native: 
         "multipart/related; type=\"{OCTET}\"; transfer-syntax={}, multipart/related; type=\"{media}\"; transfer-syntax={syntax}; q=0.5",
         uids::EXPLICIT_VR_LITTLE_ENDIAN
     );
-    if let Some(exchange) = session.send(verdict, &Request::get(url(session), &accept)) {
+    if let Some(exchange) = session.get(verdict, &frame, None, &accept) {
         selected_media_type_first(session, verdict, &exchange, media, native);
     }
 }
@@ -169,10 +164,9 @@ fn defaulted(
     if !expect_status(verdict, exchange, &[200], reference) {
         return;
     }
-    let Some((_, parts)) = expect_multipart(verdict, exchange, None, reference) else {
+    let Some((_, parts)) = session.retrieved_parts(verdict, exchange, None, reference) else {
         return;
     };
-    session.audit.parts(exchange, &parts);
     for (index, (essence, syntax)) in part_syntaxes(&parts).into_iter().enumerate() {
         let kept = native.lossy && syntax.as_deref() == native.syntax.as_deref();
         if !kept && (essence != media || syntax.as_deref() != Some(default)) {
@@ -197,10 +191,9 @@ fn selected_media_type_first(
     if !expect_status(verdict, exchange, &[200], "8.7.8.2") {
         return;
     }
-    let Some((_, parts)) = expect_multipart(verdict, exchange, None, "8.7.8.2") else {
+    let Some((_, parts)) = session.retrieved_parts(verdict, exchange, None, "8.7.8.2") else {
         return;
     };
-    session.audit.parts(exchange, &parts);
     for (index, (essence, syntax)) in part_syntaxes(&parts).into_iter().enumerate() {
         if essence == OCTET && syntax.as_deref() == Some(uids::EXPLICIT_VR_LITTLE_ENDIAN) {
             continue;
@@ -266,8 +259,7 @@ fn instances(
             true,
         ),
     ] {
-        let url = session.url(path, None);
-        let Some(exchange) = session.send(verdict, &Request::get(url, &accept)) else {
+        let Some(exchange) = session.get(verdict, path, None, &accept) else {
             continue;
         };
         if exchange.status == 406 && (tolerates_406 || native.lossy) {
@@ -281,11 +273,11 @@ fn instances(
         if !expect_status(verdict, &exchange, &[200], reference) {
             continue;
         }
-        let Some((_, parts)) = expect_multipart(verdict, &exchange, Some("application/dicom"), reference)
+        let Some((_, parts)) =
+            session.retrieved_parts(verdict, &exchange, Some("application/dicom"), reference)
         else {
             continue;
         };
-        session.audit.parts(&exchange, &parts);
         for (index, part) in parts.iter().enumerate() {
             let Some(syntax) = file_meta_syntax(part.body) else {
                 verdict.fail(format!(

@@ -39,72 +39,56 @@ fn doctor_command_tool(
     let command = std::iter::once(tool.name.to_string())
         .chain(tool.doctor_args.iter().map(|arg| (*arg).to_string()))
         .collect::<Vec<_>>();
-    match runner.find_command(tool.name) {
-        Some(path) => match runner.run(&path, &args, DOCTOR_PROBE_TIMEOUT, 4 * 1024 * 1024) {
-            Ok(outcome) if doctor_probe_passed(&outcome) => DoctorTool {
-                probe_stdout: outcome.stdout.clone(),
-                probe_stderr: outcome.stderr.clone(),
-                name: tool.name.to_string(),
-                required: tool.required,
-                status: DoctorStatus::Available,
-                command,
-                path: Some(path),
-                message: format!("{} probe passed", tool.name),
-            },
-            Ok(outcome) => {
-                let message = if outcome.timed_out {
-                    format!(
-                        "{} probe timed out after {}",
-                        tool.name,
-                        format_timeout(DOCTOR_PROBE_TIMEOUT)
-                    )
-                } else {
-                    format!("{} probe failed", tool.name)
-                };
-                DoctorTool {
-                    probe_stdout: outcome.stdout.clone(),
-                    probe_stderr: outcome.stderr.clone(),
-                    name: tool.name.to_string(),
-                    required: tool.required,
-                    status: DoctorStatus::Failed,
-                    command,
-                    path: Some(path),
-                    message,
-                }
-            }
-            Err(source) => DoctorTool {
-                probe_stdout: String::new(),
-                probe_stderr: String::new(),
-                name: tool.name.to_string(),
-                required: tool.required,
-                status: DoctorStatus::Failed,
-                command,
-                path: Some(path),
-                message: format!("failed to start {}: {source}", tool.name),
-            },
-        },
+    let path = runner.find_command(tool.name);
+    let probe = path
+        .as_deref()
+        .map(|path| runner.run(path, &args, DOCTOR_PROBE_TIMEOUT, 4 * 1024 * 1024));
+    let (status, message, output) = match probe {
         None => {
             let status = if strict && tool.required {
                 DoctorStatus::Failed
             } else {
                 DoctorStatus::Missing
             };
-            DoctorTool {
-                probe_stdout: String::new(),
-                probe_stderr: String::new(),
-                name: tool.name.to_string(),
-                required: tool.required,
-                status,
-                command,
-                path: None,
-                message: format!("{} not found", tool.name),
-            }
+            (status, format!("{} not found", tool.name), None)
         }
+        Some(Err(source)) => (
+            DoctorStatus::Failed,
+            format!("failed to start {}: {source}", tool.name),
+            None,
+        ),
+        Some(Ok(outcome)) => {
+            let (status, message) = if outcome.timed_out {
+                (
+                    DoctorStatus::Failed,
+                    format!(
+                        "{} probe timed out after {}",
+                        tool.name,
+                        format_timeout(DOCTOR_PROBE_TIMEOUT)
+                    ),
+                )
+            } else if outcome.success {
+                (
+                    DoctorStatus::Available,
+                    format!("{} probe passed", tool.name),
+                )
+            } else {
+                (DoctorStatus::Failed, format!("{} probe failed", tool.name))
+            };
+            (status, message, Some((outcome.stdout, outcome.stderr)))
+        }
+    };
+    let (probe_stdout, probe_stderr) = output.unwrap_or_default();
+    DoctorTool {
+        probe_stdout,
+        probe_stderr,
+        name: tool.name.to_string(),
+        required: tool.required,
+        status,
+        command,
+        path,
+        message,
     }
-}
-
-fn doctor_probe_passed(outcome: &CommandOutcome) -> bool {
-    !outcome.timed_out && outcome.success
 }
 
 fn skipped_doctor_tool(name: &str, required: bool, message: String) -> DoctorTool {

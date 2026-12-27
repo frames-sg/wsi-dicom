@@ -1,18 +1,20 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use j2k::{J2kLosslessSamples, ReversibleTransform};
-use wsi_rs::{Slide, TileLayout, TileRequest};
+use wsi_rs::Slide;
 
 use crate::encode::{self, EncodedDicomJ2kFrame};
 use crate::error::Error;
 use crate::options::{CodecValidation, TransferSyntax};
-use crate::tile::{prepare_tile_samples_with_limit, PixelProfile};
+use crate::tile::PixelProfile;
 
 use super::{
-    cpu_batch::{frame_batch_len, map_cpu_frames},
+    cpu_batch::{
+        frame_batch_len, map_cpu_frames, prepare_cpu_input_batch, read_and_prepare_region,
+        CpuRegionReadRequest,
+    },
     frame_region::{OutputFrameRect, PreparedCpuRegion},
     jpeg_baseline::JpegBaselineFrameLocation,
-    jpeg_baseline_pipeline::{read_and_prepare_region, CpuRegionReadRequest},
     lossless_j2k_plan::LosslessJ2kPlannedFrame,
 };
 
@@ -52,6 +54,7 @@ pub(super) fn encode_cpu_input_lossless_j2k_tile_batch(
             location,
             batch,
             tile_size,
+            tile_size,
             settings.max_prepared_frame_bytes,
         )?;
         outcomes.extend(encode_prepared_lossless_j2k_cpu_batch(
@@ -59,52 +62,6 @@ pub(super) fn encode_cpu_input_lossless_j2k_tile_batch(
         )?);
     }
     Ok(outcomes)
-}
-
-pub(super) fn prepare_cpu_input_batch(
-    slide: &Slide,
-    level: &wsi_rs::Level,
-    location: JpegBaselineFrameLocation,
-    frames: &[LosslessJ2kCpuBatchFrame],
-    tile_size: u32,
-    max_prepared_frame_bytes: u64,
-) -> Result<Vec<PreparedCpuRegion>, Error> {
-    let mut prepared: Vec<Option<PreparedCpuRegion>> = (0..frames.len()).map(|_| None).collect();
-    if let Some(indexed_requests) =
-        native_lossless_j2k_cpu_tile_requests(level, location, frames, tile_size)
-    {
-        let (indices, requests): (Vec<_>, Vec<_>) = indexed_requests.into_iter().unzip();
-        let native = prepare_native_cpu_input_lossless_j2k_tile_batch(
-            slide,
-            &requests,
-            tile_size,
-            max_prepared_frame_bytes,
-        )?;
-        super::scatter_indexed_results(&mut prepared, indices.into_iter().zip(native))?;
-    }
-    let indices: Vec<_> = prepared
-        .iter()
-        .enumerate()
-        .filter_map(|(i, tile)| tile.is_none().then_some(i))
-        .collect();
-    let fallback = map_cpu_frames(&indices, rayon::current_num_threads(), |&index| {
-        prepare_cpu_input_lossless_j2k_tile(
-            slide,
-            location,
-            frames[index],
-            tile_size,
-            max_prepared_frame_bytes,
-        )
-    })?;
-    super::scatter_indexed_results(&mut prepared, indices.into_iter().zip(fallback))?;
-    prepared
-        .into_iter()
-        .map(|tile| {
-            tile.ok_or_else(|| Error::Encode {
-                message: "CPU batch is missing a prepared frame".into(),
-            })
-        })
-        .collect()
 }
 
 pub(super) fn encode_cpu_input_lossless_j2k_planned_batch(
@@ -127,108 +84,6 @@ pub(super) fn encode_cpu_input_lossless_j2k_planned_batch(
         slide, level, settings, location, &frames, tile_size,
     )?;
     Ok(indices.iter().copied().zip(outcomes).collect())
-}
-
-fn native_lossless_j2k_cpu_tile_requests(
-    level: &wsi_rs::Level,
-    location: JpegBaselineFrameLocation,
-    frames: &[LosslessJ2kCpuBatchFrame],
-    tile_size: u32,
-) -> Option<Vec<(usize, TileRequest)>> {
-    if frames.is_empty() {
-        return Some(Vec::new());
-    }
-    let (tile_width, tile_height, tiles_across, tiles_down) = match &level.tile_layout {
-        TileLayout::Regular {
-            tile_width,
-            tile_height,
-            tiles_across,
-            tiles_down,
-        } => (*tile_width, *tile_height, *tiles_across, *tiles_down),
-        TileLayout::WholeLevel { .. } | TileLayout::Irregular { .. } | _ => return None,
-    };
-    if tile_width == 0 || tile_height == 0 || tile_width != tile_size || tile_height != tile_size {
-        return None;
-    }
-    let tile_size_u64 = u64::from(tile_size);
-    let requests: Vec<_> = frames
-        .iter()
-        .enumerate()
-        .filter_map(|(index, frame)| {
-            if frame.width != tile_size
-                || frame.height != tile_size
-                || frame.x % tile_size_u64 != 0
-                || frame.y % tile_size_u64 != 0
-            {
-                return None;
-            }
-            let col = frame.x / tile_size_u64;
-            let row = frame.y / tile_size_u64;
-            if col >= tiles_across || row >= tiles_down {
-                return None;
-            }
-            Some((
-                index,
-                location.tile_request(i64::try_from(col).ok()?, i64::try_from(row).ok()?),
-            ))
-        })
-        .collect();
-    (!requests.is_empty()).then_some(requests)
-}
-
-fn prepare_native_cpu_input_lossless_j2k_tile_batch(
-    slide: &Slide,
-    requests: &[TileRequest],
-    tile_size: u32,
-    max_prepared_frame_bytes: u64,
-) -> Result<Vec<PreparedCpuRegion>, Error> {
-    let input_decode_started = Instant::now();
-    let tiles = slide
-        .read_tiles(requests)
-        .map_err(|source| Error::SlideRead {
-            message: source.to_string(),
-        })?;
-    let input_decode_duration = input_decode_started.elapsed();
-    if tiles.len() != requests.len() {
-        return Err(Error::SlideRead {
-            message: format!(
-                "wsi-rs read_tiles returned {} tile(s), expected {}",
-                tiles.len(),
-                requests.len()
-            ),
-        });
-    }
-
-    tiles
-        .into_iter()
-        .enumerate()
-        .map(|(idx, tile)| {
-            let compose_started = Instant::now();
-            let max_prepared_frame_bytes =
-                usize::try_from(max_prepared_frame_bytes).map_err(|_| {
-                    Error::UnsupportedPixelData {
-                        reason: "max_prepared_frame_bytes exceeds platform addressable memory"
-                            .into(),
-                    }
-                })?;
-            let prepared = prepare_tile_samples_with_limit(
-                &tile,
-                tile_size,
-                tile_size,
-                max_prepared_frame_bytes,
-            )?;
-            Ok(PreparedCpuRegion {
-                bytes: prepared.bytes,
-                profile: prepared.profile,
-                input_decode_duration: if idx == 0 {
-                    input_decode_duration
-                } else {
-                    Duration::ZERO
-                },
-                compose_duration: compose_started.elapsed(),
-            })
-        })
-        .collect()
 }
 
 pub(super) fn encode_prepared_lossless_j2k_cpu_batch(
@@ -343,6 +198,8 @@ fn cpu_input_batch_worker_count(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::export::cpu_batch::native_cpu_tile_requests;
+    use wsi_rs::TileLayout;
 
     #[test]
     fn native_batch_retains_interior_tiles_when_a_boundary_needs_padding() {
@@ -361,11 +218,12 @@ mod tests {
             OutputFrameRect::new(512, 0, 1, 512),
         ];
         assert!(
-            native_lossless_j2k_cpu_tile_requests(
+            native_cpu_tile_requests(
                 &level,
                 JpegBaselineFrameLocation::first_series_level(0),
                 &frames,
-                512
+                512,
+                512,
             )
             .is_some(),
             "the interior tile must retain the native batch route"
@@ -400,7 +258,7 @@ mod tests {
         ];
         let location = JpegBaselineFrameLocation::new(1, 2, 3, 4, 5, 6);
 
-        let requests = native_lossless_j2k_cpu_tile_requests(&level, location, &frames, 512)
+        let requests = native_cpu_tile_requests(&level, location, &frames, 512, 512)
             .expect("exact regular source tiles should use wsi_rs batch reads");
 
         assert_eq!(requests.len(), 2);
@@ -420,7 +278,7 @@ mod tests {
             width: 128,
             height: 512,
         }];
-        assert!(native_lossless_j2k_cpu_tile_requests(&level, location, &edge, 512).is_none());
+        assert!(native_cpu_tile_requests(&level, location, &edge, 512, 512).is_none());
     }
 
     #[test]

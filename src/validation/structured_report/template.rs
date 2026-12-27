@@ -28,7 +28,7 @@ use super::tree::Tree;
 use super::{Findings, CITATION, KEY_OBJECT_SELECTION};
 use crate::validation::disclosure::shown;
 use crate::validation::iod::structured_report::{template, DocumentConstraints, Template};
-use crate::validation::iod::{items, string_value};
+use crate::validation::iod::{code_identifier, is_code, items, string_value};
 use matcher::Matcher;
 
 /// The Template a KOS is constructed from at its root (A.35.4.3.1.3).
@@ -82,10 +82,7 @@ struct Declared {
 impl Declared {
     /// The DICOM Template it names, when the Template tables hold it.
     fn known(&self) -> Option<&'static Template> {
-        if self.resource != DCMR {
-            return None;
-        }
-        self.identifier.parse::<u32>().ok().and_then(template)
+        self.id().and_then(template)
     }
 
     fn id(&self) -> Option<u32> {
@@ -250,10 +247,7 @@ impl Report for Count {
 fn code_text(code: &InMemDicomObject) -> String {
     format!(
         "({}, {}, \"{}\")",
-        string_value(code, tags::CODE_VALUE, 1)
-            .or_else(|| string_value(code, tags::LONG_CODE_VALUE, 1))
-            .or_else(|| string_value(code, tags::URN_CODE_VALUE, 1))
-            .unwrap_or_default(),
+        code_identifier(code).unwrap_or_default(),
         string_value(code, tags::CODING_SCHEME_DESIGNATOR, 1).unwrap_or_default(),
         string_value(code, tags::CODE_MEANING, 1).unwrap_or_default()
     )
@@ -267,19 +261,13 @@ fn describe(object: &InMemDicomObject, value_type: Option<&str>) -> String {
     format!("{} {name}", value_type.unwrap_or("of no Value Type"))
 }
 
+/// Whether `code` is the coded entry (`scheme`, `value`) (`is_code`), or
+/// has the identifier `value` where the Template names no scheme.
 fn code_is(code: &InMemDicomObject, scheme: Option<&str>, value: &str) -> bool {
-    let encoded = string_value(code, tags::CODE_VALUE, 1)
-        .or_else(|| string_value(code, tags::LONG_CODE_VALUE, 1))
-        .or_else(|| string_value(code, tags::URN_CODE_VALUE, 1));
-    encoded.as_deref() == Some(value)
-        && scheme.is_none_or(|scheme| {
-            string_value(code, tags::CODING_SCHEME_DESIGNATOR, 1).as_deref() == Some(scheme)
-        })
-}
-
-/// `template(id)`, for the functions whose `template` parameter shadows it.
-fn template_of(id: u32) -> Option<&'static Template> {
-    template(id)
+    match scheme {
+        Some(scheme) => is_code(code, scheme, value),
+        None => code_identifier(code).as_deref() == Some(value),
+    }
 }
 
 /// "TID 2010 \"Key Object Selection\" ", and the row's Template where it is

@@ -350,7 +350,7 @@ fn three_dimensional_outlines_are_coplanar_and_clockwise() {
     assert_family_fails(
         "annotations",
         BULK_ANNOTATIONS,
-        "(PS3.3 2026d Table C.37.1-2)",
+        "(PS3.3 2026e Table C.37.1-2)",
         three_d(shapes("RECTANGLE", COUNTER_CLOCKWISE, 1, None)),
     );
     assert_family_fails(

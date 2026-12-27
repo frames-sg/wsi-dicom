@@ -16,9 +16,14 @@ use dicom_core::{DataElement, Tag, VR};
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 
+use super::cite;
 use super::json::Json;
+use crate::dicomweb::hex_tag;
 use crate::validation::disclosure::{withheld, withholds_content, Nesting, Shown};
-use crate::validation::iod::{check_shown_value_format, Family, EDITION, MAX_NESTING};
+use crate::validation::iod::{
+    check_shown_value_format, is_private_creator, unpadded, Family, EDITION, MAX_NESTING,
+    PIXEL_DATA_TAGS,
+};
 
 /// Where the document comes from, which decides whether PS3.18 10.4.1.1.2
 /// (no File Meta Information in Metadata) applies.
@@ -41,6 +46,14 @@ pub(crate) struct BulkReference {
     /// Pixel Data, Float Pixel Data or Double Float Pixel Data of the
     /// top-level Data Set, which only Frames retrieval checks.
     pub(crate) pixel_data: bool,
+}
+
+impl BulkReference {
+    /// Whether the checks read a stand-in for its Value: it is not Pixel
+    /// Data, which they never read, and was not `fetched`.
+    pub(super) fn unresolved(&self, fetched: &BTreeMap<String, Vec<u8>>) -> bool {
+        !self.pixel_data && !fetched.contains_key(&self.uri)
+    }
 }
 
 /// What a BulkDataURI Attribute holds while it is read: the fetched Value,
@@ -111,15 +124,6 @@ const BULK_VRS: &[VR] = &[
     VR::UT,
     VR::UV,
 ];
-const PIXEL_DATA_TAGS: [Tag; 3] = [
-    tags::PIXEL_DATA,
-    tags::FLOAT_PIXEL_DATA,
-    tags::DOUBLE_FLOAT_PIXEL_DATA,
-];
-
-fn cite(section: &str) -> String {
-    format!("PS3.18 {EDITION} {section}")
-}
 
 /// RFC 6901 escaping of one reference token.
 pub(super) fn pointer_token(name: &str) -> String {
@@ -198,14 +202,13 @@ impl Reader<'_> {
     /// F.2.2: "The eight character uppercase hexadecimal representation of a
     /// DICOM Tag".
     fn tag_name(&mut self, name: &str, here: &str) -> Option<Tag> {
-        let hex = name.len() == 8 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
-        if !hex {
+        let Some(tag) = hex_tag(name) else {
             self.violation(here, || format!(
                 "property name {name:?} is not the eight character uppercase hexadecimal representation of a Tag ({})",
                 cite("F.2.2")
             ));
             return None;
-        }
+        };
         if name.bytes().any(|byte| byte.is_ascii_lowercase()) {
             self.violation(here, || {
                 format!(
@@ -214,8 +217,7 @@ impl Reader<'_> {
                 )
             });
         }
-        let value = u32::from_str_radix(name, 16).ok()?;
-        Some(Tag((value >> 16) as u16, (value & 0xFFFF) as u16))
+        Some(tag)
     }
 
     /// F.2.2 "For Private Data Elements, the group and element numbers will
@@ -232,7 +234,7 @@ impl Reader<'_> {
             return;
         }
         let element = tag.element();
-        if (0x0010..=0x00FF).contains(&element) {
+        if is_private_creator(tag) {
             let vr = attribute.iter().find_map(|(name, value)| match value {
                 Json::String(vr) if name == "vr" => Some(vr.as_str()),
                 _ => None,
@@ -274,8 +276,7 @@ impl Reader<'_> {
             });
         }
         if let Ok(value) = element.to_str() {
-            self.file_meta
-                .push((tag, value.trim_end_matches(['\0', ' ']).to_string()));
+            self.file_meta.push((tag, unpadded(&value).to_string()));
         }
     }
 
@@ -540,43 +541,68 @@ impl Reader<'_> {
     fn primitive(&mut self, tag: Tag, vr: VR, elements: &[Json<'_>], here: &str) -> PrimitiveValue {
         match vr {
             VR::AT => self.tags(tag, elements, here),
-            VR::DS | VR::IS => self.numeric_strings((tag, vr), elements, here),
             VR::US | VR::SS | VR::UL | VR::SL | VR::SV | VR::UV => {
                 self.integers((tag, vr), elements, here)
             }
             VR::FL | VR::FD => self.floats((tag, vr), elements, here),
             _ => {
-                debug_assert!(STRING_VRS.contains(&vr), "{tag} {vr}");
+                debug_assert!(
+                    STRING_VRS.contains(&vr) || matches!(vr, VR::DS | VR::IS),
+                    "{tag} {vr}"
+                );
                 self.strings((tag, vr), elements, here)
             }
         }
     }
 
+    /// The VRs the model writes as Strings, and DS and IS, which are a
+    /// Number or a String (Table F.2.3-1). A String's format is the IOD
+    /// value checks' to judge (`encoding`); an IS Number is an integer.
     fn strings(
         &mut self,
         (tag, vr): (Tag, VR),
         elements: &[Json<'_>],
         here: &str,
     ) -> PrimitiveValue {
+        let numeric = matches!(vr, VR::DS | VR::IS);
+        let required = if numeric {
+            "a Number or String"
+        } else {
+            "a String"
+        };
         let mut values = SmallVec::<[String; 2]>::new();
         for (index, element) in elements.iter().enumerate() {
             let at = format!("{here}/{index}");
             match element {
                 Json::Null => values.push(String::new()),
                 Json::String(text) => {
-                    if text.is_empty() && elements.len() > 1 {
-                        self.empty_string(&at);
-                    }
-                    if !text.is_empty() {
+                    if text.is_empty() {
+                        if elements.len() > 1 {
+                            self.violation(&at, || {
+                                format!(
+                                    "an empty Value is encoded as null, not as an empty String ({})",
+                                    cite("F.2.5")
+                                )
+                            });
+                        }
+                    } else {
                         self.encoding((tag, vr), text, &at);
                     }
                     values.push(text.clone());
                 }
                 Json::Number(text) => {
-                    self.wrong_type(&at, vr, element, "a String");
+                    if !numeric {
+                        self.wrong_type(&at, vr, element, required);
+                    } else if vr == VR::IS && !is_integer_literal(text) {
+                        let number = self.number(tag, text);
+                        self.violation(&at, || format!(
+                            "IS Number {number} is not an integer; an Integer String holds an integer (PS3.5 {EDITION} 6.2, {})",
+                            cite("F.2.3")
+                        ));
+                    }
                     values.push((*text).to_string());
                 }
-                other => self.wrong_type(&at, vr, other, "a String"),
+                other => self.wrong_type(&at, vr, other, required),
             }
         }
         PrimitiveValue::Strs(values)
@@ -613,15 +639,6 @@ impl Reader<'_> {
         )
     }
 
-    fn empty_string(&mut self, at: &str) {
-        self.violation(at, || {
-            format!(
-                "an empty Value is encoded as null, not as an empty String ({})",
-                cite("F.2.5")
-            )
-        });
-    }
-
     fn wrong_type(&mut self, at: &str, vr: VR, found: &Json<'_>, required: &str) {
         let found = found.kind();
         self.violation(at, || {
@@ -648,13 +665,10 @@ impl Reader<'_> {
                 });
                 continue;
             };
-            let valid = text.len() == 8
-                && text
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte));
-            match u32::from_str_radix(text, 16) {
-                Ok(value) if valid => values.push(Tag((value >> 16) as u16, value as u16)),
-                _ => {
+            let uppercase = !text.bytes().any(|byte| byte.is_ascii_lowercase());
+            match hex_tag(text).filter(|_| uppercase) {
+                Some(value) => values.push(value),
+                None => {
                     let shown = self.nesting.shown(tag, text);
                     self.violation(&at, || format!(
                         "AT Value {shown} is not the eight character uppercase hexadecimal representation of a Tag ({})",
@@ -664,44 +678,6 @@ impl Reader<'_> {
             }
         }
         PrimitiveValue::Tags(values)
-    }
-
-    /// DS and IS: a Number or a String (Table F.2.3-1); the String's format
-    /// is the IOD value checks' to judge. An IS Number is an integer.
-    fn numeric_strings(
-        &mut self,
-        (tag, vr): (Tag, VR),
-        elements: &[Json<'_>],
-        here: &str,
-    ) -> PrimitiveValue {
-        let mut values = SmallVec::<[String; 2]>::new();
-        for (index, element) in elements.iter().enumerate() {
-            let at = format!("{here}/{index}");
-            match element {
-                Json::Null => values.push(String::new()),
-                Json::String(text) => {
-                    if text.is_empty() && elements.len() > 1 {
-                        self.empty_string(&at);
-                    }
-                    if !text.is_empty() {
-                        self.encoding((tag, vr), text, &at);
-                    }
-                    values.push(text.clone());
-                }
-                Json::Number(text) => {
-                    if vr == VR::IS && !is_integer_literal(text) {
-                        let number = self.number(tag, text);
-                        self.violation(&at, || format!(
-                            "IS Number {number} is not an integer; an Integer String holds an integer (PS3.5 {EDITION} 6.2, {})",
-                            cite("F.2.3")
-                        ));
-                    }
-                    values.push((*text).to_string());
-                }
-                other => self.wrong_type(&at, vr, other, "a Number or String"),
-            }
-        }
-        PrimitiveValue::Strs(values)
     }
 
     /// US, SS, UL, SL: Numbers. SV, UV: Numbers or decimal Strings.
@@ -944,38 +920,41 @@ impl std::fmt::Display for Number<'_> {
 /// messages withhold, from its Value Type (0040A040) and the first Item of
 /// its Concept Name Code Sequence (0040A043); `false` for another object.
 fn content_withheld(members: &[(String, Json<'_>)]) -> bool {
-    let member = |members: &'_ [(String, Json<'_>)], name: &str| -> Option<String> {
-        let (_, Json::Object(attribute)) = members.iter().find(|(own, _)| own == name)? else {
-            return None;
-        };
-        let (_, Json::Array(values)) = attribute.iter().find(|(own, _)| own == "Value")? else {
-            return None;
-        };
-        match values.first()? {
-            Json::String(text) => Some(text.trim_end().to_string()),
-            _ => None,
-        }
-    };
-    let Some(value_type) = member(members, "0040A040") else {
+    let Some(value_type) = first_text(members, "0040A040") else {
         return false;
     };
-    let concept = members
-        .iter()
-        .find(|(name, _)| name == "0040A043")
-        .and_then(|(_, attribute)| match attribute {
-            Json::Object(attribute) => attribute.iter().find(|(name, _)| name == "Value"),
-            _ => None,
-        })
-        .and_then(|(_, value)| match value {
-            Json::Array(items) => match items.first() {
-                Some(Json::Object(code)) => Some(code),
-                _ => None,
-            },
-            _ => None,
-        });
-    let scheme = concept.and_then(|code| member(code, "00080102"));
-    let value = concept.and_then(|code| member(code, "00080100"));
+    let concept = match first_value(members, "0040A043") {
+        Some(Json::Object(code)) => Some(code),
+        _ => None,
+    };
+    let scheme = concept.and_then(|code| first_text(code, "00080102"));
+    // Code Value, Long Code Value or URN Code Value, whichever holds the
+    // identifier, as `code_identifier` reads a parsed Item.
+    let value = concept.and_then(|code| {
+        ["00080100", "00080119", "00080120"]
+            .into_iter()
+            .find_map(|name| first_text(code, name).filter(|value| !value.is_empty()))
+    });
     withholds_content(&value_type, scheme.as_deref().zip(value.as_deref()))
+}
+
+/// The first Value of Attribute `name` of a DICOM JSON Model object.
+fn first_value<'j, 'a>(members: &'j [(String, Json<'a>)], name: &str) -> Option<&'j Json<'a>> {
+    let (_, Json::Object(attribute)) = members.iter().find(|(own, _)| own == name)? else {
+        return None;
+    };
+    let (_, Json::Array(values)) = attribute.iter().find(|(own, _)| own == "Value")? else {
+        return None;
+    };
+    values.first()
+}
+
+/// `first_value` when it is a String, without trailing padding.
+fn first_text(members: &[(String, Json<'_>)], name: &str) -> Option<String> {
+    match first_value(members, name)? {
+        Json::String(text) => Some(text.trim_end().to_string()),
+        _ => None,
+    }
 }
 
 fn render(element: &Json<'_>) -> String {
@@ -1025,7 +1004,7 @@ fn word_size(vr: VR) -> usize {
     }
 }
 
-/// The `N`-byte words of a Value Field whose length is a multiple of `N`.
+/// The whole `N`-byte words of a Value Field.
 fn words<const N: usize>(bytes: &[u8]) -> impl Iterator<Item = [u8; N]> + '_ {
     bytes.as_chunks::<N>().0.iter().copied()
 }
@@ -1048,55 +1027,28 @@ pub(super) fn binary_value(vr: VR, bytes: &[u8]) -> PrimitiveValue {
 /// A fetched Bulk Data Value: "a stream of uncompressed bytes (octets) in
 /// Little Endian byte order" (PS3.18 8.7.3.3.1), text as UTF-8.
 fn fetched_value(vr: VR, bytes: &[u8]) -> PrimitiveValue {
-    let le = |size: usize| bytes.chunks_exact(size);
     match vr {
-        VR::US => PrimitiveValue::U16(le(2).map(|w| u16::from_le_bytes([w[0], w[1]])).collect()),
-        VR::SS => PrimitiveValue::I16(le(2).map(|w| i16::from_le_bytes([w[0], w[1]])).collect()),
-        VR::UL => PrimitiveValue::U32(
-            le(4)
-                .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
-                .collect(),
-        ),
-        VR::SL => PrimitiveValue::I32(
-            le(4)
-                .map(|w| i32::from_le_bytes([w[0], w[1], w[2], w[3]]))
-                .collect(),
-        ),
-        VR::FL => PrimitiveValue::F32(
-            le(4)
-                .map(|w| f32::from_le_bytes([w[0], w[1], w[2], w[3]]))
-                .collect(),
-        ),
-        VR::FD => PrimitiveValue::F64(
-            le(8)
-                .map(|w| f64::from_le_bytes(w.try_into().unwrap_or([0; 8])))
-                .collect(),
-        ),
-        VR::SV => PrimitiveValue::I64(
-            le(8)
-                .map(|w| i64::from_le_bytes(w.try_into().unwrap_or([0; 8])))
-                .collect(),
-        ),
-        VR::UV => PrimitiveValue::U64(
-            le(8)
-                .map(|w| u64::from_le_bytes(w.try_into().unwrap_or([0; 8])))
-                .collect(),
-        ),
+        VR::US => PrimitiveValue::U16(words(bytes).map(u16::from_le_bytes).collect()),
+        VR::SS => PrimitiveValue::I16(words(bytes).map(i16::from_le_bytes).collect()),
+        VR::UL => PrimitiveValue::U32(words(bytes).map(u32::from_le_bytes).collect()),
+        VR::SL => PrimitiveValue::I32(words(bytes).map(i32::from_le_bytes).collect()),
+        VR::FL => PrimitiveValue::F32(words(bytes).map(f32::from_le_bytes).collect()),
+        VR::FD => PrimitiveValue::F64(words(bytes).map(f64::from_le_bytes).collect()),
+        VR::SV => PrimitiveValue::I64(words(bytes).map(i64::from_le_bytes).collect()),
+        VR::UV => PrimitiveValue::U64(words(bytes).map(u64::from_le_bytes).collect()),
         VR::DS | VR::IS | VR::UC => {
             let text = String::from_utf8_lossy(bytes);
             PrimitiveValue::Strs(
-                text.trim_end_matches(['\0', ' '])
+                unpadded(&text)
                     .split('\\')
                     .map(|value| value.trim().to_string())
                     .collect(),
             )
         }
         VR::LT | VR::ST | VR::UT => PrimitiveValue::Strs(
-            [String::from_utf8_lossy(bytes)
-                .trim_end_matches(['\0', ' '])
-                .to_string()]
-            .into_iter()
-            .collect(),
+            [unpadded(&String::from_utf8_lossy(bytes)).to_string()]
+                .into_iter()
+                .collect(),
         ),
         _ => binary_value(vr, bytes),
     }

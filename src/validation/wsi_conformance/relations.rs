@@ -13,9 +13,10 @@ use dicom_dictionary_std::tags;
 use dicom_object::mem::InMemElement;
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
-use super::wsi_image::{is_code, sequence, string, strings, tag_values};
+use super::wsi_image::{integer, is_code, sequence, string, strings, tag_values};
 use crate::validation::digital_signatures::excluded_from_signature;
 use crate::validation::disclosure::{difference, shown, Nesting};
+use crate::validation::image_semantics::modifier_lateralities;
 use crate::validation::iod::dicom_edition;
 use crate::validation::iod::{check_shown_value_format, element_label, is_private};
 use crate::validation::{is_image_storage_sop_class, registered};
@@ -36,15 +37,6 @@ const PATIENT_PHOTO_CLASSES: [&str; 2] = [
 const BIPED: [&str; 6] = ["A", "P", "R", "L", "H", "F"];
 const QUADRUPED: [&str; 13] = [
     "LE", "RT", "D", "V", "CR", "CD", "R", "M", "L", "PR", "DI", "PA", "PL",
-];
-/// Laterality modifier codes (CID 244) and the Image Laterality each means.
-const LATERALITY_CODES: [(&str, &str, &str); 6] = [
-    ("SCT", "24028007", "R"),
-    ("SCT", "7771000", "L"),
-    ("SCT", "51440002", "B"),
-    ("SRT", "G-A100", "R"),
-    ("SRT", "G-A101", "L"),
-    ("SRT", "G-A102", "B"),
 ];
 /// (name, Identification Sequence, citation): the Items follow the Values of
 /// the name they identify.
@@ -80,6 +72,11 @@ pub(super) fn validate_relations_rule(object: &DefaultDicomObject) -> Result<(),
     let root: &InMemDicomObject = object;
     let mut violations = Vec::new();
     walk(root, &mut Vec::new(), Nesting::default(), &mut violations);
+    if integer(root, Tag(0x0020, 0x9168)) == Some(0) {
+        violations.push(format!(
+            "Total Number of Frames in Concatenation (0020,9168) shall be greater than zero ({CITATION} Table C.7.6.16-1)"
+        ));
+    }
     patient_orientation(root, &mut violations);
     image_laterality(root, &mut violations);
     references(root, &mut violations);
@@ -386,10 +383,10 @@ fn preparation_order(data_set: &InMemDicomObject, found: &mut Vec<String>) {
     }
 }
 
-fn concept_is(content: &InMemDicomObject, concept: (&str, &str)) -> bool {
+fn concept_is(content: &InMemDicomObject, (scheme, value): (&str, &str)) -> bool {
     sequence(content, tags::CONCEPT_NAME_CODE_SEQUENCE)
         .first()
-        .is_some_and(|code| is_code(code, concept))
+        .is_some_and(|code| is_code(code, scheme, value))
 }
 
 /// A DT Value without and with its UTC offset suffix.
@@ -490,7 +487,7 @@ fn is_empty(element: &InMemElement) -> bool {
     }
 }
 
-/// Table 10-2: one Numeric Value, matched by the floating point and rational
+/// Table 10-2: at most one Numeric Value, matched by the floating point and rational
 /// encodings, wherever a Content Item or Measured Value Item holds one.
 fn measured_value(data_set: &InMemDicomObject, found: &mut Vec<String>) {
     let Some(numeric) = multiplicity(data_set, tags::NUMERIC_VALUE) else {
@@ -498,7 +495,7 @@ fn measured_value(data_set: &InMemDicomObject, found: &mut Vec<String>) {
     };
     if numeric > 1 {
         found.push(format!(
-            "Numeric Value (0040,A30A) has {numeric} Values; only a single Value shall be present ({CITATION} Table 10-2)"
+            "Numeric Value (0040,A30A) has {numeric} Values; zero or one Values shall be present ({CITATION} Table 10-2)"
         ));
     }
     for (tag, name) in [
@@ -585,17 +582,12 @@ fn image_laterality(root: &InMemDicomObject, violations: &mut Vec<String>) {
     let modifiers = sequence(root, tags::PRIMARY_ANATOMIC_STRUCTURE_SEQUENCE)
         .iter()
         .flat_map(|structure| {
-            sequence(
+            modifier_lateralities(sequence(
                 structure,
                 tags::PRIMARY_ANATOMIC_STRUCTURE_MODIFIER_SEQUENCE,
-            )
+            ))
         })
-        .filter_map(|code| {
-            LATERALITY_CODES
-                .iter()
-                .find(|(scheme, value, _)| is_code(code, (scheme, value)))
-                .map(|(_, _, laterality)| ("a Primary Anatomic Structure Modifier", *laterality))
-        });
+        .map(|laterality| ("a Primary Anatomic Structure Modifier", laterality));
     for (source, laterality) in series
         .as_deref()
         .map(|laterality| ("Laterality (0020,0060)", laterality))

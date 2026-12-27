@@ -3,6 +3,8 @@
 
 use dicom_dictionary_std::uids;
 
+use super::iod::unpadded;
+
 /// How a Transfer Syntax conveys the top-level Pixel Data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::validation) enum PixelEncoding {
@@ -44,7 +46,7 @@ pub(in crate::validation) enum Fragments {
 /// is classified by its UID root: `1.2.840.10008.1.2.4.` syntaxes (including
 /// retired JPEG processes) are encapsulated, others native.
 pub(in crate::validation) fn pixel_encoding(uid: &str) -> PixelEncoding {
-    let uid = uid.trim_end_matches(['\0', ' ']);
+    let uid = unpadded(uid);
     if is_jpip_referenced(uid) {
         return PixelEncoding::Referenced;
     }
@@ -70,7 +72,7 @@ pub(in crate::validation) fn is_jpip_referenced(uid: &str) -> bool {
         uids::JPIPHTJ2K_REFERENCED,
         uids::JPIPHTJ2K_REFERENCED_DEFLATE,
     ]
-    .contains(&uid.trim_end_matches(['\0', ' ']))
+    .contains(&unpadded(uid))
 }
 
 /// The SMPTE ST 2110 syntaxes and what each describes. Each is "used for"
@@ -80,7 +82,7 @@ pub(in crate::validation) fn is_jpip_referenced(uid: &str) -> bool {
 /// A.10): none defines how a Data Set is encoded, which is what the Transfer
 /// Syntax UID of a file identifies (PS3.10 7.1 and 7.2).
 pub(in crate::validation) fn smpte_st2110(uid: &str) -> Option<(&'static str, &'static str)> {
-    Some(match uid.trim_end_matches(['\0', ' ']) {
+    Some(match unpadded(uid) {
         "1.2.840.10008.1.2.7.1" => (
             "SMPTE ST 2110-20 Uncompressed Progressive Active Video",
             "10.15 and A.8",

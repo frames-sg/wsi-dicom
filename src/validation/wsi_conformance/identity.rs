@@ -4,10 +4,11 @@ use dicom_object::{DefaultDicomObject, InMemDicomObject};
 use super::fields::{optional_string, required_string, required_type_two_string, sequence_items};
 use crate::uid::is_valid_dicom_uid;
 use crate::validation::disclosure::shown;
+use crate::validation::iod::code_identifier;
 
 pub(super) fn validate_specimen_container_rule(object: &DefaultDicomObject) -> Result<(), String> {
     required_string(object, tags::CONTAINER_IDENTIFIER, "Container Identifier")?;
-    validate_issuer_sequence(
+    read_issuer_sequence(
         object,
         tags::ISSUER_OF_THE_CONTAINER_IDENTIFIER_SEQUENCE,
         "Issuer of the Container Identifier Sequence",
@@ -23,7 +24,14 @@ pub(super) fn validate_specimen_container_rule(object: &DefaultDicomObject) -> R
             container_types.len()
         ));
     }
-    let code_value = required_string(&container_types[0], tags::CODE_VALUE, "Container Type Code")?;
+    // An identifier in Long Code Value or URN Code Value is the IOD checks'
+    // finding (PS3.3 8.1), not a missing Container Type Code.
+    let container_type = &container_types[0];
+    let code_value = match required_string(container_type, tags::CODE_VALUE, "Container Type Code")
+    {
+        Ok(code_value) => code_value,
+        Err(reason) => code_identifier(container_type).ok_or(reason)?,
+    };
     if code_value != "433466003" {
         return Err(format!(
             "Container Type Code is {code_value}, expected microscope slide 433466003"
@@ -57,14 +65,6 @@ pub(super) fn validate_specimen_container_rule(object: &DefaultDicomObject) -> R
         }
     }
     Ok(())
-}
-
-fn validate_issuer_sequence(
-    object: &InMemDicomObject,
-    tag: dicom_core::Tag,
-    name: &str,
-) -> Result<(), String> {
-    read_issuer_sequence(object, tag, name).map(|_| ())
 }
 
 fn read_issuer_sequence(

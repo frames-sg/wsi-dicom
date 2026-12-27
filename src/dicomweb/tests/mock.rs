@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// A request as the mock server read it.
+use crate::dicomweb::url::percent_decoded;
+
 #[derive(Debug, Clone)]
 pub(crate) struct MockRequest {
     pub(crate) method: String,
@@ -32,12 +33,10 @@ impl MockRequest {
         self.target.split('?').next().unwrap_or_default()
     }
 
-    /// The percent-decoded value of query parameter `name`.
     pub(crate) fn decoded(&self, name: &str) -> Option<String> {
-        self.query(name).map(percent_decode)
+        self.query(name).map(percent_decoded)
     }
 
-    /// The value of query parameter `name`.
     pub(crate) fn query(&self, name: &str) -> Option<&str> {
         self.target
             .split_once('?')?
@@ -51,7 +50,6 @@ impl MockRequest {
     }
 }
 
-/// A response to write.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MockResponse {
     pub(crate) status: u16,
@@ -141,12 +139,10 @@ impl MockServer {
         }
     }
 
-    /// `http://127.0.0.1:port` followed by `path`.
     pub(crate) fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.address)
     }
 
-    /// The requests received so far.
     pub(crate) fn requests(&self) -> Vec<MockRequest> {
         self.requests.lock().unwrap().clone()
     }
@@ -204,30 +200,6 @@ fn serve(stream: TcpStream, handler: &Handler, requests: &Mutex<Vec<MockRequest>
         let _ = writer.write_all(&response.body);
     }
     let _ = writer.flush();
-}
-
-/// RFC 3986 percent-decoding; an invalid escape is kept as written.
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        let escaped = (bytes[index] == b'%')
-            .then(|| text.get(index + 1..index + 3))
-            .flatten()
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        match escaped {
-            Some(byte) => {
-                decoded.push(byte);
-                index += 3;
-            }
-            None => {
-                decoded.push(bytes[index]);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 /// A chunked request body (RFC 7230 4.1), or `None` if it is malformed.

@@ -4,7 +4,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
-use crate::writer::StreamingPixelDataFrameWriter;
+use crate::error::io_error;
+use crate::writer::{remove_spool, StreamingPixelDataFrameWriter};
 use crate::Error;
 
 pub(super) struct JpegFrameSpool {
@@ -22,19 +23,13 @@ impl JpegFrameSpool {
         let plan = tempfile::Builder::new()
             .prefix(".jpeg-frame-plan-")
             .tempfile_in(parent)
-            .map_err(|source| Error::Io {
-                path: parent.into(),
-                source,
-            })?;
+            .map_err(io_error(parent))?;
         let payload = OpenOptions::new()
             .create_new(true)
             .read(true)
             .write(true)
             .open(&path)
-            .map_err(|source| Error::Io {
-                path: path.clone(),
-                source,
-            })?;
+            .map_err(io_error(&path))?;
         Ok(Self {
             path,
             payload: BufWriter::with_capacity(256 * 1024, payload),
@@ -46,7 +41,7 @@ impl JpegFrameSpool {
     pub(super) fn push_frame(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.payload
             .write_all(bytes)
-            .map_err(|source| self.io_error(source))?;
+            .map_err(io_error(&self.path))?;
         self.push_record(false, bytes.len())
     }
 
@@ -67,18 +62,14 @@ impl JpegFrameSpool {
         let mut record = [0u8; 16];
         record[..8].copy_from_slice(&u64::from(source).to_le_bytes());
         record[8..].copy_from_slice(&len.to_le_bytes());
-        self.plan
-            .write_all(&record)
-            .map_err(|source| self.io_error(source))?;
+        self.plan.write_all(&record).map_err(io_error(&self.path))?;
         self.frames = next;
         Ok(())
     }
 
     pub(super) fn finish_preparation(&mut self) -> Result<(), Error> {
-        self.payload
-            .flush()
-            .map_err(|source| self.io_error(source))?;
-        self.plan.flush().map_err(|source| self.io_error(source))
+        self.payload.flush().map_err(io_error(&self.path))?;
+        self.plan.flush().map_err(io_error(&self.path))
     }
 
     pub(super) fn stream_frames_to(
@@ -90,20 +81,17 @@ impl JpegFrameSpool {
         self.payload
             .get_mut()
             .seek(SeekFrom::Start(0))
-            .map_err(|source| self.io_error(source))?;
+            .map_err(io_error(&self.path))?;
         self.plan
             .get_mut()
             .seek(SeekFrom::Start(0))
-            .map_err(|source| self.io_error(source))?;
+            .map_err(io_error(&self.path))?;
         let path = self.path.clone();
         let mut payload = BufReader::with_capacity(256 * 1024, self.payload.get_mut());
         let mut plan = BufReader::with_capacity(64 * 1024, self.plan.get_mut());
         for index in 0..self.frames {
             let mut record = [0u8; 16];
-            plan.read_exact(&mut record).map_err(|source| Error::Io {
-                path: path.clone(),
-                source,
-            })?;
+            plan.read_exact(&mut record).map_err(io_error(&path))?;
             let source = u64::from_le_bytes(record[..8].try_into().expect("fixed record flag"));
             let len = u64::from_le_bytes(record[8..].try_into().expect("fixed record length"));
             match source {
@@ -126,24 +114,10 @@ impl JpegFrameSpool {
         }
         Ok(())
     }
-
-    fn io_error(&self, source: std::io::Error) -> Error {
-        Error::Io {
-            path: self.path.clone(),
-            source,
-        }
-    }
 }
 
 impl Drop for JpegFrameSpool {
     fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_file(&self.path) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "wsi-dicom: failed to remove JPEG spool {}: {error}",
-                    self.path.display()
-                );
-            }
-        }
+        remove_spool(&self.path, "JPEG");
     }
 }

@@ -8,46 +8,23 @@
 mod disclosure;
 mod fixture;
 mod ihe_dpia;
-mod ihe_dpia_draft;
+mod ihe_dpia_options;
 mod interop;
 mod json;
 mod profiles;
 mod wg26;
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use dicom_object::DefaultDicomObject;
 
-use super::ConventionProfile;
+use super::{ConventionEntry, ConventionProfile};
+use crate::test_support::NoExternalTools;
 use crate::validation::{
-    validate_dicom_path_with_runner, CommandOutcome, ValidationCommandRunner, ValidationOptions,
-    ValidationReport, ValidationStatus,
+    validate_dicom_path_with_runner, ValidationOptions, ValidationReport, ValidationStatus,
 };
 use fixture::Slide;
-
-/// No external validator is installed.
-struct NoTools;
-
-impl ValidationCommandRunner for NoTools {
-    fn find_command(&self, _name: &str) -> Option<PathBuf> {
-        None
-    }
-
-    fn run(
-        &self,
-        _program: &Path,
-        _args: &[OsString],
-        _timeout: Duration,
-        _max_output_bytes: usize,
-    ) -> Result<CommandOutcome, std::io::Error> {
-        Err(std::io::Error::other(
-            "no external validator in convention tests",
-        ))
-    }
-}
 
 /// The objects of one scan, by file name.
 struct Scan {
@@ -65,7 +42,6 @@ const COMPLETION: &str = "completion";
 const WSI: [&str; 5] = [VOLUME_1, VOLUME_2, VOLUME_3, LABEL, OVERVIEW];
 
 impl Scan {
-    /// The conformant scan of slide `suffix`.
     fn conformant(suffix: u32) -> Self {
         let slide = Slide::new(suffix);
         let images = fixture::images();
@@ -88,13 +64,11 @@ impl Scan {
             .1
     }
 
-    /// Applies `edit` to object `name`.
     fn edit(mut self, name: &str, edit: impl FnOnce(&mut DefaultDicomObject)) -> Self {
         edit(self.object(name));
         self
     }
 
-    /// Applies `edit` to every VL WSI image.
     fn edit_images(mut self, edit: impl Fn(&mut DefaultDicomObject)) -> Self {
         for name in WSI {
             if self.objects.iter().any(|(own, _)| own == name) {
@@ -104,7 +78,6 @@ impl Scan {
         self
     }
 
-    /// Puts `object` in place of `name`, or adds it.
     fn with(mut self, name: &str, object: DefaultDicomObject) -> Self {
         self.objects.retain(|(own, _)| own != name);
         self.objects.push((name.into(), object));
@@ -177,7 +150,7 @@ fn report(dir: &Path, profiles: &[ConventionProfile]) -> ValidationReport {
         conventions: profiles.iter().copied().collect(),
         ..ValidationOptions::default()
     };
-    validate_dicom_path_with_runner(dir, &options, &NoTools).expect("validation report")
+    validate_dicom_path_with_runner(dir, &options, &NoExternalTools).expect("validation report")
 }
 
 fn names_with(report: &ValidationReport, status: ValidationStatus) -> BTreeSet<String> {
@@ -258,7 +231,6 @@ fn assert_outcome(
     report
 }
 
-/// The message of the first failed check `check`.
 #[track_caller]
 fn failure_message(report: &ValidationReport, check: &str) -> String {
     report
@@ -271,7 +243,29 @@ fn failure_message(report: &ValidationReport, check: &str) -> String {
         .clone()
 }
 
-/// The message of the first advisory `name`.
+/// What the first failed check `entry` found: its message after the source.
+#[track_caller]
+fn finding(report: &ValidationReport, entry: &ConventionEntry) -> String {
+    let message = failure_message(report, entry.name);
+    message
+        .strip_prefix(&format!("{}: ", entry.source))
+        .unwrap_or_else(|| panic!("{message} does not begin with the source"))
+        .to_string()
+}
+
+/// The validated file of object `name`, as messages show it.
+#[track_caller]
+fn shown_path(report: &ValidationReport, name: &str) -> String {
+    let file = format!("{name}.dcm");
+    report
+        .files
+        .iter()
+        .find(|path| path.file_name().is_some_and(|own| own == file.as_str()))
+        .unwrap_or_else(|| panic!("no file {file}"))
+        .display()
+        .to_string()
+}
+
 #[track_caller]
 fn advisory_message(report: &ValidationReport, name: &str) -> String {
     report

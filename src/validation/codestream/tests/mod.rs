@@ -99,7 +99,6 @@ fn find(bytes: &[u8], pattern: &[u8]) -> usize {
         .expect("pattern present")
 }
 
-/// `bytes` with `inserted` placed at `at`.
 fn insert(bytes: &[u8], at: usize, inserted: &[u8]) -> Vec<u8> {
     [&bytes[..at], inserted, &bytes[at..]].concat()
 }

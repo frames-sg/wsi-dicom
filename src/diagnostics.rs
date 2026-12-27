@@ -3,6 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::io_error;
 use crate::{
     synthetic_source::{deterministic_rgb_pixels, write_rgb_source_dicom},
     validate_dicom_path, Error, Export, ExportOptions, ExportReport, MetadataSource,
@@ -71,10 +72,7 @@ fn run_dicom_self_test_with_validation(
     let workspace = SelfTestWorkspace::create(options.output_dir.as_deref(), options.keep_output)?;
     let source_path = workspace.path().join("source.dcm");
     let output_dir = workspace.path().join("dicom");
-    std::fs::create_dir_all(&output_dir).map_err(|source| Error::Io {
-        path: output_dir.clone(),
-        source,
-    })?;
+    std::fs::create_dir_all(&output_dir).map_err(io_error(&output_dir))?;
     write_self_test_source_dicom(&source_path)?;
 
     let export_options = options.export.clone();
@@ -110,10 +108,7 @@ struct SelfTestWorkspace {
 impl SelfTestWorkspace {
     fn create(output_dir: Option<&Path>, keep_output: bool) -> Result<Self, Error> {
         if let Some(path) = output_dir {
-            std::fs::create_dir_all(path).map_err(|source| Error::Io {
-                path: path.to_path_buf(),
-                source,
-            })?;
+            std::fs::create_dir_all(path).map_err(io_error(path))?;
             return Ok(Self {
                 path: path.to_path_buf(),
                 cleanup: false,
@@ -191,33 +186,10 @@ fn write_self_test_source_dicom(path: &Path) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
-
     use super::{run_dicom_self_test_with_validation, SelfTestOptions};
-    use crate::validation::{
-        validate_dicom_path_with_runner, CommandOutcome, ValidationCommandRunner,
-    };
+    use crate::test_support::NoExternalTools;
+    use crate::validation::validate_dicom_path_with_runner;
     use crate::ValidationOptions;
-
-    struct NoExternalTools;
-
-    impl ValidationCommandRunner for NoExternalTools {
-        fn find_command(&self, _name: &str) -> Option<PathBuf> {
-            None
-        }
-
-        fn run(
-            &self,
-            _program: &Path,
-            _args: &[OsString],
-            _timeout: Duration,
-            _max_output_bytes: usize,
-        ) -> Result<CommandOutcome, std::io::Error> {
-            unreachable!("the no-tool runner cannot execute a command")
-        }
-    }
 
     #[test]
     fn self_test_writes_output_and_validation_report_when_output_is_kept() {

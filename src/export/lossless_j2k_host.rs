@@ -3,11 +3,11 @@
 use std::collections::VecDeque;
 use std::sync::mpsc::{sync_channel, Receiver};
 
-use super::cpu_batch::frame_batch_len;
+use super::cpu_batch::{frame_batch_len, prepare_cpu_input_batch};
 use super::frame_region::PreparedCpuRegion;
 use super::j2k_policy::effective_gpu_pipeline_depth;
 use super::lossless_j2k_cpu::{
-    lossless_j2k_samples_from_prepared_region, prepare_cpu_input_batch, LosslessJ2kCpuBatchOutcome,
+    lossless_j2k_samples_from_prepared_region, LosslessJ2kCpuBatchOutcome,
 };
 use super::lossless_j2k_pipeline::LosslessJ2kBatchContext;
 use crate::encode::{DicomJ2kEncoder, MetalHostSampleUploader, SubmittedDicomJ2kMetalTileBatch};
@@ -87,6 +87,7 @@ fn prepare_host_chunk<'a>(
         context.level,
         context.location,
         &frames,
+        context.tile_size,
         context.tile_size,
         context.options.resources.max_prepared_frame_bytes,
     )?;

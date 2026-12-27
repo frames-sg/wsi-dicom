@@ -117,6 +117,10 @@ pub(super) struct Scope<'a> {
     pub(super) parent: Option<&'a Scope<'a>>,
     pub(super) frame: Option<Frame<'a>>,
     pub(super) transfer_syntax: &'a str,
+    /// The UID of the SOP Class the object is validated as
+    /// (`validated_sop_class`); `None` for a Data Set that is not an object
+    /// of a SOP Class, such as the File Meta Information.
+    sop_class: Option<&'a str>,
     /// What messages withhold of the Values of `item`.
     pub(super) nesting: Nesting,
 }
@@ -129,7 +133,16 @@ impl<'a> Scope<'a> {
             parent: None,
             frame: None,
             transfer_syntax,
+            sop_class: None,
             nesting: Nesting::default(),
+        }
+    }
+
+    /// This scope for an object validated as SOP Class `sop_class`.
+    pub(super) fn validated_as(self, sop_class: &'a str) -> Self {
+        Self {
+            sop_class: Some(sop_class),
+            ..self
         }
     }
 
@@ -140,6 +153,7 @@ impl<'a> Scope<'a> {
             parent: Some(self),
             frame: self.frame,
             transfer_syntax: self.transfer_syntax,
+            sop_class: self.sop_class,
             nesting: self.nesting,
         }
     }
@@ -162,8 +176,10 @@ impl<'a> Scope<'a> {
         self.parent.map(|parent| parent.item)
     }
 
-    pub(super) fn sop_class(&self) -> Option<String> {
-        string_value(self.root, tags::SOP_CLASS_UID, 1)
+    /// The SOP Class the object is validated as, which is the Data Set's
+    /// SOP Class UID (0008,0016) unless that names no SOP Class of an IOD.
+    pub(super) fn sop_class(&self) -> Option<&'a str> {
+        self.sop_class
     }
 
     /// Image Type (0008,0008) Value `index` (1-based) of the Image.
@@ -253,6 +269,12 @@ pub(in crate::validation) fn items(object: &InMemDicomObject, tag: Tag) -> &[InM
         .unwrap_or(&[])
 }
 
+/// `value` without the trailing NULL or SPACE padding that makes a Value's
+/// length even (PS3.5 6.2 and 7.1.1). Leading characters are kept.
+pub(crate) fn unpadded(value: &str) -> &str {
+    value.trim_end_matches(['\0', ' '])
+}
+
 /// Value `index` (1-based) of a string Attribute, without padding.
 pub(in crate::validation) fn string_value(
     object: &InMemDicomObject,
@@ -300,6 +322,12 @@ pub(in crate::validation) fn tag_values(object: &InMemDicomObject, tag: Tag) -> 
 
 pub(in crate::validation) fn is_private(tag: Tag) -> bool {
     tag.group() % 2 == 1
+}
+
+/// Whether `tag` is a Private Creator Data Element: (gggg,0010-00FF) of an
+/// odd group gggg (PS3.5 7.8.1).
+pub(in crate::validation) fn is_private_creator(tag: Tag) -> bool {
+    is_private(tag) && (0x0010..=0x00FF).contains(&tag.element())
 }
 
 /// The element's header-declared length, when defined.

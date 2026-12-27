@@ -4,6 +4,7 @@
 //! for with an invalid credential and a TRACE request, which change nothing.
 
 use super::client::{Method, Redirects, Request};
+use super::media::JSON;
 use super::report::Verdict;
 use super::response::sec;
 use super::{DicomWebTransaction, Session, Target};
@@ -20,17 +21,17 @@ const INVALID_CREDENTIAL: &str = "Bearer wsi-dicom-invalid-credential";
 /// the standard HTTP Range response": 206 with the Content-Range of the
 /// bytes asked for (RFC 7233 4.1).
 pub(super) fn range(session: &mut Session<'_>, target: &Target) {
-    let reason = if session.skipped(DicomWebTransaction::Metadata) {
-        Some("skipped by request (--skip metadata)")
-    } else if target.instance_path().is_none() {
-        Some("no Instance to target")
-    } else if session.instance_metadata.as_ref().is_none_or(Vec::is_empty) {
-        Some("the Instance Metadata was not retrieved whole, so a range of it cannot be compared")
-    } else {
-        None
-    };
+    let reason = session
+        .unavailable(target, DicomWebTransaction::Metadata)
+        .or_else(|| {
+            session
+                .instance_metadata
+                .as_ref()
+                .is_none_or(Vec::is_empty)
+                .then(|| "the Instance Metadata was not retrieved whole, so a range of it cannot be compared".to_string())
+        });
     if let Some(reason) = reason {
-        session.not_run(RANGE_NAME, RANGE_SECTIONS, reason);
+        session.not_run(RANGE_NAME, RANGE_SECTIONS, &reason);
         return;
     }
     let whole = session.instance_metadata.clone().unwrap_or_default();
@@ -39,7 +40,7 @@ pub(super) fn range(session: &mut Session<'_>, target: &Target) {
     let range = format!("bytes=0-{RANGE_LAST}");
     let headers = [("Range", range.as_str())];
     let url = session.url(&path, None);
-    let request = Request::get(url, "application/dicom+json").with_headers(&headers);
+    let request = Request::get(url, JSON).with_headers(&headers);
     if let Some(exchange) = session.send(&mut verdict, &request) {
         let line = exchange.request_line();
         match exchange.status {
@@ -98,7 +99,7 @@ pub(super) fn errors(session: &mut Session<'_>, target: &Target) {
             let query = format!("StudyInstanceUID={study}");
             let headers = [("Authorization", INVALID_CREDENTIAL)];
             let url = session.url("/studies", Some(&query));
-            let request = Request::get(url, "application/dicom+json").with_headers(&headers);
+            let request = Request::get(url, JSON).with_headers(&headers);
             if let Some(exchange) = session.send(&mut verdict, &request) {
                 if exchange.status == 200 {
                     verdict.note(format!(

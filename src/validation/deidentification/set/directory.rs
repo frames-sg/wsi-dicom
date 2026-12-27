@@ -46,7 +46,6 @@ pub(super) const RECORD_KEYS: [Tag; 4] = [
     tags::SERIES_INSTANCE_UID,
 ];
 
-/// Each of [`RECORD_KEYS`] as `object` holds it.
 pub(super) fn record_keys(object: &InMemDicomObject) -> Vec<Option<String>> {
     RECORD_KEYS
         .iter()

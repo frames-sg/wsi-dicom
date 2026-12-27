@@ -2,48 +2,29 @@ use std::time::Instant;
 
 use wsi_rs::Slide;
 
-use super::frame_region::FrameRectGrid;
-use super::icc_profile::resolve_icc_profile;
+use super::frame_region::decoded_frame_bytes;
+use super::j2k_direct_htj2k;
 use super::j2k_policy::lossless_j2k_cpu_row_batch_count;
-use super::j2k_policy::{lossless_j2k_use_direct_pixel_data, reject_lossy_j2k_lossless_fallback};
-use super::lossless_j2k_direct_routes::{
-    encode_direct_lossless_j2k_routes, try_write_existing_lossless_j2k_frame,
-    ExistingLosslessJ2kFrameContext,
-};
-use super::lossless_j2k_pipeline::{
-    encode_lossless_j2k_cpu_fallback_after_routes, record_resolved_lossless_j2k_fallback_frame,
-    resolve_lossless_j2k_fallback_frame, LosslessJ2kBatchContext, LosslessJ2kRoutePipeline,
-};
+use super::lossless_j2k_direct_routes::try_write_existing_lossless_j2k_frame;
+use super::lossless_j2k_pipeline::{LosslessJ2kBatchContext, LosslessJ2kRoutePipeline};
 use super::lossless_j2k_plan::{
     plan_lossless_j2k_frames_with_preflight, LosslessJ2kPlanRequest, LosslessJ2kPlannedFrame,
     WholeLevelJpegPreflight,
 };
-use super::pending_instance::PendingLosslessInstance;
+use super::pending_instance::{InstanceSpool, PendingLosslessInstance};
 use super::route_plan::RouteExecutionContext;
 use super::tile_grid::TileGrid;
 use super::InstanceExportContext;
 use crate::error::Error;
-use crate::lossy::{uncompressed_pixel_bytes, LossyCompressionAccumulator, HTJ2K_METHOD};
+use crate::lossy::{LossyCompressionAccumulator, HTJ2K_METHOD};
 use crate::options::TransferSyntax;
-use crate::report::InstanceReport;
 use crate::request::ExportRequest;
-use crate::routing::{
-    j2k_family_passthrough_probe_allowed, j2k_route_tile_size, unsupported_j2k_route_error,
-};
-use crate::writer::{unique_spool_path, BufferedPixelDataSink, PixelDataSink};
+use crate::routing::{j2k_family_passthrough_probe_allowed, unsupported_j2k_route_error};
+use crate::tile::PixelProfile;
+use crate::writer::PixelDataSink;
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
-use super::lossless_j2k_pipeline::route_lossless_j2k_metal_input_runs;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 use super::metal_input::MetalInputTileReader;
-
-pub(super) fn export_instance(
-    slide: &Slide,
-    request: &ExportRequest,
-    export: InstanceExportContext<'_>,
-) -> Result<InstanceReport, Error> {
-    prepare_lossless_j2k_instance(slide, request, export)?.finish()
-}
 
 /// A row batch planned on a scoped thread ahead of its use.
 struct PrefetchedPlan<'scope> {
@@ -82,49 +63,41 @@ fn row_batch_shape_settled(
     true
 }
 
-pub(super) fn prepare_lossless_j2k_instance(
+/// Decoded size of one frame this export encoded as HTJ2K, for its lossy
+/// compression ratio.
+fn htj2k_frame_decoded_bytes(
+    pixel_profile: Option<PixelProfile>,
+    tile_size: u32,
+) -> Result<u64, Error> {
+    let profile = pixel_profile.ok_or_else(|| Error::Metadata {
+        reason: "encoded HTJ2K frame did not establish a pixel profile".into(),
+    })?;
+    decoded_frame_bytes(tile_size, tile_size, profile)
+}
+
+pub(super) fn prepare_lossless_j2k_instance<'a>(
     slide: &Slide,
     request: &ExportRequest,
-    export: InstanceExportContext<'_>,
-) -> Result<PendingLosslessInstance, Error> {
-    let pending_export = export;
+    export: InstanceExportContext<'a>,
+) -> Result<PendingLosslessInstance<'a>, Error> {
     let InstanceExportContext {
         options,
-        metadata,
         coordinate,
         level,
         per_frame_plan,
         ..
     } = export;
-    let tile_size = j2k_route_tile_size(
-        options.semantics.tile_size,
-        options.semantics.transfer_syntax,
-        level,
-    )?;
-    let (matrix_columns, matrix_rows) = level.dimensions;
-    let grid = TileGrid::square(matrix_columns, matrix_rows, tile_size)?;
-    let tiles_across = grid.tiles_across;
-    let tiles_down = grid.tiles_down;
-    let dense_frame_count = grid.frame_count_u32()?;
-    let frame_count = export.frame_count(dense_frame_count);
-    let context = export.dicom_context(slide, request)?;
-    let declared_lossy_compression =
-        super::lossy_provenance::source_lossy_history(slide, coordinate)?;
+    let mut spool = InstanceSpool::begin(slide, request, export)?;
+    let TileGrid {
+        tile_size,
+        tiles_across,
+        tiles_down,
+        ..
+    } = spool.grid;
+    let frame_grid = spool.output.frame_grid;
+    let dense_frame_count = spool.grid.frame_count_u32()?;
     let location = coordinate;
-    let spool_path = unique_spool_path(&context.path);
-    let mut pixel_data = BufferedPixelDataSink::create(
-        spool_path,
-        frame_count as usize,
-        lossless_j2k_use_direct_pixel_data(frame_count, tile_size, rayon::current_num_threads()),
-    )?;
-    let LosslessJ2kRoutePipeline {
-        encoder: mut j2k_encoder,
-        #[cfg(all(feature = "metal", target_os = "macos"))]
-        mut metal_input,
-        mut metrics,
-        mut pixel_profile,
-        mut jpeg_direct_encoder,
-    } = LosslessJ2kRoutePipeline::new(
+    let mut pipeline = LosslessJ2kRoutePipeline::new(
         &request.source_path,
         options,
         location,
@@ -132,7 +105,7 @@ pub(super) fn prepare_lossless_j2k_instance(
     )?;
     #[cfg(all(feature = "metal", target_os = "macos"))]
     {
-        metal_input.sparse_frames = per_frame_plan.is_some_and(|plan| plan.is_sparse());
+        pipeline.metal_input.sparse_frames = per_frame_plan.is_some_and(|plan| plan.is_sparse());
     }
     let mut source_lossy_compression = LossyCompressionAccumulator::default();
     let mut target_lossy_compression = LossyCompressionAccumulator::default();
@@ -152,12 +125,7 @@ pub(super) fn prepare_lossless_j2k_instance(
         row_count,
         start_col: 0,
         tile_count: tiles_across,
-        grid: FrameRectGrid {
-            matrix_columns,
-            matrix_rows,
-            frame_columns: tile_size,
-            frame_rows: tile_size,
-        },
+        grid: frame_grid,
         transfer_syntax: options.semantics.transfer_syntax,
         allow_passthrough_probe,
         pixel_reencode: options.semantics.pixel_reencode,
@@ -169,11 +137,11 @@ pub(super) fn prepare_lossless_j2k_instance(
         while row < tiles_down {
             let planned_row_count = row_batch_count(
                 #[cfg(all(feature = "metal", target_os = "macos"))]
-                &metal_input,
+                &pipeline.metal_input,
                 tiles_across,
                 tiles_down - row,
             );
-            let planned = match prefetched.take() {
+            let mut planned = match prefetched.take() {
                 Some(plan)
                     if plan.request.start_row == row
                         && plan.request.row_count == planned_row_count =>
@@ -199,12 +167,12 @@ pub(super) fn prepare_lossless_j2k_instance(
             if next_row < tiles_down
                 && row_batch_shape_settled(
                     #[cfg(all(feature = "metal", target_os = "macos"))]
-                    &metal_input,
+                    &pipeline.metal_input,
                 )
             {
                 let next_count = row_batch_count(
                     #[cfg(all(feature = "metal", target_os = "macos"))]
-                    &metal_input,
+                    &pipeline.metal_input,
                     tiles_across,
                     tiles_down - next_row,
                 );
@@ -227,6 +195,7 @@ pub(super) fn prepare_lossless_j2k_instance(
             {
                 source_lossy_compression.observe(source)?;
             }
+            let direct_j2k = j2k_direct_htj2k::recode_planned_batch(&mut planned, options)?;
             let batch_context = LosslessJ2kBatchContext {
                 slide,
                 level,
@@ -235,69 +204,27 @@ pub(super) fn prepare_lossless_j2k_instance(
                 location,
                 tile_size,
             };
-            let mut direct_routes =
-                encode_direct_lossless_j2k_routes(batch_context, &mut jpeg_direct_encoder)?;
-            #[cfg(all(feature = "metal", target_os = "macos"))]
-            let mut routed_tiles = route_lossless_j2k_metal_input_runs(
-                batch_context,
-                &mut metal_input,
-                &mut j2k_encoder,
-                row,
-                &direct_routes,
-                dense_frame_count as usize,
-                &mut metrics,
-            )?;
-            let mut cpu_batch_results = encode_lossless_j2k_cpu_fallback_after_routes(
-                batch_context,
-                &mut j2k_encoder,
-                &mut metrics,
-                &direct_routes,
-                |idx| {
-                    #[cfg(all(feature = "metal", target_os = "macos"))]
-                    {
-                        routed_tiles[idx].is_some()
-                    }
-                    #[cfg(not(all(feature = "metal", target_os = "macos")))]
-                    {
-                        let _ = idx;
-                        false
-                    }
-                },
-            )?;
+            let mut batch = pipeline.route_batch(batch_context, direct_j2k, row)?;
             for (idx, planned_frame) in planned.iter().enumerate() {
                 let decision = planned_frame.route_decision(route_context);
-                let compressed_bytes_before = pixel_data.total_raw_bytes();
+                let compressed_bytes_before = spool.pixel_data.total_raw_bytes();
                 if try_write_existing_lossless_j2k_frame(
-                    ExistingLosslessJ2kFrameContext {
-                        idx,
-                        planned_frame,
-                        direct_routes: &mut direct_routes,
-                        options,
-                        metrics: &mut metrics,
-                        pixel_profile: &mut pixel_profile,
-                    },
-                    &mut pixel_data,
+                    pipeline.existing_frame(batch_context, &mut batch, idx),
+                    &mut spool.pixel_data,
                 )? {
                     if options.semantics.transfer_syntax == TransferSyntax::Htj2k
                         && planned_frame.passthrough.is_none()
                     {
-                        let compressed_bytes = pixel_data
+                        let compressed_bytes = spool
+                            .pixel_data
                             .total_raw_bytes()
                             .checked_sub(compressed_bytes_before)
                             .ok_or_else(|| Error::Metadata {
                                 reason: "encoded HTJ2K byte count decreased unexpectedly".into(),
                             })?;
-                        let profile = pixel_profile.ok_or_else(|| Error::Metadata {
-                            reason: "encoded HTJ2K frame did not establish a pixel profile".into(),
-                        })?;
                         target_lossy_compression.observe_bytes(
                             HTJ2K_METHOD,
-                            uncompressed_pixel_bytes(
-                                u64::from(tile_size),
-                                u64::from(tile_size),
-                                u64::from(profile.components),
-                                profile.bits_allocated,
-                            )?,
+                            htj2k_frame_decoded_bytes(pipeline.pixel_profile, tile_size)?,
                             compressed_bytes,
                         )?;
                     }
@@ -310,27 +237,10 @@ pub(super) fn prepare_lossless_j2k_instance(
                         planned_frame.col,
                     ));
                 }
-                reject_lossy_j2k_lossless_fallback(
-                    planned_frame,
-                    options.semantics.transfer_syntax,
-                    planned_frame.row,
-                )?;
-                if planned_frame.compressed_source_reencode {
-                    metrics.record_compressed_source_reencode();
-                }
-                let resolved = resolve_lossless_j2k_fallback_frame(
+                let encoded = pipeline.encoded_frame(
                     batch_context,
-                    &mut j2k_encoder,
-                    planned_frame,
-                    &mut cpu_batch_results[idx],
-                    #[cfg(all(feature = "metal", target_os = "macos"))]
-                    routed_tiles[idx].take(),
-                )?;
-                let encoded = record_resolved_lossless_j2k_fallback_frame(
-                    &mut metrics,
-                    &mut pixel_profile,
-                    resolved,
-                    options.semantics.transfer_syntax,
+                    &mut batch,
+                    idx,
                     "pixel profile changed across frames",
                     |err| match err {
                         Error::Encode { message } => Error::FrameEncode {
@@ -344,23 +254,17 @@ pub(super) fn prepare_lossless_j2k_instance(
                 )?;
                 let codestream = encoded.into_codestream()?;
                 if options.semantics.transfer_syntax == TransferSyntax::Htj2k {
-                    let profile = pixel_profile.ok_or_else(|| Error::Metadata {
-                        reason: "encoded HTJ2K frame did not establish a pixel profile".into(),
-                    })?;
                     target_lossy_compression.observe_encoded_frame(
                         HTJ2K_METHOD,
-                        uncompressed_pixel_bytes(
-                            u64::from(tile_size),
-                            u64::from(tile_size),
-                            u64::from(profile.components),
-                            profile.bits_allocated,
-                        )?,
+                        htj2k_frame_decoded_bytes(pipeline.pixel_profile, tile_size)?,
                         &codestream,
                     )?;
                 }
                 let byte_started = Instant::now();
-                pixel_data.push_owned_frame(codestream)?;
-                metrics.record_write_duration(byte_started.elapsed());
+                spool.pixel_data.push_owned_frame(codestream)?;
+                pipeline
+                    .metrics
+                    .record_write_duration(byte_started.elapsed());
             }
             row = row
                 .checked_add(planned_row_count)
@@ -371,29 +275,12 @@ pub(super) fn prepare_lossless_j2k_instance(
         Ok(())
     })?;
 
-    let profile = pixel_profile.ok_or_else(|| Error::Unsupported {
-        reason: "slide level produced no frames".into(),
-    })?;
-    let icc_profile = resolve_icc_profile(slide, request, metadata, coordinate, level, profile)?;
-    let observed_lossy_compression = source_lossy_compression.into_history()?;
-    let mut lossy_compression = if declared_lossy_compression.is_empty() {
-        observed_lossy_compression
-    } else {
-        declared_lossy_compression
-    };
-    lossy_compression.append(target_lossy_compression.into_history()?);
-
-    Ok(PendingLosslessInstance::new(
-        pending_export,
-        context,
-        tile_size,
-        matrix_columns,
-        matrix_rows,
-        frame_count,
-        profile,
-        pixel_data,
-        icc_profile,
-        lossy_compression,
-        metrics,
-    ))
+    spool.finish(
+        slide,
+        request,
+        pipeline.pixel_profile,
+        source_lossy_compression,
+        target_lossy_compression,
+        pipeline.metrics,
+    )
 }

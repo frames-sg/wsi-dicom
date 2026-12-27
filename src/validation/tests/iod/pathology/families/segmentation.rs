@@ -110,6 +110,32 @@ fn segment_numbers_are_unique_and_count_from_one() {
 }
 
 #[test]
+fn conceptual_volume_constituents_are_numbered_in_sequence_order() {
+    assert_family_fails(
+        "segmentation",
+        SEGMENTATION,
+        "Conceptual Volume Constituent Index (3010,000D) is 2, expected 1",
+        |object| {
+            let mut first = segment(1);
+            first.put(sq(
+                tags::CONCEPTUAL_VOLUME_IDENTIFICATION_SEQUENCE,
+                vec![item(vec![sq(
+                    tags::DERIVATION_CONCEPTUAL_VOLUME_SEQUENCE,
+                    vec![item(vec![sq(
+                        tags::SOURCE_CONCEPTUAL_VOLUME_SEQUENCE,
+                        vec![item(vec![us(
+                            tags::CONCEPTUAL_VOLUME_CONSTITUENT_INDEX,
+                            &[2],
+                        )])],
+                    )])],
+                )])],
+            ));
+            object.put(sq(tags::SEGMENT_SEQUENCE, vec![first]));
+        },
+    );
+}
+
+#[test]
 fn a_frame_references_one_existing_segment() {
     let referencing = |numbers: &'static [u16]| {
         move |object: &mut InMemDicomObject| {

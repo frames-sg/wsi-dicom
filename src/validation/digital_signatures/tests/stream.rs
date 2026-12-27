@@ -7,7 +7,6 @@ use dicom_object::InMemDicomObject;
 
 use super::{binary, code, sequence, stream_bytes, text, unsigned, EXPLICIT_LE, JPEG_BASELINE};
 
-/// Explicit VR Little Endian Tag and VR.
 fn head(tag: Tag, vr: &[u8; 2]) -> Vec<u8> {
     let mut bytes = tag.group().to_le_bytes().to_vec();
     bytes.extend(tag.element().to_le_bytes());
@@ -15,7 +14,6 @@ fn head(tag: Tag, vr: &[u8; 2]) -> Vec<u8> {
     bytes
 }
 
-/// A Data Element with a 16-bit Value Length.
 fn short(tag: Tag, vr: &[u8; 2], value: &[u8]) -> Vec<u8> {
     let mut bytes = head(tag, vr);
     bytes.extend(u16::try_from(value.len()).unwrap().to_le_bytes());

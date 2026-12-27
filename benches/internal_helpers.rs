@@ -50,6 +50,33 @@ fn bench_prepare_tile_samples(c: &mut Criterion) {
             );
         });
     });
+    for (name, color, channels, data) in [
+        (
+            "gray16_512",
+            ColorSpace::Grayscale,
+            1,
+            CpuTileData::u16(vec![0x1234; 512 * 512]),
+        ),
+        (
+            "rgb16_512",
+            ColorSpace::Rgb,
+            3,
+            CpuTileData::u16(vec![0x1234; 512 * 512 * 3]),
+        ),
+        (
+            "rgba8_512",
+            ColorSpace::Rgba,
+            4,
+            CpuTileData::u8([7, 11, 17, 255].repeat(512 * 512)),
+        ),
+    ] {
+        group.throughput(Throughput::Bytes(data.byte_size() as u64));
+        let tile = CpuTile::new(512, 512, channels, color, CpuTileLayout::Interleaved, data)
+            .expect("benchmark tile dimensions and data agree");
+        group.bench_function(name, |b| {
+            b.iter(|| prepare_tile_samples_summary(black_box(&tile), 512, 512).unwrap());
+        });
+    }
     group.finish();
 }
 

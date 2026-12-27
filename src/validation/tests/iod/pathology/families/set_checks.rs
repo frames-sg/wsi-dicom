@@ -86,7 +86,7 @@ fn a_segmentation_without_frame_of_reference_matches_its_image() {
         ],
         SEGMENTATION,
         ValidationStatus::Failed,
-        "the Segmentation's Rows x Columns 2 x 3 differ from the image's 2 x 2; it shall have the image's spatial sampling and extent (PS3.3 2026d A.51.1 and A.51.5.1)",
+        "the Segmentation's Rows x Columns 2 x 3 differ from the image's 2 x 2; it shall have the image's spatial sampling and extent (PS3.3 2026e A.51.1 and A.51.5.1)",
     );
     let fine = image(SOURCE, |image| {
         image.put(text(tags::PIXEL_SPACING, VR::DS, "0.0005\\0.0005"));
@@ -140,7 +140,7 @@ fn a_segmentation_shares_the_frame_of_reference_of_its_image() {
         &[segmentation(None), slide()],
         SEGMENTATION,
         ValidationStatus::Failed,
-        "whose Frame of Reference UID is (value withheld: identifying; 30 characters), but the Segmentation's is absent; it shall have the same Frame of Reference (PS3.3 2026d A.51.1)",
+        "whose Frame of Reference UID is (value withheld: identifying; 30 characters), but the Segmentation's is absent; it shall have the same Frame of Reference (PS3.3 2026e A.51.1)",
     );
     assert_set(
         &[segmentation(Some(SLIDE_FRAME))],
@@ -304,6 +304,6 @@ fn a_synchronized_parametric_map_series_shares_one_frame_of_reference() {
         &[first, other, third],
         SYNCHRONIZATION,
         ValidationStatus::Failed,
-        "object-0.dcm has a Synchronization Frame of Reference UID and Frame of Reference UID (value withheld: identifying; 31 characters), but 2 other Instance(s) of its Series have another, object-1.dcm with (value withheld: identifying; 31 characters); all SOP Instances in the Series shall share the same Frame of Reference (PS3.3 2026d C.7.4.2.1.1)",
+        "object-0.dcm has a Synchronization Frame of Reference UID and Frame of Reference UID (value withheld: identifying; 31 characters), but 2 other Instance(s) of its Series have another, object-1.dcm with (value withheld: identifying; 31 characters); all SOP Instances in the Series shall share the same Frame of Reference (PS3.3 2026e C.7.4.2.1.1)",
     );
 }

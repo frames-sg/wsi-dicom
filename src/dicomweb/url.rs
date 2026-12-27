@@ -8,6 +8,7 @@ use dicom_core::dictionary::{DataDictionary, DataDictionaryEntry};
 use dicom_core::Tag;
 use dicom_dictionary_std::StandardDataDictionary;
 
+use super::response::hex_tag;
 use crate::validation::disclosure::{shown, withheld, Nesting};
 
 /// An absolute `http` or `https` URL without userinfo or fragment.
@@ -119,8 +120,6 @@ impl Url {
         matches!(self.host(), "localhost" | "127.0.0.1" | "::1")
     }
 
-    /// This URL with `suffix` (starting with `/`) appended to its path and
-    /// the query replaced by `query`.
     /// The path segments of this URL below `base`, if it is under `base`.
     pub(crate) fn segments_below<'u>(&'u self, base: &Url) -> Option<Vec<&'u str>> {
         if !self.same_origin(base) {
@@ -137,6 +136,8 @@ impl Url {
         )
     }
 
+    /// This URL with `suffix` (starting with `/`) appended to its path and
+    /// the query replaced by `query`.
     pub(crate) fn join(&self, suffix: &str, query: Option<&str>) -> Url {
         Url {
             scheme: self.scheme.clone(),
@@ -310,15 +311,11 @@ fn shown_query(query: &str) -> String {
 /// dotted path of them into Sequences), when messages withhold its Values.
 fn withheld_key(key: &str) -> Option<Tag> {
     let mut tags = key.split('.').map(|part| {
-        let hex = part.len() == 8 && part.bytes().all(|byte| byte.is_ascii_hexdigit());
-        if hex {
-            let value = u32::from_str_radix(part, 16).ok()?;
-            Some(Tag((value >> 16) as u16, value as u16))
-        } else {
+        hex_tag(part).or_else(|| {
             StandardDataDictionary
                 .by_name(part)
                 .map(|entry| entry.tag())
-        }
+        })
     });
     let mut nesting = Nesting::default();
     let mut last = tags.next()??;
@@ -329,8 +326,9 @@ fn withheld_key(key: &str) -> Option<Tag> {
     nesting.withholds(last).then_some(last)
 }
 
-/// `value` with its %XX escapes decoded (RFC 3986 2.1), as text.
-fn percent_decoded(value: &str) -> String {
+/// `value` with its %XX escapes decoded (RFC 3986 2.1), as text; an invalid
+/// escape is kept as written.
+pub(super) fn percent_decoded(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;

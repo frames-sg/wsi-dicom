@@ -9,11 +9,27 @@ use dicom_dictionary_std::tags;
 #[cfg(test)]
 use dicom_object::InMemDicomObject;
 
-use super::encoding::{format_ds, write_item_header, write_tag};
+use super::encoding::{
+    format_ds, write_item_delimiter, write_item_header, write_long_element_header,
+    write_sequence_delimiter, write_short_element_header,
+};
+#[cfg(test)]
+use super::object_construction::put_ds;
 use crate::Error;
 
 const PER_FRAME_SEQUENCE_CONTAINER_BYTES: u64 = 20;
 const MIN_PER_FRAME_ITEM_BYTES: u64 = 158;
+
+/// Dimension Organization Type (0020,9311): TILED_SPARSE when the frames
+/// are a subset of the tile grid, each positioned by its Per-Frame Functional
+/// Groups; TILED_FULL when they are the whole grid in row-major order.
+pub(super) fn dimension_organization_type(sparse: bool) -> &'static str {
+    if sparse {
+        "TILED_SPARSE"
+    } else {
+        "TILED_FULL"
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FrameGrid {
@@ -216,17 +232,7 @@ impl PerFrameFunctionalGroupsPlan {
             return Err(metadata_budget_error(minimum, max_metadata_bytes));
         }
 
-        let mut counter = CountingWriter {
-            written: 0,
-            limit: max_metadata_bytes,
-            required: None,
-        };
-        let result = self.write_encoded(&mut counter);
-        if let Some(required) = counter.required {
-            return Err(metadata_budget_error(required, max_metadata_bytes));
-        }
-        result.map_err(per_frame_stream_error)?;
-        Ok(counter.written)
+        self.write_within(&mut io::sink(), max_metadata_bytes)
     }
 
     pub(crate) fn frame_count(&self) -> u32 {
@@ -239,22 +245,29 @@ impl PerFrameFunctionalGroupsPlan {
         max_metadata_bytes: u64,
     ) -> Result<u64, Error> {
         let expected_bytes = self.encoded_len_with_limit(max_metadata_bytes)?;
-        let mut bounded = MetadataBudgetWriter {
-            inner: output,
-            written: 0,
-            limit: max_metadata_bytes,
-            required: None,
-        };
-        let result = self.write_encoded(&mut bounded);
-        if let Some(required) = bounded.required {
-            return Err(metadata_budget_error(required, max_metadata_bytes));
-        }
-        result.map_err(per_frame_stream_error)?;
-        if bounded.written != expected_bytes {
+        let written = self.write_within(output, max_metadata_bytes)?;
+        if written != expected_bytes {
             return Err(per_frame_stream_error(io::Error::other(
                 "per-frame metadata length changed after preflight",
             )));
         }
+        Ok(written)
+    }
+
+    /// Streams the encoding to `output` and returns its length; fails with
+    /// the bytes required as soon as they exceed `limit`.
+    fn write_within(&self, output: &mut impl Write, limit: u64) -> Result<u64, Error> {
+        let mut bounded = MetadataBudgetWriter {
+            inner: output,
+            written: 0,
+            limit,
+            required: None,
+        };
+        let result = self.write_encoded(&mut bounded);
+        if let Some(required) = bounded.required {
+            return Err(metadata_budget_error(required, limit));
+        }
+        result.map_err(per_frame_stream_error)?;
         Ok(bounded.written)
     }
 
@@ -294,30 +307,8 @@ fn metadata_budget_error(required: u64, limit: u64) -> Error {
     }
 }
 
-struct CountingWriter {
-    written: u64,
-    limit: u64,
-    required: Option<u64>,
-}
-
-impl Write for CountingWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.written = self
-            .written
-            .checked_add(u64::try_from(bytes.len()).map_err(io::Error::other)?)
-            .ok_or_else(|| io::Error::other("metadata byte count overflow"))?;
-        if self.written > self.limit {
-            self.required = Some(self.written);
-            return Err(io::Error::other("metadata byte budget exceeded"));
-        }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
+/// Passes writes through while they stay within `limit` bytes, and records
+/// the total the first write beyond it would have reached.
 struct MetadataBudgetWriter<'a, W: Write + ?Sized> {
     inner: &'a mut W,
     written: u64,
@@ -400,21 +391,9 @@ fn write_per_frame_functional_group_item(
     write_item_delimiter(output)
 }
 
+/// A Sequence of undefined length, ended by `write_sequence_delimiter`.
 fn write_sequence_header(output: &mut impl Write, tag: Tag) -> io::Result<()> {
-    write_tag(output, tag.0, tag.1)?;
-    output.write_all(b"SQ")?;
-    output.write_all(&[0, 0])?;
-    output.write_all(&u32::MAX.to_le_bytes())
-}
-
-fn write_item_delimiter(output: &mut impl Write) -> io::Result<()> {
-    write_tag(output, 0xFFFE, 0xE00D)?;
-    output.write_all(&0u32.to_le_bytes())
-}
-
-fn write_sequence_delimiter(output: &mut impl Write) -> io::Result<()> {
-    write_tag(output, 0xFFFE, 0xE0DD)?;
-    output.write_all(&0u32.to_le_bytes())
+    write_long_element_header(output, tag, b"SQ", u32::MAX)
 }
 
 fn write_u32_values(output: &mut impl Write, tag: Tag, values: &[u32]) -> io::Result<()> {
@@ -423,9 +402,7 @@ fn write_u32_values(output: &mut impl Write, tag: Tag, values: &[u32]) -> io::Re
         .checked_mul(std::mem::size_of::<u32>())
         .and_then(|len| u16::try_from(len).ok())
         .ok_or_else(|| io::Error::other("UL value length overflow"))?;
-    write_tag(output, tag.0, tag.1)?;
-    output.write_all(b"UL")?;
-    output.write_all(&value_bytes.to_le_bytes())?;
+    write_short_element_header(output, tag, b"UL", value_bytes)?;
     for value in values {
         output.write_all(&value.to_le_bytes())?;
     }
@@ -433,9 +410,7 @@ fn write_u32_values(output: &mut impl Write, tag: Tag, values: &[u32]) -> io::Re
 }
 
 fn write_i32_value(output: &mut impl Write, tag: Tag, value: i32) -> io::Result<()> {
-    write_tag(output, tag.0, tag.1)?;
-    output.write_all(b"SL")?;
-    output.write_all(&4u16.to_le_bytes())?;
+    write_short_element_header(output, tag, b"SL", 4)?;
     output.write_all(&value.to_le_bytes())
 }
 
@@ -449,9 +424,7 @@ fn write_ds_value(output: &mut impl Write, tag: Tag, value: f64) -> io::Result<(
         .checked_add(text.len() % 2)
         .and_then(|len| u16::try_from(len).ok())
         .ok_or_else(|| io::Error::other("DS encoded length overflow"))?;
-    write_tag(output, tag.0, tag.1)?;
-    output.write_all(b"DS")?;
-    output.write_all(&padded_len.to_le_bytes())?;
+    write_short_element_header(output, tag, b"DS", padded_len)?;
     output.write_all(text.as_bytes())?;
     if !text.len().is_multiple_of(2) {
         output.write_all(b" ")?;
@@ -553,11 +526,6 @@ pub(super) fn per_frame_items(
         items.push(item);
     }
     Ok(items)
-}
-
-#[cfg(test)]
-fn put_ds(object: &mut InMemDicomObject, tag: Tag, value: f64) {
-    object.put(DataElement::new(tag, VR::DS, format_ds(value)));
 }
 
 fn checked_slide_matrix_position(

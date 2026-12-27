@@ -15,7 +15,7 @@ use super::multipart;
 use super::report::DicomWebExchange;
 use super::transport::{Failure, Outgoing, RawResponse, Transport};
 use super::url::{shown_reference, Url};
-use super::EDITION;
+use super::{first_value, EDITION};
 use crate::Error;
 
 /// Redirect hops followed for one request.
@@ -151,9 +151,14 @@ pub(crate) struct Exchange {
 impl Exchange {
     /// The first value of header field `name` (lowercase).
     pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        first_value(&self.headers, name)
+    }
+
+    /// The values of the Warning header fields, in order.
+    pub(crate) fn warnings(&self) -> impl Iterator<Item = &str> {
         self.headers
             .iter()
-            .find(|(candidate, _)| candidate == name)
+            .filter(|(name, _)| name == "warning")
             .map(|(_, value)| value.as_str())
     }
 
@@ -304,19 +309,17 @@ impl Client {
                 method: method.name().to_string(),
                 url: url.reported(),
                 status: Some(*status),
-                content_type: headers.iter().find(|(name, _)| name == "content-type").map(
-                    |(_, value)| {
-                        MediaType::parse(value).map_or_else(
-                            |_| {
-                                format!(
-                                    "invalid Content-Type ({} characters)",
-                                    value.chars().count()
-                                )
-                            },
-                            |media| media.reported(),
-                        )
-                    },
-                ),
+                content_type: first_value(headers, "content-type").map(|value| {
+                    MediaType::parse(value).map_or_else(
+                        |_| {
+                            format!(
+                                "invalid Content-Type ({} characters)",
+                                value.chars().count()
+                            )
+                        },
+                        |media| media.reported(),
+                    )
+                }),
                 body_bytes: body.len() as u64,
                 elapsed_millis,
                 error: None,

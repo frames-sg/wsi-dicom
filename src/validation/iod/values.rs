@@ -10,8 +10,8 @@ use super::dictionary::{DICTIONARY, DICTIONARY_REPEATING};
 use super::file_meta::long_length;
 use super::model::{DictionaryEntry, ValueMultiplicity};
 use super::recommendations;
-use super::report::{tag_text, Advisories, Family};
-use super::scope::{declared_length, is_private, raw_tag};
+use super::report::{tag_text, Advisories, Family, Findings};
+use super::scope::{declared_length, is_private, is_private_creator, raw_tag};
 use super::MAX_NESTING;
 use crate::uid::is_valid_dicom_uid;
 use crate::validation::disclosure::{Nesting, Shown};
@@ -38,16 +38,28 @@ pub(super) struct Encoding {
 }
 
 pub(super) struct ValueChecks<'f> {
-    pub(super) vr_vm: &'f mut Family,
-    pub(super) format: &'f mut Family,
+    vr_vm: &'f mut Family,
+    format: &'f mut Family,
     /// Departures from recommendations (`recommendations`).
-    pub(super) advisories: &'f mut Advisories,
-    pub(super) encoding: Encoding,
+    advisories: &'f mut Advisories,
+    encoding: Encoding,
 }
 
-impl ValueChecks<'_> {
-    pub(super) fn data_set(&mut self, object: &InMemDicomObject, path: &str, depth: usize) {
-        self.nested(object, path, depth, Nesting::default());
+impl<'f> ValueChecks<'f> {
+    /// Checks whose violations go to the VR/VM and value-format Families of
+    /// `findings`.
+    pub(super) fn new(findings: &'f mut Findings, encoding: Encoding) -> Self {
+        Self {
+            vr_vm: &mut findings.vr_vm,
+            format: &mut findings.value_format,
+            advisories: &mut findings.advisories,
+            encoding,
+        }
+    }
+
+    /// Checks every Data Element of the top-level Data Set `object`.
+    pub(super) fn data_set(&mut self, object: &InMemDicomObject) {
+        self.nested(object, "", 0, Nesting::default());
     }
 
     fn nested(&mut self, object: &InMemDicomObject, path: &str, depth: usize, nesting: Nesting) {
@@ -283,11 +295,7 @@ impl std::fmt::Display for Label<'_> {
 /// VR alternatives, VM and retirement from PS3.6 for a public tag or Private Creator.
 fn expected(tag: Tag) -> Option<(&'static [VR], ValueMultiplicity, bool)> {
     if is_private(tag) {
-        return (0x0010..=0x00FF).contains(&tag.element()).then_some((
-            PRIVATE_CREATOR,
-            VM_1,
-            false,
-        ));
+        return is_private_creator(tag).then_some((PRIVATE_CREATOR, VM_1, false));
     }
     if tag.element() == 0x0000 {
         // Group Length (PS3.5 7.2), retired outside group 0002.

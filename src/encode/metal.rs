@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::allocation_error;
 use j2k_core::DeviceSubmission;
 use objc2::Message;
 use rayon::prelude::*;
@@ -7,7 +8,6 @@ mod host_input;
 
 pub(crate) use host_input::MetalHostSampleUploader;
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct DicomJ2kGpuEncodeBatchStats {
     pub(crate) configured_inflight_tiles: Option<usize>,
@@ -19,7 +19,6 @@ pub(crate) struct DicomJ2kGpuEncodeBatchStats {
     pub(crate) stage_stats: j2k_metal::MetalLosslessEncodeStageStats,
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 impl DicomJ2kGpuEncodeBatchStats {
     pub(crate) fn add_assign(&mut self, other: Self) {
         self.configured_inflight_tiles = self
@@ -40,19 +39,16 @@ impl DicomJ2kGpuEncodeBatchStats {
     }
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(crate) struct EncodedDicomJ2kMetalTileBatch {
     pub(crate) frames: Vec<Option<EncodedDicomJ2kFrame>>,
     pub(crate) gpu_encode_stats: DicomJ2kGpuEncodeBatchStats,
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(crate) struct PendingDicomJ2kMetalTileBatch {
     tiles: Vec<wsi_rs::output::metal::MetalDeviceTile>,
     dependency: crate::metal_interop::MetalProducerDependency,
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 impl PendingDicomJ2kMetalTileBatch {
     pub(crate) fn new(
         tiles: Vec<wsi_rs::output::metal::MetalDeviceTile>,
@@ -66,35 +62,21 @@ impl PendingDicomJ2kMetalTileBatch {
         Ok(self.tiles)
     }
 
-    pub(crate) fn encode_batch_count(&self, output_width: u32, output_height: u32) -> u64 {
-        let mut padded = false;
-        let mut edge = false;
-        for tile in &self.tiles {
-            if metal_tile_is_padded_contiguous(tile, output_width, output_height) {
-                padded = true;
-            } else {
-                edge = true;
-            }
-        }
-        u64::from(padded) + u64::from(edge)
-    }
-
     pub(crate) fn submit(
         self,
         encoder: &mut DicomJ2kEncoder,
         output_width: u32,
         output_height: u32,
     ) -> Result<SubmittedDicomJ2kMetalTileBatch, Error> {
-        encoder.submit_pending_metal_tiles_owned(
+        encoder.submit_metal_tiles_owned_with_dependencies(
             self.tiles,
             output_width,
             output_height,
-            self.dependency,
+            vec![self.dependency],
         )
     }
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(crate) struct SubmittedDicomJ2kMetalTileBatch {
     original_indices: Vec<usize>,
     tiles: Vec<wsi_rs::output::metal::MetalDeviceTile>,
@@ -110,7 +92,6 @@ pub(crate) struct SubmittedDicomJ2kMetalTileBatch {
     groups: Vec<SubmittedDicomJ2kMetalTileGroup>,
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 enum SubmittedDicomJ2kMetalTileGroup {
     Submitted {
         start: usize,
@@ -123,8 +104,20 @@ enum SubmittedDicomJ2kMetalTileGroup {
     },
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 impl SubmittedDicomJ2kMetalTileBatch {
+    /// Device encode batches the tiles form: one for tiles already padded to
+    /// the output size and one for tiles that are copied and padded.
+    pub(crate) fn encode_batch_count(&self) -> u64 {
+        let padded = self
+            .tiles
+            .iter()
+            .filter(|tile| {
+                metal_tile_is_padded_contiguous(tile, self.output_width, self.output_height)
+            })
+            .count();
+        u64::from(padded > 0) + u64::from(padded < self.tiles.len())
+    }
+
     pub(crate) fn wait(self) -> Result<EncodedDicomJ2kMetalTileBatch, Error> {
         let Self {
             original_indices,
@@ -149,9 +142,9 @@ impl SubmittedDicomJ2kMetalTileBatch {
             let mut frames = Vec::new();
             frames
                 .try_reserve_exact(tiles.len())
-                .map_err(|_| Error::Unsupported {
-                    reason: "Metal fallback result batch exceeds available memory".into(),
-                })?;
+                .map_err(allocation_error(
+                    "Metal fallback result batch exceeds available memory",
+                ))?;
             frames.resize_with(tiles.len(), || None);
             return Ok(EncodedDicomJ2kMetalTileBatch {
                 frames,
@@ -165,12 +158,12 @@ impl SubmittedDicomJ2kMetalTileBatch {
         let mut encoded = Vec::new();
         encoded
             .try_reserve_exact(tiles.len())
-            .map_err(|_| Error::Unsupported {
-                reason: "Metal encoded tile batch exceeds available memory".into(),
-            })?;
+            .map_err(allocation_error(
+                "Metal encoded tile batch exceeds available memory",
+            ))?;
         let mut gpu_encode_stats = DicomJ2kGpuEncodeBatchStats::default();
         for group in groups {
-            match group {
+            let (start, end) = match group {
                 SubmittedDicomJ2kMetalTileGroup::Submitted {
                     start,
                     end,
@@ -194,31 +187,21 @@ impl SubmittedDicomJ2kMetalTileBatch {
                                 validation_duration: outcome.validation_duration,
                             }));
                         }
+                        continue;
                     }
-                    Err(_) => {
-                        encoded.extend(encode_metal_tiles_to_host_with_settings(
-                            &tiles[start..end],
-                            (output_width, output_height),
-                            &options,
-                            &session,
-                            preference,
-                            used_device_validation,
-                            configured_inflight_tiles,
-                        )?);
-                    }
+                    Err(_) => (start, end),
                 },
-                SubmittedDicomJ2kMetalTileGroup::HostFallback { start, end } => {
-                    encoded.extend(encode_metal_tiles_to_host_with_settings(
-                        &tiles[start..end],
-                        (output_width, output_height),
-                        &options,
-                        &session,
-                        preference,
-                        used_device_validation,
-                        configured_inflight_tiles,
-                    )?);
-                }
-            }
+                SubmittedDicomJ2kMetalTileGroup::HostFallback { start, end } => (start, end),
+            };
+            encoded.extend(encode_metal_tiles_to_host_with_settings(
+                &tiles[start..end],
+                (output_width, output_height),
+                &options,
+                &session,
+                preference,
+                used_device_validation,
+                configured_inflight_tiles,
+            )?);
         }
         if encoded.len() != original_indices.len() {
             return Err(Error::Encode {
@@ -237,18 +220,6 @@ impl SubmittedDicomJ2kMetalTileBatch {
 }
 
 impl DicomJ2kEncoder {
-    #[cfg(all(feature = "metal", target_os = "macos"))]
-    pub(crate) fn encode_metal_tiles(
-        &mut self,
-        tiles: &[wsi_rs::output::metal::MetalDeviceTile],
-        output_width: u32,
-        output_height: u32,
-    ) -> Result<EncodedDicomJ2kMetalTileBatch, Error> {
-        self.submit_metal_tiles_owned(tiles.to_vec(), output_width, output_height)?
-            .wait()
-    }
-
-    #[cfg(all(feature = "metal", target_os = "macos"))]
     pub(crate) fn submit_metal_tiles_owned(
         &mut self,
         tiles: Vec<wsi_rs::output::metal::MetalDeviceTile>,
@@ -260,21 +231,6 @@ impl DicomJ2kEncoder {
             output_width,
             output_height,
             Vec::new(),
-        )
-    }
-
-    fn submit_pending_metal_tiles_owned(
-        &mut self,
-        tiles: Vec<wsi_rs::output::metal::MetalDeviceTile>,
-        output_width: u32,
-        output_height: u32,
-        dependency: crate::metal_interop::MetalProducerDependency,
-    ) -> Result<SubmittedDicomJ2kMetalTileBatch, Error> {
-        self.submit_metal_tiles_owned_with_dependencies(
-            tiles,
-            output_width,
-            output_height,
-            vec![dependency],
         )
     }
 
@@ -420,7 +376,6 @@ impl DicomJ2kEncoder {
         Ok(true)
     }
 
-    #[cfg(all(feature = "metal", target_os = "macos"))]
     pub(super) fn ensure_metal_session(
         &mut self,
     ) -> Result<&j2k_metal::MetalBackendSession, Error> {
@@ -437,7 +392,6 @@ impl DicomJ2kEncoder {
     }
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(super) fn metal_encode_requests_from_device_tiles(
     tiles: &[wsi_rs::output::metal::MetalDeviceTile],
     output_width: u32,
@@ -446,9 +400,9 @@ pub(super) fn metal_encode_requests_from_device_tiles(
     let mut requests = Vec::new();
     requests
         .try_reserve_exact(tiles.len())
-        .map_err(|_| Error::Unsupported {
-            reason: "Metal encode request batch exceeds available memory".into(),
-        })?;
+        .map_err(allocation_error(
+            "Metal encode request batch exceeds available memory",
+        ))?;
     for tile in tiles {
         let image = crate::metal_interop::device_tile_image(tile)?;
         requests.push(j2k_metal::MetalLosslessEncodeTile::from_resident(
@@ -459,7 +413,6 @@ pub(super) fn metal_encode_requests_from_device_tiles(
     Ok(requests)
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 fn encode_metal_tiles_to_host_with_settings(
     tiles: &[wsi_rs::output::metal::MetalDeviceTile],
     output_dimensions: (u32, u32),
@@ -495,7 +448,6 @@ fn encode_metal_tiles_to_host_with_settings(
     Ok(chunks.into_iter().flatten().collect())
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(super) fn dicom_gpu_encode_stats_from_metal(
     stats: j2k_metal::MetalLosslessEncodeBatchStats,
     configured_memory_mib: Option<u64>,
@@ -511,7 +463,6 @@ pub(super) fn dicom_gpu_encode_stats_from_metal(
     }
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(super) fn metal_host_fallback_parallel_chunk_size(
     request_count: usize,
     configured_inflight_tiles: Option<usize>,
@@ -528,7 +479,6 @@ pub(super) fn metal_host_fallback_parallel_chunk_size(
     request_count.div_ceil(parallel_chunks)
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 fn encode_metal_tile_chunk_to_host(
     requests: &[j2k_metal::MetalLosslessEncodeTile<'_>],
     options: &J2kLosslessEncodeOptions,
@@ -587,7 +537,6 @@ fn encode_metal_tile_chunk_to_host(
         .collect()
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(super) fn bytes_to_mib_ceil(bytes: usize) -> u64 {
     let mib = 1024usize * 1024;
     bytes.div_ceil(mib) as u64

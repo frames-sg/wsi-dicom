@@ -1,130 +1,119 @@
-//! `ihe-dpia-draft` and `ihe-dpia-draft-jpeg`: the DPIA options that IHE
-//! PaLM CP-LAB-279 and CP-LAB-281 add. Both CPs are under ballot, so every
-//! source, and so every message, says "draft (CP under ballot)".
+//! File and set requirements of the DPIA storage and acquisition options.
 
+use super::ihe_dpia::dpia;
+use crate::validation::iod::items;
 use std::collections::BTreeSet;
 
 use dicom_dictionary_std::{tags, uids};
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
-use super::facts::{text, volume_layers, Facts, Kind, SetIndex};
+use super::facts::{
+    differing_z_offsets, distinct_values, pyramid_layers, text, volume_layers, Facts, Kind,
+    SetIndex,
+};
 use super::wg26::UNCOMPRESSED;
-use super::{advisory, check, ConventionEntry, ConventionProfile, Out, Subject, Violations};
-use crate::validation::disclosure::{difference, shown, shown_all, shown_or};
+use super::{
+    advisory, check, difference_of, ConventionEntry, ConventionProfile, Out, Subject, Violations,
+};
+use crate::validation::disclosure::{shown, shown_all, shown_or};
 
-const P: ConventionProfile = ConventionProfile::IheDpiaDraft;
-const JPEG: ConventionProfile = ConventionProfile::IheDpiaDraftJpeg;
-
-/// A section of CP-LAB-279 "Specialize Radiology Transactions in DPIA to
-/// add Options and Display Requirements".
-macro_rules! cp279 {
-    ($section:literal) => {
-        concat!(
-            "IHE PaLM CP-LAB-279 (last update 2026/06/10) ",
-            $section,
-            ", draft (CP under ballot)"
-        )
-    };
-}
-
-/// A section of CP-LAB-281 "DPIA Acquisition Complete".
-macro_rules! cp281 {
-    ($section:literal) => {
-        concat!(
-            "IHE PaLM CP-LAB-281 (last update 2026/06/10) ",
-            $section,
-            ", draft (CP under ballot)"
-        )
-    };
-}
+const P: ConventionProfile = ConventionProfile::IheDpiaPyramid;
+const JPEG: ConventionProfile = ConventionProfile::IheDpiaJpeg;
+const COMPLETE: ConventionProfile = ConventionProfile::IheDpiaComplete;
 
 pub(super) const TRUE_COLOR: ConventionEntry = check(
     P,
-    "convention-ihe-dpia-draft-true-color",
-    cp279!("X.2.3 and 3.1.4.1.2.2"),
+    "convention-ihe-dpia-pyramid-true-color",
+    dpia!("X.2.3 and 3.U.4.1.2.2"),
     "True Color Tiled Full Single Z Plane Pyramid Option: Photometric Interpretation (0028,0004) is a true color one, RGB, YBR_FULL_422, YBR_ICT or YBR_RCT; monochrome and fluorescence images are outside the option.",
 );
 pub(super) const PYRAMID: ConventionEntry = check(
     P,
-    "convention-ihe-dpia-draft-pyramid",
-    cp279!("3.1.4.1.2.2"),
+    "convention-ihe-dpia-pyramid-layers",
+    dpia!("3.U.4.1.2.2"),
     "\"A multi-resolution pyramid is required\": at least two VOLUME layers (distinct Total Pixel Matrix sizes) in the Series.",
 );
 pub(super) const TILED_FULL: ConventionEntry = check(
     P,
-    "convention-ihe-dpia-draft-tiled-full",
-    cp279!("3.1.4.1.2.2"),
+    "convention-ihe-dpia-pyramid-tiled-full",
+    dpia!("3.U.4.1.2.2"),
     "\"Dimension Organization Type (0020,9311) shall be TILED_FULL and the Per-Frame Functional Groups Sequence (5200,9230) shall not be present.\"",
 );
 pub(super) const SINGLE_Z_PLANE: ConventionEntry = check(
     P,
-    "convention-ihe-dpia-draft-single-z-plane",
-    cp279!("3.1.4.1.2.2"),
+    "convention-ihe-dpia-pyramid-single-z-plane",
+    dpia!("3.U.4.1.2.2"),
     "\"Only a single pyramid with a single Z-plane shall be present\": the VOLUME and THUMBNAIL images of the Series have one Pyramid UID at most, Total Pixel Matrix Focal Planes (0048,0303) 1, and one Total Pixel Matrix Origin Sequence Z Offset in Slide Coordinate System (0040,074A).",
 );
 pub(super) const ONE_SERIES_PER_SCAN: ConventionEntry = check(
     P,
-    "convention-ihe-dpia-draft-one-series-per-scan",
-    cp279!("3.1.4.1.2.2 and 4.8.4.1.1.1"),
+    "convention-ihe-dpia-pyramid-one-series-per-scan",
+    dpia!("3.U.4.1.2.2 and 3.U.4.1.1.1"),
     "All images of one scan of one slide are in one Series and share the Acquisition UID (0008,0017) where present: one Acquisition UID per Series, and none in two Series.",
 );
 pub(super) const PYRAMID_IDENTITY: ConventionEntry = check(
     P,
-    "convention-ihe-dpia-draft-pyramid-identity",
-    cp279!("3.1.4.1.2.2"),
+    "convention-ihe-dpia-pyramid-identity",
+    dpia!("3.U.4.1.2.2"),
     "\"All of the images in the pyramid shall have the same value for Frame of Reference UID (0020,0052), and, if present, Pyramid UID (0008,0019)\": the VOLUME and THUMBNAIL images of the Series.",
 );
 pub(super) const NO_CONCATENATION: ConventionEntry = check(
     P,
-    "convention-ihe-dpia-draft-no-concatenation",
-    cp279!("3.1.4.1.2.2"),
+    "convention-ihe-dpia-pyramid-no-concatenation",
+    dpia!("3.U.4.1.2.2"),
     "\"Concatenations shall not be used\": no Concatenation UID (0020,9161), Concatenation Frame Offset Number (0020,9228), In-concatenation Number (0020,9162) or SOP Instance UID of Concatenation Source (0020,0242).",
+);
+pub(super) const SHARED_FRAME_TYPE: ConventionEntry = check(
+    P,
+    "convention-ihe-dpia-pyramid-shared-frame-type",
+    dpia!("3.U.4.1.2.2"),
+    "Shared Functional Groups Sequence (5200,9229) contains the Whole Slide Microscopy Image Frame Type Sequence (0040,0710).",
 );
 pub(super) const OFFSET_TABLE: ConventionEntry = check(
     P,
-    "convention-ihe-dpia-draft-offset-table",
-    cp279!("3.1.4.1.2.2"),
+    "convention-ihe-dpia-pyramid-offset-table",
+    dpia!("3.U.4.1.2.2"),
     "\"Either a (non-empty) Basic Offset Table, or an Extended Offset Table, shall be present\" in encapsulated Pixel Data.",
 );
 pub(super) const JPEG_BASELINE: ConventionEntry = check(
     JPEG,
-    "convention-ihe-dpia-draft-jpeg-baseline",
-    cp279!("X.2.2 and 3.1.4.1.2.3"),
+    "convention-ihe-dpia-jpeg-baseline",
+    dpia!("X.2.2 and 3.U.1.4.1.2.3"),
     "JPEG Storage Option: the layers of the pyramid (VOLUME and THUMBNAIL images) are in baseline JPEG, Transfer Syntax 1.2.840.10008.1.2.4.50; LABEL and OVERVIEW images may also be uncompressed.",
 );
 pub(super) const COMPLETION_SERIES: ConventionEntry = check(
-    P,
-    "convention-ihe-dpia-draft-completion-series",
-    cp281!("3.nn3.4.1.2"),
+    COMPLETE,
+    "convention-ihe-dpia-complete-series",
+    dpia!("3.L.4.1.2"),
     "Acquisition Complete Option: a KOS titled (113034, DCM, \"Complete Acquisition Content\") is \"in a new Series of the referenced images' Study\".",
 );
 pub(super) const COMPLETION_WHOLE_IMAGES: ConventionEntry = check(
-    P,
-    "convention-ihe-dpia-draft-completion-whole-images",
-    cp281!("3.nn3.4.1.2"),
+    COMPLETE,
+    "convention-ihe-dpia-complete-whole-images",
+    dpia!("3.L.4.1.2"),
     "\"References to multi-frame images shall reference the entire image, and not selected frames\": no Referenced Frame Number (0008,1160) or Referenced Segment Number (0062,000B) in the completion KOS.",
 );
 pub(super) const COMPLETION_IDENTITY: ConventionEntry = check(
-    P,
-    "convention-ihe-dpia-draft-completion-identity",
-    cp281!("3.nn3.4.1.2"),
+    COMPLETE,
+    "convention-ihe-dpia-complete-identity",
+    dpia!("3.L.4.1.2"),
     "The completion KOS has \"the same Patient, Study and Specimen identifying and descriptive information that is present in the referenced images\": Patient's Name, Patient ID, Birth Date and Sex, Study Instance UID and Accession Number equal, and Container Identifier and Specimen Identifiers equal where the KOS carries them.",
 );
 pub(super) const COMPLETION_REFERENCES: ConventionEntry = check(
-    P,
-    "convention-ihe-dpia-draft-completion-references",
-    cp281!("X.2.4 and 3.nn34.6.3"),
+    COMPLETE,
+    "convention-ihe-dpia-complete-references",
+    dpia!("X.2.4 and 3.L.4.1.2"),
     "The completion KOS lists \"the complete set of images ... for a single acquisition (scan) of a single slide\": its Current Requested Procedure Evidence Sequence references one Series, every VL WSI image of that Series in the validated set, and every image its IMAGE Content Items reference.",
 );
 pub(super) const COMPLETION_SPECIMEN: ConventionEntry = advisory(
-    P,
-    "convention-ihe-dpia-draft-completion-specimen-standard-extended",
+    COMPLETE,
+    "convention-ihe-dpia-complete-specimen-standard-extended",
     concat!(
-        "IHE PaLM CP-LAB-281 3.nn3.4.1.2, draft (CP under ballot), against the DICOM PS3.3 ",
+        dpia!("3.L.4.1.2, against the DICOM PS3.3 "),
         crate::validation::iod::dicom_edition!(),
         " A.35.4 Key Object Selection Document IOD; DICOM CP-2656 (Assigned)"
     ),
-    "Conflict: CP-LAB-281 asks the completion KOS for the Specimen information of the images, but the KOS IOD of the pinned edition has no Specimen Module, so Specimen Attributes make it a Standard Extended SOP Instance until DICOM CP-2656 adds the Module. The Patient and Study information is required; the Specimen information is compared only where the KOS carries it.",
+    "Conflict: DPIA 1.5 asks the completion KOS for the Specimen information of the images, but the KOS IOD of the pinned edition has no Specimen Module, so Specimen Attributes make it a Standard Extended SOP Instance until DICOM CP-2656 adds the Module. The Patient and Study information is required; the Specimen information is compared only where the KOS carries it.",
 );
 
 pub(super) const ENTRIES: &[&ConventionEntry] = &[
@@ -135,6 +124,7 @@ pub(super) const ENTRIES: &[&ConventionEntry] = &[
     &ONE_SERIES_PER_SCAN,
     &PYRAMID_IDENTITY,
     &NO_CONCATENATION,
+    &SHARED_FRAME_TYPE,
     &OFFSET_TABLE,
     &JPEG_BASELINE,
     &COMPLETION_SERIES,
@@ -173,6 +163,16 @@ pub(super) fn file_checks(object: &DefaultDicomObject, facts: &Facts, out: &mut 
             Ok(())
         },
     );
+    let shared = items(root, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE);
+    out.check(
+        &SHARED_FRAME_TYPE,
+        file,
+        if matches!(shared, [group] if !items(group, tags::WHOLE_SLIDE_MICROSCOPY_IMAGE_FRAME_TYPE_SEQUENCE).is_empty()) {
+            Ok(())
+        } else {
+            Err("the shared functional groups must contain the WSI Image Frame Type Sequence (0040,0710)".into())
+        },
+    );
     offset_table(object, facts, out);
 }
 
@@ -188,7 +188,7 @@ pub(super) fn jpeg_file_checks(facts: &Facts, out: &mut Out) {
     }
 }
 
-pub(super) fn set_checks(index: &SetIndex<'_>, facts: &[Facts], out: &mut Out) {
+pub(super) fn pyramid_checks(index: &SetIndex<'_>, out: &mut Out) {
     for (position, series) in index.series.iter().enumerate() {
         let (uid, members) = (series.uid, &series.members);
         let subject = Subject::Series(uid);
@@ -213,7 +213,6 @@ pub(super) fn set_checks(index: &SetIndex<'_>, facts: &[Facts], out: &mut Out) {
         );
         out.check(&PYRAMID_IDENTITY, subject, pyramid_identity(members));
     }
-    completion(index, facts, out);
 }
 
 fn tiled_full(root: &InMemDicomObject) -> Result<(), String> {
@@ -286,21 +285,10 @@ fn jpeg_baseline(facts: &Facts) -> Result<(), String> {
     ))
 }
 
-fn values<'a>(
-    members: &[&'a Facts],
-    value: impl Fn(&'a Facts) -> Option<&'a str>,
-) -> BTreeSet<&'a str> {
-    members.iter().filter_map(|fact| value(fact)).collect()
-}
-
 fn single_z_plane(members: &[&Facts]) -> Result<(), String> {
-    let layers: Vec<&Facts> = members
-        .iter()
-        .copied()
-        .filter(|fact| fact.is_layer())
-        .collect();
+    let layers = pyramid_layers(members);
     let mut found = Violations::default();
-    let pyramids = values(&layers, |fact| fact.pyramid_uid.as_deref());
+    let pyramids = distinct_values(&layers, |fact| fact.pyramid_uid.as_deref());
     if pyramids.len() > 1 {
         found.push(|| {
             format!(
@@ -322,19 +310,10 @@ fn single_z_plane(members: &[&Facts]) -> Result<(), String> {
             });
         }
     }
-    let offsets: BTreeSet<String> = layers
-        .iter()
-        .map(|fact| {
-            fact.origin
-                .and_then(|origin| origin.z)
-                .map_or("absent".to_string(), |z| format!("{z}"))
-        })
-        .collect();
-    if offsets.len() > 1 {
+    if let Some(offsets) = differing_z_offsets(&layers) {
         found.push(|| {
             format!(
-                "the pyramid images have different Total Pixel Matrix Origin Z Offsets ({})",
-                offsets.into_iter().collect::<Vec<_>>().join(", ")
+                "the pyramid images have different Total Pixel Matrix Origin Z Offsets ({offsets})"
             )
         });
     }
@@ -364,11 +343,7 @@ fn one_series_per_scan(index: &SetIndex<'_>, position: usize) -> Result<(), Stri
 }
 
 fn pyramid_identity(members: &[&Facts]) -> Result<(), String> {
-    let layers: Vec<&Facts> = members
-        .iter()
-        .copied()
-        .filter(|fact| fact.is_layer())
-        .collect();
+    let layers = pyramid_layers(members);
     let mut found = Violations::default();
     let frames: BTreeSet<Option<&str>> = layers
         .iter()
@@ -386,7 +361,7 @@ fn pyramid_identity(members: &[&Facts]) -> Result<(), String> {
             )
         });
     }
-    let pyramids = values(&layers, |fact| fact.pyramid_uid.as_deref());
+    let pyramids = distinct_values(&layers, |fact| fact.pyramid_uid.as_deref());
     if pyramids.len() > 1 {
         found.push(|| {
             format!(
@@ -398,7 +373,7 @@ fn pyramid_identity(members: &[&Facts]) -> Result<(), String> {
     found.result()
 }
 
-fn completion(index: &SetIndex<'_>, facts: &[Facts], out: &mut Out) {
+pub(super) fn completion(index: &SetIndex<'_>, facts: &[Facts], out: &mut Out) {
     let documents: Vec<&Facts> = facts.iter().filter(|fact| fact.completion).collect();
     if documents.is_empty() {
         for entry in [
@@ -468,7 +443,7 @@ fn completion_document(document: &Facts, index: &SetIndex<'_>, out: &mut Out) {
         if carries_specimen {
             format!("the completion KOS carries Specimen Attributes, which the DICOM {} KOS IOD does not define (Standard Extended)", crate::validation::DICOM_EDITION)
         } else {
-            format!("the completion KOS has no Specimen Attributes; CP-LAB-281 asks for them, but the DICOM {} KOS IOD does not define them", crate::validation::DICOM_EDITION)
+            format!("the completion KOS has no Specimen Attributes; DPIA 1.5 asks for them, but the DICOM {} KOS IOD does not define them", crate::validation::DICOM_EDITION)
         },
     );
 }
@@ -554,9 +529,7 @@ fn differing(
         shown_or(tag, own, "absent"),
         shown_or(tag, theirs, "absent"),
         image.path.display(),
-        own.zip(theirs)
-            .map(|(own, theirs)| difference(tag, own, theirs).to_string())
-            .unwrap_or_default()
+        difference_of(tag, own, theirs)
     )
 }
 

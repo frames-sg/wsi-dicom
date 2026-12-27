@@ -2,39 +2,42 @@ use wsi_rs::TileLayout;
 
 use super::metal_row_batch::WholeLevelStripLayout;
 
-pub(super) fn regular_tiled_source_layout(level: &wsi_rs::Level) -> Option<WholeLevelStripLayout> {
-    let TileLayout::Regular {
-        tile_width,
-        tile_height,
-        ..
-    } = level.tile_layout
-    else {
-        return None;
-    };
-    nonzero_strip_layout(tile_width, tile_height)
+/// How device-decoded source tiles supply an output tile grid.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum MetalTileSource {
+    /// Every output tile is one source tile.
+    Aligned,
+    /// Output tiles are composed from source tiles of this layout.
+    Composed(WholeLevelStripLayout),
 }
 
-pub(super) fn whole_level_strip_layout(level: &wsi_rs::Level) -> Option<WholeLevelStripLayout> {
-    let TileLayout::WholeLevel {
-        virtual_tile_width,
-        virtual_tile_height,
-        ..
-    } = level.tile_layout
-    else {
-        return None;
-    };
-    nonzero_strip_layout(virtual_tile_width, virtual_tile_height)
-}
-
-fn nonzero_strip_layout(width: u32, height: u32) -> Option<WholeLevelStripLayout> {
-    if width == 0 || height == 0 {
-        return None;
+/// The level's source tile size: its tiles, or the virtual tiles of a
+/// whole-level image.
+pub(super) fn source_tile_size(level: &wsi_rs::Level) -> Option<(u32, u32)> {
+    match level.tile_layout {
+        TileLayout::Regular {
+            tile_width,
+            tile_height,
+            ..
+        }
+        | TileLayout::WholeLevel {
+            virtual_tile_width: tile_width,
+            virtual_tile_height: tile_height,
+            ..
+        } => Some((tile_width, tile_height)),
+        _ => None,
     }
-    Some(WholeLevelStripLayout { width, height })
 }
 
-pub(super) fn output_tile_maps_to_wsi_rs_tile(level: &wsi_rs::Level, tile_size: u32) -> bool {
-    output_frame_maps_to_wsi_rs_tile(level, tile_size, tile_size)
+pub(super) fn metal_tile_source(level: &wsi_rs::Level, tile_size: u32) -> Option<MetalTileSource> {
+    let (width, height) = source_tile_size(level)?;
+    if (width, height) == (tile_size, tile_size) {
+        return Some(MetalTileSource::Aligned);
+    }
+    (width != 0 && height != 0).then_some(MetalTileSource::Composed(WholeLevelStripLayout {
+        width,
+        height,
+    }))
 }
 
 pub(super) fn output_frame_maps_to_wsi_rs_tile(
@@ -42,19 +45,5 @@ pub(super) fn output_frame_maps_to_wsi_rs_tile(
     frame_columns: u32,
     frame_rows: u32,
 ) -> bool {
-    matches!(
-        level.tile_layout,
-        TileLayout::Regular {
-            tile_width,
-            tile_height,
-            ..
-        } if tile_width == frame_columns && tile_height == frame_rows
-    ) || matches!(
-        level.tile_layout,
-        TileLayout::WholeLevel {
-            virtual_tile_width,
-            virtual_tile_height,
-            ..
-        } if virtual_tile_width == frame_columns && virtual_tile_height == frame_rows
-    )
+    source_tile_size(level) == Some((frame_columns, frame_rows))
 }

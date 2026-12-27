@@ -13,8 +13,9 @@ use x509_cert::Certificate;
 use super::{bytes, string_value, EDITION};
 use crate::validation::disclosure::shown_or;
 
-/// rsaEncryption (RFC 8017 A.1).
-pub(super) const RSA_ENCRYPTION: ObjectIdentifier =
+/// rsaEncryption (RFC 8017 A.1), which is also the RSA key transport of
+/// RFC 3370 4.2.1 that an Encrypted Attributes Data Set is enveloped with.
+pub(in crate::validation) const RSA_ENCRYPTION: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 /// The longest modulus verified; RSA verification time grows with it.
 const MAX_MODULUS_BITS: usize = 16384;
@@ -82,7 +83,7 @@ pub(super) fn rsa_key(spki: &SubjectPublicKeyInfoOwned) -> Result<RsaPublicKey, 
 
 /// The DER encoding an OB Value holds: an odd-length encoding is followed by
 /// one NULL byte, an even-length one by nothing (PS3.5 7.1).
-pub(super) fn der_encoding(value: &[u8]) -> Result<&[u8], String> {
+pub(in crate::validation) fn der_encoding(value: &[u8]) -> Result<&[u8], String> {
     let header = SliceReader::new(value)
         .and_then(|mut reader| Header::decode(&mut reader))
         .map_err(|error| error.to_string())?;

@@ -6,29 +6,20 @@
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 
-use super::client::{Exchange, Request};
-use super::rendered::jpeg_baseline_size;
+use super::client::Exchange;
+use super::rendered::{close, fit_viewport, frame_size, jpeg_baseline_size, VIEWPORT};
 use super::report::Verdict;
-use super::response::{expect_media_type, expect_status, integer, sec};
+use super::response::{expect_media_type, expect_status, sec};
 use super::{DicomWebTransaction, Session, Target};
 use crate::icc::defines_color_space;
 
 const NAME: &str = "dicomweb-rendered-parameters";
 const SECTIONS: &str = "8.3.5, 8.3.5.1.1 to 8.3.5.1.5 and 10.4.1.2 Table 10.4.1-5";
 const JPEG: &str = "image/jpeg";
-/// The viewport of the cropped renderings.
-const VIEWPORT: u32 = 64;
 
 pub(super) fn run(session: &mut Session<'_>, target: &Target, object: Option<&InMemDicomObject>) {
-    let reason = if session.skipped(DicomWebTransaction::Rendered) {
-        Some("skipped by request (--skip rendered)")
-    } else if target.instance_path().is_none() {
-        Some("no Instance to target")
-    } else {
-        None
-    };
-    if let Some(reason) = reason {
-        session.not_run(NAME, SECTIONS, reason);
+    if let Some(reason) = session.unavailable(target, DicomWebTransaction::Rendered) {
+        session.not_run(NAME, SECTIONS, &reason);
         return;
     }
     let mut verdict = Verdict::default();
@@ -50,14 +41,6 @@ pub(super) fn run(session: &mut Session<'_>, target: &Target, object: Option<&In
     ));
 }
 
-/// Columns and Rows of a Frame.
-fn frame_size(object: &InMemDicomObject) -> Option<(u32, u32)> {
-    Some((
-        u32::try_from(integer(object, tags::COLUMNS)?).ok()?,
-        u32::try_from(integer(object, tags::ROWS)?).ok()?,
-    ))
-}
-
 /// One rendered JPEG request with `query`.
 fn rendered(
     session: &mut Session<'_>,
@@ -65,8 +48,7 @@ fn rendered(
     path: &str,
     query: &str,
 ) -> Option<Exchange> {
-    let url = session.url(path, Some(query));
-    session.send(verdict, &Request::get(url, JPEG))
+    session.get(verdict, path, Some(query), JPEG)
 }
 
 /// 200 with an image/jpeg payload.
@@ -115,9 +97,8 @@ fn annotations(session: &mut Session<'_>, verdict: &mut Verdict, path: &str) {
     ) {
         return;
     }
-    let warned = exchange.headers.iter().any(|(name, value)| {
-        name == "warning"
-            && value.trim_start().starts_with("299")
+    let warned = exchange.warnings().any(|value| {
+        value.trim_start().starts_with("299")
             && value.contains("annotation values are not supported")
             && value.contains("wsidicomprobe")
     });
@@ -140,7 +121,7 @@ fn viewports(
     (columns, rows): (u32, u32),
 ) {
     let half = (rows / 2).max(1);
-    let cropped = fit((columns, half));
+    let cropped = fit_viewport((columns, half));
     for (query, reference) in [
         (
             format!("viewport={VIEWPORT},{VIEWPORT},0,0,{columns},{half}"),
@@ -163,7 +144,7 @@ fn viewports(
                 exchange.request_line(),
                 sec("8.7.4")
             )),
-            Ok(size) if size.0.abs_diff(cropped.0) > 1 || size.1.abs_diff(cropped.1) > 1 => {
+            Ok(size) if !close(size, cropped) => {
                 verdict.fail(format!(
                     "{}: the image is {}x{}; the {columns}x{half} region scaled into {VIEWPORT}x{VIEWPORT} is {}x{} ({})",
                     exchange.request_line(),
@@ -185,15 +166,6 @@ fn viewports(
             "8.3.5.1.3: a viewport without vh is ill-formed and answers 400 (Bad Request)",
         );
     }
-}
-
-/// A region scaled into the viewport, "whichever avoids truncation".
-fn fit((width, height): (u32, u32)) -> (u32, u32) {
-    let scale = f64::from(VIEWPORT) / f64::from(width.max(height).max(1));
-    (
-        (f64::from(width) * scale).round().max(1.0) as u32,
-        (f64::from(height) * scale).round().max(1.0) as u32,
-    )
 }
 
 /// The ICC Profile (0028,2000) of Frame 1: at the top level or in the first
@@ -381,7 +353,7 @@ fn jpeg_segments(bytes: &[u8]) -> Result<Vec<(u8, &[u8])>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{embedded_icc, fit};
+    use super::{embedded_icc, fit_viewport};
 
     #[test]
     fn icc_chunks_concatenate_in_sequence_order() {
@@ -405,8 +377,8 @@ mod tests {
 
     #[test]
     fn regions_scale_into_the_viewport_without_truncation() {
-        assert_eq!(fit((256, 128)), (64, 32));
-        assert_eq!(fit((2, 1)), (64, 32));
-        assert_eq!(fit((100, 400)), (16, 64));
+        assert_eq!(fit_viewport((256, 128)), (64, 32));
+        assert_eq!(fit_viewport((2, 1)), (64, 32));
+        assert_eq!(fit_viewport((100, 400)), (16, 64));
     }
 }

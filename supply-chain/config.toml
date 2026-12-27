@@ -7,74 +7,32 @@ version = "0.10"
 [imports.wsi-rs]
 url = "https://raw.githubusercontent.com/frames-sg/wsi-rs/1fcbd903bd14aa808e123d869af755d2b2516c3c/supply-chain/audits.toml"
 
-[policy.j2k]
-audit-as-crates-io = false
+[policy.dicom-core]
+audit-as-crates-io = true
+notes = "frames-sg/dicom-rs fork (branch frames/core-0.9.1) of dicom-rs 0.9: upstream code plus the move from Chrono to Jiff. Exempted at the locked fork commit, as the crates.io release was."
 
-[policy.j2k-codec-math]
-audit-as-crates-io = false
+[policy.dicom-dictionary-std]
+audit-as-crates-io = true
+notes = "frames-sg/dicom-rs fork (branch frames/core-0.9.1) of dicom-rs 0.9: upstream code plus the move from Chrono to Jiff. Exempted at the locked fork commit, as the crates.io release was."
 
-[policy.j2k-core]
-audit-as-crates-io = false
+[policy.dicom-encoding]
+audit-as-crates-io = true
+notes = "frames-sg/dicom-rs fork (branch frames/core-0.9.1) of dicom-rs 0.9: upstream code plus the move from Chrono to Jiff. Exempted at the locked fork commit, as the crates.io release was."
 
-[policy.j2k-cuda]
-audit-as-crates-io = false
+[policy.dicom-object]
+audit-as-crates-io = true
+notes = "frames-sg/dicom-rs fork (branch frames/core-0.9.1) of dicom-rs 0.9: upstream code plus the move from Chrono to Jiff. Exempted at the locked fork commit, as the crates.io release was."
 
-[policy.j2k-cuda-build-support]
-audit-as-crates-io = false
+[policy.dicom-parser]
+audit-as-crates-io = true
+notes = "frames-sg/dicom-rs fork (branch frames/core-0.9.1) of dicom-rs 0.9: upstream code plus the move from Chrono to Jiff. Exempted at the locked fork commit, as the crates.io release was."
 
-[policy.j2k-cuda-j2k-engine]
-audit-as-crates-io = false
-
-[policy.j2k-cuda-runtime]
-audit-as-crates-io = false
-
-[policy.j2k-jpeg]
-audit-as-crates-io = false
-
-[policy.j2k-jpeg-metal]
-audit-as-crates-io = false
-
-[policy.j2k-metal]
-audit-as-crates-io = false
-
-[policy.j2k-metal-support]
-audit-as-crates-io = false
-
-[policy.j2k-native]
-audit-as-crates-io = false
-
-[policy.j2k-profile]
-audit-as-crates-io = false
-
-[policy.j2k-tilecodec]
-audit-as-crates-io = false
-
-[policy.j2k-transcode]
-audit-as-crates-io = false
-
-[policy.j2k-transcode-metal]
-audit-as-crates-io = false
-
-[policy.j2k-types]
-audit-as-crates-io = false
-
-[policy.jxr]
-audit-as-crates-io = false
-
-[policy.jxr-core]
-audit-as-crates-io = false
-
-[policy.jxr-math]
-audit-as-crates-io = false
-
-[policy.jxr-native]
-audit-as-crates-io = false
+[policy.dicom-transfer-syntax-registry]
+audit-as-crates-io = true
+notes = "frames-sg/dicom-rs fork (branch frames/core-0.9.1) of dicom-rs 0.9: upstream code plus the move from Chrono to Jiff. Exempted at the locked fork commit, as the crates.io release was."
 
 [policy.wsi-dicom]
 audit-as-crates-io = true
-
-[policy.wsi-rs]
-audit-as-crates-io = false
 
 [[exemptions.accesskit]]
 version = "0.24.1"
@@ -485,27 +443,27 @@ version = "0.7.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.dicom-core]]
-version = "0.9.1"
+version = "0.9.1@git:493fe0a85bec4d69cce7dd910fd156db17b4809f"
 criteria = "safe-to-deploy"
 
 [[exemptions.dicom-dictionary-std]]
-version = "0.9.0"
+version = "0.9.0@git:493fe0a85bec4d69cce7dd910fd156db17b4809f"
 criteria = "safe-to-deploy"
 
 [[exemptions.dicom-encoding]]
-version = "0.9.1"
+version = "0.9.1@git:493fe0a85bec4d69cce7dd910fd156db17b4809f"
 criteria = "safe-to-deploy"
 
 [[exemptions.dicom-object]]
-version = "0.9.1"
+version = "0.9.1@git:493fe0a85bec4d69cce7dd910fd156db17b4809f"
 criteria = "safe-to-deploy"
 
 [[exemptions.dicom-parser]]
-version = "0.9.1"
+version = "0.9.1@git:493fe0a85bec4d69cce7dd910fd156db17b4809f"
 criteria = "safe-to-deploy"
 
 [[exemptions.dicom-transfer-syntax-registry]]
-version = "0.9.1"
+version = "0.9.1@git:493fe0a85bec4d69cce7dd910fd156db17b4809f"
 criteria = "safe-to-deploy"
 
 [[exemptions.digest]]
@@ -881,80 +839,94 @@ version = "1.0.18"
 criteria = "safe-to-deploy"
 
 [[exemptions.j2k]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-codec-math]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-core]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-cuda]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-cuda-build-support]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-cuda-j2k-engine]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
-
-[[exemptions.j2k-cuda-jpeg-engine]]
-version = "0.12.0"
-criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-cuda-runtime]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-jpeg]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
-
-[[exemptions.j2k-jpeg-cuda]]
-version = "0.12.0"
-criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-jpeg-metal]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
+
+[[exemptions.j2k-jpegls]]
+version = "0.15.1"
+criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-metal]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-metal-support]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-native]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-profile]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-tilecodec]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-transcode]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-transcode-metal]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.j2k-types]]
-version = "0.12.0"
+version = "0.15.1"
 criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/j2k."
 
 [[exemptions.jni]]
 version = "0.22.4"
@@ -983,6 +955,26 @@ criteria = "safe-to-deploy"
 [[exemptions.js-sys]]
 version = "0.3.103"
 criteria = "safe-to-deploy"
+
+[[exemptions.jxr]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/jxr."
+
+[[exemptions.jxr-core]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/jxr."
+
+[[exemptions.jxr-math]]
+version = "0.2.1"
+criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/jxr."
+
+[[exemptions.jxr-native]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "First-party release from frames-sg/jxr."
 
 [[exemptions.keccak]]
 version = "0.1.6"
@@ -1021,7 +1013,7 @@ version = "0.1.18"
 criteria = "safe-to-deploy"
 
 [[exemptions.libz-sys]]
-version = "1.1.31"
+version = "1.1.33"
 criteria = "safe-to-deploy"
 
 [[exemptions.linebender_resource_handle]]
@@ -1297,7 +1289,7 @@ version = "1.1.13"
 criteria = "safe-to-deploy"
 
 [[exemptions.pin-project-lite]]
-version = "0.2.17"
+version = "0.2.19"
 criteria = "safe-to-deploy"
 
 [[exemptions.piper]]
@@ -1481,7 +1473,7 @@ version = "0.38.44"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustix]]
-version = "1.1.4"
+version = "1.1.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls]]
@@ -1537,7 +1529,7 @@ version = "1.0.228"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde_json]]
-version = "1.0.150"
+version = "1.0.157"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde_repr]]
@@ -2081,11 +2073,11 @@ version = "0.9.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.wsi-dicom-annotations]]
-version = "0.2.1"
+version = "0.2.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.wsi-rs]]
-version = "0.8.0"
+version = "0.9.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.x11-dl]]

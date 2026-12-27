@@ -1,17 +1,13 @@
-//! Convention profiles: what the DICOM WG-26 connectathon, the IHE PaLM DPIA
-//! profile and its draft CPs, and the viewers, archives and converters of
-//! whole-slide images require beyond the DICOM standard.
+//! Optional WG-26, IHE PaLM DPIA and interoperability checks.
 //!
-//! They are opt-in (`ValidationOptions::conventions`), each result names the
-//! profile and the source that states it, and they are reported apart from
-//! the DICOM checks. A failed convention check makes validation fail only
-//! with `ValidationOptions::fail_on_conventions`; advisories never do.
-//! Where a source conflicts with DICOM normative text, the normative text is
-//! followed and the conflict is reported as an advisory of the profile.
+//! Select profiles with `ValidationOptions::conventions`. Results identify
+//! their source and appear separately from DICOM checks. Only failed checks
+//! with `fail_on_conventions` enabled can fail validation. Conflicts with
+//! normative DICOM text are advisories and never fail validation.
 
 mod facts;
 mod ihe_dpia;
-mod ihe_dpia_draft;
+mod ihe_dpia_options;
 mod interop;
 mod specimen;
 #[cfg(test)]
@@ -25,7 +21,7 @@ use dicom_object::DefaultDicomObject;
 use serde::{Deserialize, Serialize};
 
 use super::ValidationStatus;
-use crate::validation::disclosure::shown;
+use crate::validation::disclosure::{difference, shown};
 use facts::{Facts, SetIndex};
 
 /// A convention profile: requirements a community, an IHE profile or the
@@ -51,14 +47,20 @@ pub enum ConventionProfile {
     /// 2026, and the nine checks dicom3tools `dciodvfy -profile WG26SP2025`
     /// adds to the IODs.
     Wg26,
-    /// IHE PaLM DPIA Rev. 1.4 (Trial Implementation): the Appendix B mapping
+    /// IHE PaLM DPIA Rev. 1.5 (Trial Implementation): the Appendix B mapping
     /// rules an object or set shows.
     IheDpia,
-    /// IHE PaLM CP-LAB-279 True Color Tiled Full Single Z Plane Pyramid
-    /// Option and CP-LAB-281 Acquisition Complete Option: draft, CPs under
-    /// ballot.
+    /// DPIA True Color Tiled Full Single Z Plane Pyramid Option.
+    IheDpiaPyramid,
+    /// DPIA JPEG Storage Option.
+    IheDpiaJpeg,
+    /// DPIA Acquisition Complete Option, evaluated on completion KOS documents.
+    IheDpiaComplete,
+    /// Legacy spelling selecting the pyramid and acquisition completion options.
+    #[value(hide = true)]
     IheDpiaDraft,
-    /// IHE PaLM CP-LAB-279 JPEG Storage Option: draft, CP under ballot.
+    /// Legacy spelling of the JPEG Storage Option.
+    #[value(hide = true)]
     IheDpiaDraftJpeg,
     /// Configurations that named viewers, archives, converters and
     /// validators do not handle. Advisories only.
@@ -71,6 +73,9 @@ impl ConventionProfile {
         match self {
             Self::Wg26 => "wg26",
             Self::IheDpia => "ihe-dpia",
+            Self::IheDpiaPyramid => "ihe-dpia-pyramid",
+            Self::IheDpiaJpeg => "ihe-dpia-jpeg",
+            Self::IheDpiaComplete => "ihe-dpia-complete",
             Self::IheDpiaDraft => "ihe-dpia-draft",
             Self::IheDpiaDraftJpeg => "ihe-dpia-draft-jpeg",
             Self::Interop => "interop",
@@ -194,7 +199,7 @@ pub fn convention_catalog() -> Vec<ConventionEntry> {
     [
         wg26::ENTRIES,
         ihe_dpia::ENTRIES,
-        ihe_dpia_draft::ENTRIES,
+        ihe_dpia_options::ENTRIES,
         interop::ENTRIES,
         EVALUABLE,
     ]
@@ -217,21 +222,26 @@ const EVALUABLE_WG26: ConventionEntry =
     evaluable(ConventionProfile::Wg26, "convention-wg26-evaluable");
 const EVALUABLE_IHE_DPIA: ConventionEntry =
     evaluable(ConventionProfile::IheDpia, "convention-ihe-dpia-evaluable");
-const EVALUABLE_IHE_DPIA_DRAFT: ConventionEntry = evaluable(
-    ConventionProfile::IheDpiaDraft,
-    "convention-ihe-dpia-draft-evaluable",
+const EVALUABLE_PYRAMID: ConventionEntry = evaluable(
+    ConventionProfile::IheDpiaPyramid,
+    "convention-ihe-dpia-pyramid-evaluable",
 );
-const EVALUABLE_IHE_DPIA_DRAFT_JPEG: ConventionEntry = evaluable(
-    ConventionProfile::IheDpiaDraftJpeg,
-    "convention-ihe-dpia-draft-jpeg-evaluable",
+const EVALUABLE_JPEG: ConventionEntry = evaluable(
+    ConventionProfile::IheDpiaJpeg,
+    "convention-ihe-dpia-jpeg-evaluable",
+);
+const EVALUABLE_COMPLETE: ConventionEntry = evaluable(
+    ConventionProfile::IheDpiaComplete,
+    "convention-ihe-dpia-complete-evaluable",
 );
 const EVALUABLE_INTEROP: ConventionEntry =
     evaluable(ConventionProfile::Interop, "convention-interop-evaluable");
 const EVALUABLE: &[&ConventionEntry] = &[
     &EVALUABLE_WG26,
     &EVALUABLE_IHE_DPIA,
-    &EVALUABLE_IHE_DPIA_DRAFT,
-    &EVALUABLE_IHE_DPIA_DRAFT_JPEG,
+    &EVALUABLE_PYRAMID,
+    &EVALUABLE_JPEG,
+    &EVALUABLE_COMPLETE,
     &EVALUABLE_INTEROP,
 ];
 
@@ -268,10 +278,20 @@ pub(in crate::validation) struct ConventionRun {
 impl ConventionRun {
     /// The run of the profiles `options` selects.
     pub(in crate::validation) fn new(options: &super::ValidationOptions) -> Self {
+        let mut profiles = options.conventions.clone();
+        if profiles.remove(&ConventionProfile::IheDpiaDraft) {
+            profiles.extend([
+                ConventionProfile::IheDpiaPyramid,
+                ConventionProfile::IheDpiaComplete,
+            ]);
+        }
+        if profiles.remove(&ConventionProfile::IheDpiaDraftJpeg) {
+            profiles.insert(ConventionProfile::IheDpiaJpeg);
+        }
         Self {
             out: Out {
                 report: ConventionReport {
-                    profiles: options.conventions.iter().copied().collect(),
+                    profiles: profiles.into_iter().collect(),
                     fail_on_conventions: options.fail_on_conventions,
                     ..ConventionReport::default()
                 },
@@ -304,11 +324,11 @@ impl ConventionRun {
         if out.selected(ConventionProfile::IheDpia) {
             ihe_dpia::file_checks(object, &facts, out);
         }
-        if out.selected(ConventionProfile::IheDpiaDraft) {
-            ihe_dpia_draft::file_checks(object, &facts, out);
+        if out.selected(ConventionProfile::IheDpiaPyramid) {
+            ihe_dpia_options::file_checks(object, &facts, out);
         }
-        if out.selected(ConventionProfile::IheDpiaDraftJpeg) {
-            ihe_dpia_draft::jpeg_file_checks(&facts, out);
+        if out.selected(ConventionProfile::IheDpiaJpeg) {
+            ihe_dpia_options::jpeg_file_checks(&facts, out);
         }
         if out.selected(ConventionProfile::Interop) {
             interop::file_advisories(object, &facts, out);
@@ -347,8 +367,11 @@ impl ConventionRun {
             ihe_dpia::set_checks(&self.facts, out);
         }
         // The JPEG Storage Option has no Series or set rules.
-        if out.selected(ConventionProfile::IheDpiaDraft) {
-            ihe_dpia_draft::set_checks(&index, &self.facts, out);
+        if out.selected(ConventionProfile::IheDpiaPyramid) {
+            ihe_dpia_options::pyramid_checks(&index, out);
+        }
+        if out.selected(ConventionProfile::IheDpiaComplete) {
+            ihe_dpia_options::completion(&index, &self.facts, out);
         }
         if out.selected(ConventionProfile::Interop) {
             interop::set_advisories(&index, out);
@@ -485,6 +508,14 @@ impl Violations {
         }
         Err(message)
     }
+}
+
+/// `difference` of two Values of `tag` that may be absent: where they first
+/// differ, when both are present and messages withhold them.
+fn difference_of(tag: dicom_core::Tag, left: Option<&str>, right: Option<&str>) -> String {
+    left.zip(right)
+        .map(|(left, right)| difference(tag, left, right).to_string())
+        .unwrap_or_default()
 }
 
 /// `const` builders of the entries of each profile.

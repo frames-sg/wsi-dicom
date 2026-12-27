@@ -88,7 +88,6 @@ impl RouteExecutionContext {
     }
 }
 
-/// Authoritative route-policy evaluator.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RoutePlanner {
     context: RouteExecutionContext,

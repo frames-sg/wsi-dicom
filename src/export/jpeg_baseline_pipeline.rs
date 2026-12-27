@@ -1,14 +1,14 @@
 use std::time::{Duration, Instant};
 
-use j2k_jpeg::{EncodedJpeg, JpegBackend, JpegSubsampling};
+use j2k_jpeg::{EncodedJpeg, JpegBackend};
 use rayon::prelude::*;
-use wsi_rs::{
-    Compression, LevelIdx, PlaneSelection, RegionRequest, SceneId, SeriesId, Slide, TileLayout,
-};
+use wsi_rs::{Compression, Slide};
 
-use super::frame_region::{
-    FrameRectGrid, FrameRectOverflowReasons, OutputFrameRect, PreparedCpuRegion,
+use super::cpu_batch::{
+    frame_batch_len, map_cpu_frames, native_cpu_tile_requests,
+    prepare_cpu_input_batch_with_requests, read_and_prepare_region, CpuRegionReadRequest,
 };
+use super::frame_region::{FrameRectOverflowReasons, OutputFrameRect, PreparedCpuRegion};
 use super::jpeg_baseline::{
     blank_jpeg_baseline_frame, encode_jpeg_baseline_cpu_fragment,
     jpeg_baseline_cpu_restart_interval, jpeg_baseline_output_profile, jpeg_baseline_samples,
@@ -18,14 +18,16 @@ use super::jpeg_baseline::{
     JpegBaselineMetalEncodedRun, JpegBaselinePlannedFrame,
 };
 use super::jpeg_retile::{read_raw_jpeg_retile_display_tile, RawJpegRetileProbe};
+use super::missing_metal_frame_indices;
 use super::raw_tile::{
-    raw_tile_read_declined, undersized_jpeg_tile, undersized_jpeg_tile_lossy_counts,
+    native_tile_size, raw_tile_read_declined, undersized_jpeg_tile,
+    undersized_jpeg_tile_lossy_counts,
 };
-use super::{ensure_consistent_pixel_profile, missing_metal_frame_indices};
-use crate::error::Error;
+use crate::error::{allocation_error, Error};
 use crate::options::{EncodeBackendPreference, PixelReencodePolicy, TransferSyntax};
 use crate::report::{ExportMetrics, JpegRetileRejectionReason};
-use crate::tile::{prepare_tile_samples_with_limit, PixelProfile};
+use crate::tile::PixelProfile;
+use crate::writer::FrameGrid;
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
 use super::jpeg_baseline_metal::try_encode_jpeg_baseline_metal_input_tile_run;
@@ -42,19 +44,6 @@ pub(super) struct EncodedJpegBaselineFrame {
     pub(super) input_decode_duration: Duration,
     pub(super) compose_duration: Duration,
     pub(super) encode_duration: Duration,
-}
-
-#[cfg(not(all(feature = "metal", target_os = "macos")))]
-pub(super) fn empty_jpeg_baseline_metal_run_for_non_metal(
-    tile_count: usize,
-) -> JpegBaselineMetalEncodedRun {
-    JpegBaselineMetalEncodedRun {
-        frames: (0..tile_count).map(|_| None).collect(),
-        input_decode_duration: Duration::ZERO,
-        encode_duration: Duration::ZERO,
-        input_decode_batches: 0,
-        encode_batches: 0,
-    }
 }
 
 pub(super) fn jpeg_baseline_fallback_run(
@@ -92,7 +81,6 @@ pub(super) struct JpegBaselineFallbackBatch {
 #[derive(Clone, Copy)]
 pub(super) struct JpegBaselineFallbackBatchRequest<'a> {
     pub(super) slide: &'a Slide,
-    #[cfg(all(feature = "metal", target_os = "macos"))]
     pub(super) level: &'a wsi_rs::Level,
     pub(super) location: JpegBaselineFrameLocation,
     #[cfg(all(feature = "metal", target_os = "macos"))]
@@ -109,26 +97,9 @@ pub(super) struct JpegBaselineRowPlanRequest<'a> {
     pub(super) location: JpegBaselineFrameLocation,
     pub(super) row: u64,
     pub(super) tile_count: u64,
-    pub(super) grid: FrameRectGrid,
+    pub(super) grid: FrameGrid,
     pub(super) allow_raw_rgb_passthrough: bool,
     pub(super) pixel_reencode: PixelReencodePolicy,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct CpuRegionReadRequest {
-    pub(super) location: JpegBaselineFrameLocation,
-    pub(super) frame: OutputFrameRect,
-    pub(super) output_width: u32,
-    pub(super) output_height: u32,
-    pub(super) max_prepared_frame_bytes: u64,
-}
-
-struct PreparedJpegBaselineFrame {
-    bytes: std::sync::Arc<Vec<u8>>,
-    profile: PixelProfile,
-    subsampling: JpegSubsampling,
-    input_decode_duration: Duration,
-    compose_duration: Duration,
 }
 
 pub(super) fn prepare_jpeg_baseline_fallback_batch(
@@ -139,7 +110,7 @@ pub(super) fn prepare_jpeg_baseline_fallback_batch(
     #[cfg(all(feature = "metal", target_os = "macos"))]
     let metal_run = try_encode_jpeg_baseline_metal_input_tile_run(request, metal_input)?;
     #[cfg(not(all(feature = "metal", target_os = "macos")))]
-    let metal_run = empty_jpeg_baseline_metal_run_for_non_metal(request.frames.len());
+    let metal_run = JpegBaselineMetalEncodedRun::empty(request.frames.len(), Duration::ZERO);
 
     metrics.record_gpu_input_decode_duration(metal_run.input_decode_duration);
     metrics.record_jpeg_metal_batch_encode(
@@ -154,6 +125,7 @@ pub(super) fn prepare_jpeg_baseline_fallback_batch(
 
     let cpu_batch_results = encode_jpeg_baseline_cpu_metal_misses(
         request.slide,
+        request.level,
         request.location,
         request.frames,
         &metal_run,
@@ -192,18 +164,6 @@ pub(super) fn take_jpeg_baseline_fallback_frame(
     })
 }
 
-pub(super) fn take_consistent_jpeg_baseline_fallback_frame(
-    metal_encoded: &mut Option<(EncodedJpeg, PixelProfile)>,
-    cpu_batch_result: &mut Option<EncodedJpegBaselineFrame>,
-    encode_backend: EncodeBackendPreference,
-    pixel_profile: &mut Option<PixelProfile>,
-    mismatch_reason: &'static str,
-) -> Result<EncodedJpegBaselineFrame, Error> {
-    let frame = take_jpeg_baseline_fallback_frame(metal_encoded, cpu_batch_result, encode_backend)?;
-    ensure_consistent_pixel_profile(pixel_profile, frame.profile, mismatch_reason)?;
-    Ok(frame)
-}
-
 pub(super) fn plan_jpeg_baseline_row(
     slide: &Slide,
     request: JpegBaselineRowPlanRequest<'_>,
@@ -215,9 +175,9 @@ pub(super) fn plan_jpeg_baseline_row(
     let mut planned = Vec::new();
     planned
         .try_reserve_exact(row_frame_capacity)
-        .map_err(|_| Error::Unsupported {
-            reason: "JPEG Baseline row frame count exceeds platform addressable memory".into(),
-        })?;
+        .map_err(allocation_error(
+            "JPEG Baseline row frame count exceeds platform addressable memory",
+        ))?;
     // Raw reads and lossless JPEG retile probes are independent per frame and
     // a retile costs milliseconds, so plan the row on the shared pool.
     let columns = (0..request.tile_count)
@@ -250,19 +210,7 @@ fn plan_jpeg_baseline_frame_at(
 ) -> Result<(JpegBaselinePlannedFrame, Option<JpegRetileRejectionReason>), Error> {
     let frame = jpeg_baseline_fallback_frame(col, request.row, request.grid)?;
     let frame_extent = frame.extent(request.grid.frame_columns, request.grid.frame_rows);
-    let native_dimensions = match request.level.tile_layout {
-        TileLayout::Regular {
-            tile_width,
-            tile_height,
-            ..
-        }
-        | TileLayout::WholeLevel {
-            virtual_tile_width: tile_width,
-            virtual_tile_height: tile_height,
-            ..
-        } if tile_width > 0 && tile_height > 0 => Some((tile_width, tile_height)),
-        _ => None,
-    };
+    let native_dimensions = native_tile_size(request.level);
     let native_grid_matches =
         native_dimensions == Some((request.grid.frame_columns, request.grid.frame_rows));
     // Native tile indices and output frame indices are interchangeable only
@@ -425,7 +373,7 @@ pub(super) fn record_compressed_source_reencodes(
 pub(super) fn jpeg_baseline_fallback_frame(
     col: u64,
     row: u64,
-    grid: FrameRectGrid,
+    grid: FrameGrid,
 ) -> Result<JpegBaselineFallbackFrame, Error> {
     OutputFrameRect::clamped(
         col,
@@ -440,6 +388,7 @@ pub(super) fn jpeg_baseline_fallback_frame(
 
 pub(super) fn encode_jpeg_baseline_cpu_metal_misses(
     slide: &Slide,
+    level: &wsi_rs::Level,
     location: JpegBaselineFrameLocation,
     fallback_frames: &[JpegBaselineFallbackFrame],
     metal_run: &JpegBaselineMetalEncodedRun,
@@ -458,7 +407,7 @@ pub(super) fn encode_jpeg_baseline_cpu_metal_misses(
         .map(|&idx| fallback_frames[idx])
         .collect::<Vec<_>>();
     let cpu_encoded =
-        encode_jpeg_baseline_cpu_input_tile_batch(slide, location, &cpu_frames, settings)?;
+        encode_jpeg_baseline_cpu_input_tile_batch(slide, level, location, &cpu_frames, settings)?;
     for (idx, encoded) in cpu_indices.into_iter().zip(cpu_encoded) {
         cpu_batch_results[idx] = Some(encoded);
     }
@@ -467,16 +416,43 @@ pub(super) fn encode_jpeg_baseline_cpu_metal_misses(
 
 pub(super) fn encode_jpeg_baseline_cpu_input_tile_batch(
     slide: &Slide,
+    level: &wsi_rs::Level,
     location: JpegBaselineFrameLocation,
     frames: &[JpegBaselineFallbackFrame],
     settings: JpegBaselineCpuEncodeSettings,
 ) -> Result<Vec<EncodedJpegBaselineFrame>, Error> {
-    super::cpu_batch::map_cpu_frames(
-        frames,
-        super::cpu_batch::frame_batch_len(settings.frame_columns, settings.frame_rows)
-            .min(rayon::current_num_threads()),
-        |frame| encode_jpeg_baseline_cpu_input_tile(slide, location, *frame, settings),
-    )
+    let mut encoded = Vec::new();
+    for batch in frames.chunks(frame_batch_len(settings.frame_columns, settings.frame_rows)) {
+        let Some(requests) = native_cpu_tile_requests(
+            level,
+            location,
+            batch,
+            settings.frame_columns,
+            settings.frame_rows,
+        ) else {
+            encoded.extend(map_cpu_frames(
+                batch,
+                rayon::current_num_threads(),
+                |frame| encode_jpeg_baseline_cpu_input_tile(slide, location, *frame, settings),
+            )?);
+            continue;
+        };
+        let prepared = prepare_cpu_input_batch_with_requests(
+            slide,
+            location,
+            batch,
+            settings.frame_columns,
+            settings.frame_rows,
+            settings.max_prepared_frame_bytes,
+            requests,
+        )?;
+        encoded.extend(map_cpu_frames(
+            &prepared,
+            rayon::current_num_threads(),
+            |prepared| encode_prepared_jpeg_baseline_cpu_input_tile(prepared, settings),
+        )?);
+    }
+    Ok(encoded)
 }
 
 pub(super) fn encode_jpeg_baseline_cpu_input_tile(
@@ -485,42 +461,6 @@ pub(super) fn encode_jpeg_baseline_cpu_input_tile(
     frame: JpegBaselineFallbackFrame,
     settings: JpegBaselineCpuEncodeSettings,
 ) -> Result<EncodedJpegBaselineFrame, Error> {
-    let prepared = prepare_jpeg_baseline_cpu_input_tile(slide, location, frame, settings)?;
-    let samples = jpeg_baseline_samples(
-        &prepared.bytes,
-        prepared.profile,
-        settings.frame_columns,
-        settings.frame_rows,
-    )?;
-    let encode_started = Instant::now();
-    let encoded = encode_jpeg_baseline_cpu_fragment(
-        samples,
-        settings.jpeg_quality,
-        settings.optimize_huffman,
-        prepared.subsampling,
-        jpeg_baseline_cpu_restart_interval(
-            settings.frame_columns,
-            settings.frame_rows,
-            prepared.subsampling,
-        ),
-    )?;
-    let encode_duration = encode_started.elapsed();
-
-    Ok(EncodedJpegBaselineFrame {
-        encoded,
-        profile: prepared.profile,
-        input_decode_duration: prepared.input_decode_duration,
-        compose_duration: prepared.compose_duration,
-        encode_duration,
-    })
-}
-
-fn prepare_jpeg_baseline_cpu_input_tile(
-    slide: &Slide,
-    location: JpegBaselineFrameLocation,
-    frame: JpegBaselineFallbackFrame,
-    settings: JpegBaselineCpuEncodeSettings,
-) -> Result<PreparedJpegBaselineFrame, Error> {
     let prepared = read_and_prepare_region(
         slide,
         CpuRegionReadRequest {
@@ -531,59 +471,39 @@ fn prepare_jpeg_baseline_cpu_input_tile(
             max_prepared_frame_bytes: settings.max_prepared_frame_bytes,
         },
     )?;
-    let (profile, subsampling) = jpeg_baseline_output_profile(prepared.profile)?;
-    Ok(PreparedJpegBaselineFrame {
-        bytes: prepared.bytes,
-        profile,
-        subsampling,
-        input_decode_duration: prepared.input_decode_duration,
-        compose_duration: prepared.compose_duration,
-    })
+    encode_prepared_jpeg_baseline_cpu_input_tile(&prepared, settings)
 }
 
-pub(super) fn read_and_prepare_region(
-    slide: &Slide,
-    request: CpuRegionReadRequest,
-) -> Result<PreparedCpuRegion, Error> {
-    let input_decode_started = Instant::now();
-    let region = slide
-        .read_region(
-            &RegionRequest::new(
-                SceneId::new(request.location.scene_idx),
-                SeriesId::new(request.location.series_idx),
-                LevelIdx::new(request.location.level_idx),
-                (request.frame.x as i64, request.frame.y as i64),
-                (request.frame.width, request.frame.height),
-            )
-            .with_plane(PlaneSelection::new(
-                request.location.z,
-                request.location.c,
-                request.location.t,
-            )),
-        )
-        .map_err(|source| Error::SlideRead {
-            message: source.to_string(),
-        })?;
-    let input_decode_duration = input_decode_started.elapsed();
-
-    let compose_started = Instant::now();
-    let max_prepared_frame_bytes =
-        usize::try_from(request.max_prepared_frame_bytes).map_err(|_| {
-            Error::UnsupportedPixelData {
-                reason: "max_prepared_frame_bytes exceeds platform addressable memory".into(),
-            }
-        })?;
-    let prepared = prepare_tile_samples_with_limit(
-        &region,
-        request.output_width,
-        request.output_height,
-        max_prepared_frame_bytes,
+fn encode_prepared_jpeg_baseline_cpu_input_tile(
+    prepared: &PreparedCpuRegion,
+    settings: JpegBaselineCpuEncodeSettings,
+) -> Result<EncodedJpegBaselineFrame, Error> {
+    let (profile, subsampling) = jpeg_baseline_output_profile(prepared.profile)?;
+    let samples = jpeg_baseline_samples(
+        &prepared.bytes,
+        profile,
+        settings.frame_columns,
+        settings.frame_rows,
     )?;
-    let compose_duration = compose_started.elapsed();
-    Ok(PreparedCpuRegion {
-        bytes: prepared.bytes,
-        profile: prepared.profile,
-        input_decode_duration,
-        compose_duration,
+    let encode_started = Instant::now();
+    let encoded = encode_jpeg_baseline_cpu_fragment(
+        samples,
+        settings.jpeg_quality,
+        settings.optimize_huffman,
+        subsampling,
+        jpeg_baseline_cpu_restart_interval(
+            settings.frame_columns,
+            settings.frame_rows,
+            subsampling,
+        ),
+    )?;
+    let encode_duration = encode_started.elapsed();
+
+    Ok(EncodedJpegBaselineFrame {
+        encoded,
+        profile,
+        input_decode_duration: prepared.input_decode_duration,
+        compose_duration: prepared.compose_duration,
+        encode_duration,
     })
 }

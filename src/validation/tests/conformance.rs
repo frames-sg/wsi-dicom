@@ -176,6 +176,73 @@ fn specimen_container_rule_rejects_missing_type_two_preparation_sequence() {
     assert_intrinsic_rule_fails(&path, "intrinsic-wsi-dicom-specimen-container");
 }
 
+/// The microscope slide container type is recognised whichever Attribute
+/// carries its identifier: one in Long Code Value is the IOD checks' finding
+/// (PS3.3 8.1), not a missing Container Type Code.
+#[test]
+fn specimen_container_rule_reads_the_container_type_from_any_code_value_attribute() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let container_type = |identifier: Tag, vr: VR, value: &str| {
+        DataElement::new(
+            tags::CONTAINER_TYPE_CODE_SEQUENCE,
+            VR::SQ,
+            DataSetSequence::from(vec![item(vec![
+                text(identifier, vr, value),
+                text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "SCT"),
+                text(tags::CODE_MEANING, VR::LO, "Microscope slide"),
+            ])]),
+        )
+    };
+    let core = |path: &Path| {
+        validate_dicom_path_with_runner(
+            path,
+            &ValidationOptions {
+                profile: ValidationProfile::Core,
+                ..ValidationOptions::default()
+            },
+            &FakeRunner::default(),
+        )
+        .unwrap()
+    };
+    let check = |report: &crate::validation::ValidationReport, name: &str| {
+        report
+            .checks
+            .iter()
+            .find(|check| check.name == name)
+            .unwrap_or_else(|| panic!("missing check {name}"))
+            .clone()
+    };
+    let slide = edited_wsi(tmp.path(), "long-coded-slide", |object| {
+        object.put(container_type(tags::LONG_CODE_VALUE, VR::UC, "433466003"));
+    });
+    let report = core(&slide);
+    let container = check(&report, "intrinsic-wsi-dicom-specimen-container");
+    assert_eq!(
+        container.status,
+        ValidationStatus::Passed,
+        "{}",
+        container.message
+    );
+    let presence = check(&report, "intrinsic-wsi-dicom-iod-attribute-presence");
+    assert!(
+        presence.message.contains("ContainerTypeCodeSequence (0040,0518)[1] > Long Code Value (0008,0119) \"433466003\" is present, but this identifier is encoded in Code Value (0008,0100)"),
+        "{}",
+        presence.message
+    );
+    let other = edited_wsi(tmp.path(), "long-coded-other", |object| {
+        object.put(container_type(tags::LONG_CODE_VALUE, VR::UC, "434711009"));
+    });
+    let container = check(&core(&other), "intrinsic-wsi-dicom-specimen-container");
+    assert_eq!(container.status, ValidationStatus::Failed);
+    assert!(
+        container
+            .message
+            .ends_with("Container Type Code is 434711009, expected microscope slide 433466003"),
+        "{}",
+        container.message
+    );
+}
+
 #[test]
 fn clinical_identity_set_rule_rejects_patient_conflict_within_study() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -363,7 +430,6 @@ fn versioned_intrinsic_wsi_rules_reject_targeted_metadata_mutations() {
 
     let dimension = export_valid_color_wsi_for_validation(tmp.path(), "dimension");
     let mut object = dicom_object::open_file(&dimension).unwrap();
-    // Each Frame keeps two Dimension Index Values for what is now one Item.
     let mut sequence = object.take(tags::DIMENSION_INDEX_SEQUENCE).unwrap();
     sequence.items_mut().unwrap().pop();
     object.put(sequence);
@@ -739,9 +805,16 @@ fn encapsulated_frame_assembly_uses_offsets_and_extended_lengths() {
         vec![3, 0],
         vec![4, 5],
     ]);
-    let frames =
-        super::assemble_encapsulated_frames(&sequence, 2, Some(&[0, 20]), Some(&[3, 2]), 2, 64)
-            .unwrap();
+    let frames = super::assemble_encapsulated_frames(
+        "1.2.840.10008.1.2.4.90",
+        &sequence,
+        2,
+        Some(&[0, 20]),
+        Some(&[3, 2]),
+        2,
+        64,
+    )
+    .unwrap();
 
     assert_eq!(frames, vec![vec![1, 2, 3], vec![4, 5]]);
 }
@@ -756,6 +829,7 @@ fn encapsulated_frame_assembly_rejects_extended_length_including_item_header() {
         vec![0x5A; 2],
     ]);
     let error = super::assemble_encapsulated_frames(
+        "1.2.840.10008.1.2.4.90",
         &sequence,
         2,
         Some(&[0, 116_114]),
@@ -769,10 +843,55 @@ fn encapsulated_frame_assembly_rejects_extended_length_including_item_header() {
 }
 
 #[test]
+fn jpeg2000_frames_can_span_fragments_with_an_empty_offset_table() {
+    // A COM segment carries literal EOC/SOC bytes across a fragment boundary;
+    // the actual EOC of frame one straddles the final fragments and needs padding.
+    let first = vec![
+        0xff, 0x4f, 0xff, 0x64, 0, 9, 0, 0, 0xff, 0xd9, 0xff, 0x4f, 0, 0xff, 0xd9, 0,
+    ];
+    let second = vec![0xff, 0x4f, 0xff, 0xd9];
+    let sequence = dicom_core::value::PixelFragmentSequence::new_fragments(vec![
+        first[..10].to_vec(),
+        first[10..14].to_vec(),
+        first[14..].to_vec(),
+        second.clone(),
+    ]);
+    let frames = super::assemble_encapsulated_frames(
+        dicom_dictionary_std::uids::JPEG2000_LOSSLESS,
+        &sequence,
+        2,
+        None,
+        None,
+        2,
+        16,
+    )
+    .unwrap();
+    assert_eq!(frames, vec![first, second]);
+    assert!(super::assemble_encapsulated_frames(
+        dicom_dictionary_std::uids::HTJ2K_LOSSLESS,
+        &sequence,
+        2,
+        None,
+        None,
+        2,
+        6
+    )
+    .is_err());
+}
+
+#[test]
 fn encapsulated_frame_assembly_rejects_ambiguous_fragment_mapping() {
     let sequence =
         dicom_core::value::PixelFragmentSequence::new_fragments(vec![vec![1], vec![2], vec![3]]);
-    let error = super::assemble_encapsulated_frames(&sequence, 2, None, None, 2, 64)
-        .expect_err("multiple frames without offsets must be unambiguous");
+    let error = super::assemble_encapsulated_frames(
+        "1.2.840.10008.1.2.4.90",
+        &sequence,
+        2,
+        None,
+        None,
+        2,
+        64,
+    )
+    .expect_err("multiple frames without offsets must be unambiguous");
     assert!(error.contains("without an offset table"));
 }

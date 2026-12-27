@@ -10,6 +10,7 @@ use dicom_object::InMemDicomObject;
 
 use super::wsi_image::{integer, sequence, string, strings};
 use crate::validation::disclosure::shown;
+use crate::validation::image_semantics::FunctionalGroups;
 use crate::validation::iod::dicom_edition;
 
 const CITATION: &str = concat!("PS3.3 ", dicom_edition!(), " C.7.6.17.3");
@@ -164,7 +165,7 @@ fn explicit_positions(
     (offset, frames): (i128, i128),
     violations: &mut Vec<String>,
 ) {
-    let shared = sequence(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE).first();
+    let groups = FunctionalGroups::of(object);
     let per_frame = sequence(object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
     // Shared Items describe every Frame alike, so the first two Frames
     // already disagree with the layout when any do.
@@ -178,12 +179,7 @@ fn explicit_positions(
     for index in 0..count {
         let ordinal = offset + index as i128;
         let (tile, plane, path) = layout.place(ordinal);
-        let group = |tag| {
-            per_frame
-                .get(index)
-                .and_then(|frame| sequence(frame, tag).first())
-                .or_else(|| shared.and_then(|shared| sequence(shared, tag).first()))
-        };
+        let group = |tag| groups.macro_item(index, tag);
         if let Some(position) = group(tags::PLANE_POSITION_SLIDE_SEQUENCE) {
             let actual = (
                 integer(position, tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX),

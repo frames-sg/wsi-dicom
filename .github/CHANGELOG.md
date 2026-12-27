@@ -9,9 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
 ### Changed
 
-- Validation holds objects to DICOM 2026d, the current edition. Reports and
+- Validation holds objects to DICOM 2026e, the current edition. Reports and
   `requirements --json` carry `dicom_edition`, and `DICOM_EDITION` exports it.
   `scripts/generate-iod-tables.py --fetch` falls back to NEMA's `current/`
   sources while an edition has no versioned DocBook; the pinned digests still
@@ -22,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--profile core` (`ValidationProfile::Core`), and reports declare rule sets
   `wsi-dicom-general-v4` and `wsi-dicom-core-profile-v5`. An edition-named
   profile is rejected with the name of its replacement.
-- The 0.9.0 development release is offered under AGPL-3.0-only, with a
+- Version 0.9.0 is offered under AGPL-3.0-only, with a
   separately negotiated commercial license available from Frames. Previously
   released versions retain their MIT/Apache-2.0 licenses. Release archives
   include the AGPL text, commercial licensing contact, and retained permissive
@@ -48,8 +50,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of being copied under Bits Stored equal to Bits Allocated.
 - A raw read that wsi-rs refuses for memory takes the decode route, like one
   refused for want of stored bytes. PNG and BMP sources count as lossless.
-- Updates to annotations 0.2.1. Its `format_dicom_decimal` formats the
+- Updates to annotations 0.2.2. Its `format_dicom_decimal` formats the
   writer's Decimal String values, so both crates write the same strings.
+- The exporter uses wsi-rs 0.9.3 and J2K 0.15.1. JPEG XR decoding through
+  JXR 0.6.0 shares the same `j2k-core` as the other codecs.
+- The reader can recover JPEG pixels when extra bytes follow the last MCU.
+  Lossless raw crops still use strict JPEG decoding. PackBits-compressed
+  TIFF tiles and strips count as lossless storage during export.
 - Intrinsic diagnostics withhold the Value of an Attribute that the PS3.15 Table E.1-1
   Basic Profile removes or replaces (actions D, Z, X, U and their combinations),
   nor identifying values inside such Sequences or SR Content Items. A message
@@ -61,12 +68,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Opt-in convention profiles: `validate --conventions wg26,ihe-dpia,ihe-dpia-draft,ihe-dpia-draft-jpeg,interop`
+- Opt-in convention profiles: `validate --conventions wg26,ihe-dpia,ihe-dpia-pyramid,ihe-dpia-jpeg,ihe-dpia-complete,interop`
   (`ValidationOptions::conventions`). `wg26` holds objects and sets to the
   DICOM WG-26 2026 connectathon requirements and the nine checks of
-  `dciodvfy -profile WG26SP2025`; `ihe-dpia` to IHE PaLM DPIA Rev. 1.4
-  Appendix B; `ihe-dpia-draft` and `ihe-dpia-draft-jpeg` to CP-LAB-279 and
-  CP-LAB-281, marked draft; `interop` lists advisories for what named
+  `dciodvfy -profile WG26SP2025`. DPIA 1.5 exposes the Appendix B, pyramid,
+  JPEG and acquisition completion checks separately. The pyramid option
+  requires a shared WSI frame type. Previous draft selectors still work.
+  `interop` lists advisories for what named
   viewers, archives and converters reject. Results are `convention-<profile>-<topic>`
   checks and advisories in the report's `conventions`, each citing its
   source, and never make validation fail. Conflicts between sources and DICOM
@@ -125,7 +133,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Set checks compare each object with the Instances it references in the
   validated directory.
 - `deidentification` holds an object that claims de-identification (Patient
-  Identity Removed YES) to PS3.15 2026d Annex E: the declared method codes and
+  Identity Removed YES) to PS3.15 2026e Annex E: the declared method codes and
   option consequences, Table E.1-1 actions at every depth, private and group
   0004 removal, Encrypted Attributes, consistency across a pyramid, Series and
   Study, and the DICOMDIR records over de-identified files.
@@ -168,6 +176,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- JPEG 2000 Lossless and HTJ2K Lossless now encode high-contrast patterns
+  that previously exceeded the encoder's code-block bitplane count.
+- Large NDPI levels now expose tiles beyond the first 4 GiB of JPEG data.
 - Dimension Index Values of integer Attributes are compared exactly; only
   physical coordinates may vary within an index, bounded by the other indices
   or by the Imaged Volume Depth or pixel size.
@@ -183,10 +194,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- J2K requirements move to 0.13.1, built from J2K `main` with `wsi-rs` `main`
-  (97ca1b4). This takes zstd 0.14.3, which fixes RUSTSEC-2026-0391,
+- The lockfile includes zstd 0.14.3, which fixes RUSTSEC-2026-0391,
   RUSTSEC-2026-0398, RUSTSEC-2026-0403 and RUSTSEC-2026-0410, and libz-sys
-  1.1.31, which fixes RUSTSEC-2026-0418.
+  1.1.33, which includes the fix for RUSTSEC-2026-0418.
 - `wsi-dicom dicomweb` uses ureq 3.5.0 (ureq-proto 0.6.5). ureq-proto 0.5
   panicked on a status line with a code below 100, so a hostile server could
   abort the process.
@@ -649,7 +659,9 @@ API comparison; its changes are carried forward below.
   validation, and JPEG 2000 / HTJ2K frame encoding primitives.
 - Added passthrough-first planning for compatible compressed WSI source frames.
 
-[Unreleased]: https://github.com/frames-sg/wsi-dicom/compare/v0.7.5...HEAD
+[Unreleased]: https://github.com/frames-sg/wsi-dicom/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/frames-sg/wsi-dicom/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/frames-sg/wsi-dicom/compare/v0.7.5...v0.8.0
 [0.7.5]: https://github.com/frames-sg/wsi-dicom/releases/tag/v0.7.5
 [0.7.0]: https://github.com/frames-sg/wsi-dicom/compare/v0.2.0...v0.7.0
 [0.2.0]: https://github.com/frames-sg/wsi-dicom/releases/tag/v0.2.0

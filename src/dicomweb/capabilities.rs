@@ -6,6 +6,7 @@
 //! is finished last.
 
 use super::client::{Method, Redirects, Request};
+use super::media::{reported_or_absent, MediaType};
 use super::report::Verdict;
 use super::response::{expect_status, sec};
 use super::{DicomWebTransaction, Session};
@@ -28,8 +29,8 @@ pub(super) struct Pending {
 }
 
 pub(super) fn run(session: &mut Session<'_>) {
-    if session.skipped(DicomWebTransaction::Capabilities) {
-        session.not_run(NAME, SECTIONS, "skipped by request (--skip capabilities)");
+    if let Some(reason) = session.skip_reason(DicomWebTransaction::Capabilities) {
+        session.not_run(NAME, SECTIONS, &reason);
         return;
     }
     let mut verdict = Verdict::default();
@@ -131,10 +132,8 @@ fn resources(verdict: &mut Verdict, text: &str, served: &std::collections::BTree
 /// element holding a "resources" element with a "base". Returns whether the
 /// description is WADL.
 fn description(verdict: &mut Verdict, body: &[u8], content_type: Option<&str>) -> bool {
-    let essence = content_type
-        .and_then(|value| super::media::MediaType::parse(value).ok())
-        .map(|media| media.essence);
-    match essence.as_deref() {
+    let media = content_type.and_then(|value| MediaType::parse(value).ok());
+    match media.as_ref().map(|media| media.essence.as_str()) {
         Some(WADL) => {
             let text = String::from_utf8_lossy(body);
             let applications = start_tags(&text, "application").len();
@@ -164,18 +163,10 @@ fn description(verdict: &mut Verdict, body: &[u8], content_type: Option<&str>) -
             }
             false
         }
-        other => {
-            let shown = other
-                .map(|essence| {
-                    super::media::MediaType::parse(essence)
-                        .expect("the essence was parsed from a media type")
-                        .reported_essence()
-                        .to_string()
-                })
-                .unwrap_or_else(|| "without Content-Type".to_string());
+        _ => {
             verdict.fail(format!(
                 "the Capabilities Description is {}; it is application/vnd.sun.wadl+xml or application/json ({})",
-                shown,
+                reported_or_absent(media.as_ref()),
                 sec("8.9.4")
             ));
             false

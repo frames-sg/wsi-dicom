@@ -4,21 +4,20 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use dicom_dictionary_std::uids;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use wsi_dicom_annotations::{
     DiagnosticDisposition, DiagnosticSeverity, DicomAnnotationContext, DicomBundlePublication,
     PathologyAnnotationSet, PathologyCoordinateSpace, PathologyDicomDocuments,
     PathologyDicomTarget, PathologyDocumentWriteError,
 };
 
+use crate::calibration::sha256_hex;
+use crate::error::io_error;
 use crate::{Error, ExportReport, InstanceReport};
 
 const MAX_GEOJSON_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_MAPPING_BYTES: u64 = 4 * 1024 * 1024;
-const ANN_STORAGE_UID: &str = "1.2.840.10008.5.1.4.1.1.91.1";
-const SEG_STORAGE_UID: &str = "1.2.840.10008.5.1.4.1.1.66.4";
-const COMPREHENSIVE_3D_SR_STORAGE_UID: &str = "1.2.840.10008.5.1.4.1.1.88.34";
 
 /// Coordinate convention used by a QuPath GeoJSON annotation export.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -82,9 +81,9 @@ impl AnnotationTarget {
 
     const fn sop_class_uid(self) -> &'static str {
         match self {
-            Self::Ann => ANN_STORAGE_UID,
-            Self::Seg => SEG_STORAGE_UID,
-            Self::Sr => COMPREHENSIVE_3D_SR_STORAGE_UID,
+            Self::Ann => uids::MICROSCOPY_BULK_SIMPLE_ANNOTATIONS_STORAGE,
+            Self::Seg => uids::SEGMENTATION_STORAGE,
+            Self::Sr => uids::COMPREHENSIVE3_DSR_STORAGE,
         }
     }
 }
@@ -119,6 +118,22 @@ impl QuPathAnnotationOptions {
             targets,
             allow_lossy: false,
         }
+    }
+
+    /// Snapshots the inputs for an export restricted to `level_filter`.
+    /// Level-zero pixel coordinates need level zero among the exported levels.
+    pub(crate) fn prepare_for_export(
+        &self,
+        level_filter: Option<u32>,
+    ) -> Result<PreparedQuPathAnnotations, Error> {
+        if self.coordinate_space == AnnotationCoordinateSpace::Level0Pixels
+            && level_filter.is_some_and(|level| level != 0)
+        {
+            return Err(Error::InvalidOptions {
+                reason: "level-zero QuPath coordinates require exporting level 0".into(),
+            });
+        }
+        self.prepare()
     }
 
     pub(crate) fn prepare(&self) -> Result<PreparedQuPathAnnotations, Error> {
@@ -245,8 +260,8 @@ impl PreparedQuPathAnnotations {
             source_wsi: source_instance.path.clone(),
             feature_count: annotations.feature_count(),
             semantic_sha256: annotations.semantic_sha256(),
-            geojson_sha256: sha256(&self.geojson),
-            mapping_sha256: sha256(&self.mapping),
+            geojson_sha256: sha256_hex(&self.geojson),
+            mapping_sha256: sha256_hex(&self.mapping),
             coordinate_space: self.options.coordinate_space,
             diagnostics: annotations
                 .diagnostics()
@@ -259,10 +274,7 @@ impl PreparedQuPathAnnotations {
         let bytes = serde_json::to_vec_pretty(&report).map_err(|source| Error::JsonSerialize {
             message: source.to_string(),
         })?;
-        fs::write(&manifest, bytes).map_err(|source| Error::Io {
-            path: manifest.clone(),
-            source,
-        })?;
+        fs::write(&manifest, bytes).map_err(io_error(&manifest))?;
         publication
             .sync_staged_file(&manifest)
             .map_err(publication_error)?;
@@ -328,10 +340,7 @@ fn select_annotation_source(
 }
 
 fn read_bounded_file(path: &Path, maximum_bytes: u64, description: &str) -> Result<Vec<u8>, Error> {
-    let metadata = fs::metadata(path).map_err(|source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let metadata = fs::metadata(path).map_err(io_error(path))?;
     if !metadata.is_file() || metadata.len() > maximum_bytes {
         return Err(Error::InvalidOptions {
             reason: format!(
@@ -345,16 +354,10 @@ fn read_bounded_file(path: &Path, maximum_bytes: u64, description: &str) -> Resu
     })?;
     let mut bytes = Vec::with_capacity(capacity);
     fs::File::open(path)
-        .map_err(|source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        })?
+        .map_err(io_error(path))?
         .take(maximum_bytes + 1)
         .read_to_end(&mut bytes)
-        .map_err(|source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        .map_err(io_error(path))?;
     if bytes.len() as u64 > maximum_bytes {
         return Err(Error::InvalidOptions {
             reason: format!("{description} changed while being read or exceeds its size limit"),
@@ -419,10 +422,6 @@ fn publication_error(error: wsi_dicom_annotations::DicomPublicationError) -> Err
     Error::Annotation {
         reason: format!("{}: {error}", error.code()),
     }
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 #[cfg(test)]

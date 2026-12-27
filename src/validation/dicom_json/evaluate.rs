@@ -8,22 +8,22 @@ use dicom_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject};
 
 use super::json::Json;
 use super::model::{BulkReference, Stand};
-use super::{cite, reader, JsonRun, JSON_MODEL_RULE};
-use crate::validation::digital_signatures::run_digital_signatures_check;
-use crate::validation::iod::{
-    is_image_storage_sop_class, Family, OptionalNotes, Unavailable, EDITION, MAX_NESTING,
+use super::{cite, reader, JsonRun, JSON_MODEL_CITATION, JSON_MODEL_RULE};
+use crate::validation::digital_signatures::{
+    run_digital_signatures_check, DIGITAL_SIGNATURES_RULE,
 };
-use crate::validation::pixel_structure::run_intrinsic_pixel_structure_check;
+use crate::validation::encoding::ENCODING_RULE;
+use crate::validation::iod::{
+    is_image_storage_sop_class, unpadded, Family, OptionalNotes, Unavailable, EDITION, MAX_NESTING,
+};
+use crate::validation::pixel_structure::{
+    run_intrinsic_pixel_structure_check, PIXEL_STRUCTURE_RULE,
+};
 use crate::validation::transfer_syntaxes::{pixel_encoding, PixelEncoding};
-use crate::validation::wsi_conformance::run_intrinsic_wsi_conformance_checks_on;
+use crate::validation::wsi_conformance::{run_intrinsic_wsi_conformance_checks_on, LOSSY_RULE};
 use crate::validation::{
     intrinsic_check, OptionalConformance, ValidationCheck, ValidationOptions, ValidationStatus,
 };
-
-const PIXEL_STRUCTURE_RULE: &str = "intrinsic-pixel-structure";
-const ENCODING_RULE: &str = "intrinsic-wsi-dicom-encoding";
-const DIGITAL_SIGNATURES_RULE: &str = "intrinsic-wsi-dicom-digital-signatures";
-const LOSSY_HISTORY_RULE: &str = "intrinsic-wsi-dicom-lossy-history";
 
 /// Transfer Syntaxes that admit lossless and lossy coding alike, where the
 /// codestream shows whether the Frames were lossy compressed (PS3.3
@@ -87,14 +87,10 @@ pub(super) fn instance(
     let bulk = std::mem::take(&mut plausible.bulk);
     let file_meta = std::mem::take(&mut plausible.file_meta);
     drop(plausible);
-    let mut checks = vec![model.check(
-        path,
-        JSON_MODEL_RULE,
-        &format!("DICOM PS3.18 {EDITION} Annex F"),
-    )];
+    let mut checks = vec![model.check(path, JSON_MODEL_RULE, JSON_MODEL_CITATION)];
     let unresolved: Vec<&BulkReference> = bulk
         .iter()
-        .filter(|reference| !reference.pixel_data && !run.fetched.contains_key(&reference.uri))
+        .filter(|reference| reference.unresolved(run.fetched))
         .collect();
     let known = run
         .options
@@ -161,12 +157,7 @@ pub(super) fn instance(
     checks.extend(combined);
     Evaluated {
         checks,
-        notes: notes.map(|notes| OptionalConformance {
-            path: path.to_path_buf(),
-            present: notes.present,
-            absent: notes.absent,
-            advisories: notes.advisories,
-        }),
+        notes: notes.map(|notes| notes.report(path)),
         reference,
         bulk,
         transfer_syntax_known: known.is_some(),
@@ -177,7 +168,7 @@ fn trimmed(object: &InMemDicomObject, tag: dicom_core::Tag) -> Option<String> {
     object
         .get(tag)
         .and_then(|element| element.to_str().ok())
-        .map(|value| value.trim_end_matches(['\0', ' ']).to_string())
+        .map(|value| unpadded(&value).to_string())
 }
 
 fn sop_instance_uid(object: &InMemDicomObject) -> Option<String> {
@@ -192,7 +183,7 @@ fn available_transfer_syntax(object: &InMemDicomObject) -> Option<String> {
         .to_multi_str()
         .ok()?;
     match values.as_ref() {
-        [uid] => Some(uid.trim_end_matches(['\0', ' ']).to_string()),
+        [uid] => Some(unpadded(uid).to_string()),
         _ => None,
     }
 }
@@ -371,9 +362,10 @@ fn mark_bulk_dependence(
 /// Syntaxes a file's codestreams can still show lossy coding the history
 /// must record, so the pass is not a verdict.
 fn mark_codestream_dependence(checks: &mut [ValidationCheck]) {
-    for check in checks.iter_mut().filter(|check| {
-        check.name == LOSSY_HISTORY_RULE && check.status == ValidationStatus::Passed
-    }) {
+    for check in checks
+        .iter_mut()
+        .filter(|check| check.name == LOSSY_RULE && check.status == ValidationStatus::Passed)
+    {
         check.status = ValidationStatus::Skipped;
         check.message = format!(
             "with Transfer Syntax {}, the Frames' codestreams show whether they were lossy compressed (PS3.3 {EDITION} C.7.6.1.1.5), and the document holds none; without them the check reads: {}",

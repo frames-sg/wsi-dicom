@@ -48,6 +48,7 @@ mod values;
 #[cfg(test)]
 mod tests;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -55,7 +56,8 @@ use dicom_dictionary_std::{tags, uids};
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
 use super::{
-    intrinsic_check, RequirementDisposition, RequirementEntry, ValidationCheck, ValidationStatus,
+    intrinsic_check, OptionalConformance, RequirementDisposition, RequirementEntry,
+    ValidationCheck, ValidationStatus,
 };
 use crate::validation::wsi_conformance::rule_path;
 use model::Iod;
@@ -69,9 +71,9 @@ pub(in crate::validation) use item_character_set::item_admits_specific_character
 pub(in crate::validation) use report::{tag_text, Family};
 pub(in crate::validation) use values::{dictionary_vrs, element_label};
 // Attribute readers and coded entries the WSI rules share.
-pub(in crate::validation) use codes::Coded;
+pub(in crate::validation) use codes::{code_identifier, is_code, non_human_species, Coded};
 pub(in crate::validation) use scope::{
-    integer_value, is_private, items, raw_tag, string_value, tag_values,
+    integer_value, is_private, is_private_creator, items, raw_tag, string_value, tag_values,
 };
 
 const IOD_MODULES_RULE: &str = "intrinsic-wsi-dicom-iod-modules";
@@ -87,6 +89,7 @@ const FILE_META_RULE: &str = "intrinsic-wsi-dicom-file-meta";
 pub(in crate::validation) const MAX_NESTING: usize = 32;
 /// The DICOM edition the requirement tables are generated from.
 pub(in crate::validation) const EDITION: &str = tables::EDITION;
+pub(crate) use scope::unpadded;
 pub(crate) use tables::dicom_edition;
 
 /// One object's optional conformance: the optional items it encodes and those
@@ -96,6 +99,18 @@ pub(in crate::validation) struct OptionalNotes {
     pub(in crate::validation) present: Vec<String>,
     pub(in crate::validation) absent: Vec<String>,
     pub(in crate::validation) advisories: Vec<String>,
+}
+
+impl OptionalNotes {
+    /// The notes as the reported optional conformance of the object at `path`.
+    pub(in crate::validation) fn report(self, path: &Path) -> OptionalConformance {
+        OptionalConformance {
+            path: path.to_path_buf(),
+            present: self.present,
+            absent: self.absent,
+            advisories: self.advisories,
+        }
+    }
 }
 
 /// Inputs that a source other than a PS3.10 file, such as a DICOM JSON
@@ -113,7 +128,7 @@ pub(in crate::validation) struct Unavailable {
 }
 
 /// The top-level Pixel Data Attributes of PS3.3 C.7.6.3, C.7.6.24 and C.7.6.25.
-const PIXEL_DATA_TAGS: [dicom_core::Tag; 3] = [
+pub(in crate::validation) const PIXEL_DATA_TAGS: [dicom_core::Tag; 3] = [
     tags::PIXEL_DATA,
     tags::FLOAT_PIXEL_DATA,
     tags::DOUBLE_FLOAT_PIXEL_DATA,
@@ -168,11 +183,12 @@ pub(in crate::validation) fn run_iod_checks_on(
     conformance: crate::ConformanceLevel,
 ) -> (Vec<ValidationCheck>, Option<OptionalNotes>) {
     let path = label;
-    let iod = match dispatch(object) {
-        Ok(iod) => iod,
+    let validated = match ValidatedAs::of(object) {
+        Ok(validated) => validated,
         Err(no_iod) => return (vec![no_iod.check(path)], None),
     };
-    let findings = evaluate(path, object, iod, unavailable);
+    let iod = validated.iod;
+    let findings = evaluate(path, object, validated, unavailable);
     let notes = conformance.is_optional().then(|| OptionalNotes {
         present: findings.optional.describe_present(),
         absent: findings.optional.describe_absent(),
@@ -278,41 +294,88 @@ impl NoIod {
     }
 }
 
-/// The Data Set's SOP Class UID selects the IOD; the File Meta Information's
-/// Media Storage SOP Class UID does when the Data Set's names none of them.
-fn dispatch(object: &DefaultDicomObject) -> Result<&'static Iod, NoIod> {
-    let declared = object
+/// The one SOP Class an object is validated as, with the IOD it names: every
+/// check that depends on an object's SOP Class or IOD reads this selection
+/// (`validated_sop_class`), so all of them hold the object to the same IOD.
+#[derive(Clone, Copy)]
+struct ValidatedAs {
+    /// The UID of the SOP Class (PS3.4 Table B.5-1, or PS3.10 8.6 for a
+    /// DICOMDIR).
+    sop_class: &'static str,
+    iod: &'static Iod,
+}
+
+impl ValidatedAs {
+    /// The Data Set's SOP Class UID (0008,0016) selects the SOP Class; the
+    /// File Meta Information's Media Storage SOP Class UID (0002,0002) does
+    /// when the Data Set's names no SOP Class of these IODs. PS3.10 7.1
+    /// gives both the same Value, and the File Meta and identity checks
+    /// report an object in which they differ.
+    fn of(object: &DefaultDicomObject) -> Result<Self, NoIod> {
+        let encoded = declared_sop_class(object);
+        let declared = encoded
+            .as_deref()
+            .map(unpadded)
+            .filter(|uid| !uid.is_empty());
+        let meta = Some(unpadded(object.meta().media_storage_sop_class_uid()))
+            .filter(|uid| !uid.is_empty());
+        let validated = [declared, meta]
+            .into_iter()
+            .flatten()
+            .find_map(Self::of_sop_class);
+        validated.ok_or_else(|| {
+            declared
+                .or(meta)
+                .map_or(NoIod::Undeclared, |uid| NoIod::Unsupported(uid.to_string()))
+        })
+    }
+
+    /// The SOP Class `uid` of a pathology-slide IOD, or the Media Storage
+    /// Directory Storage SOP Class of a DICOMDIR's Basic Directory IOD
+    /// (PS3.10 8.6).
+    fn of_sop_class(uid: &str) -> Option<Self> {
+        tables::IODS
+            .iter()
+            .chain(std::iter::once(&tables::BASIC_DIRECTORY))
+            .find_map(|iod| {
+                let class = iod.sop_classes.iter().find(|class| class.uid == uid)?;
+                Some(Self {
+                    sop_class: class.uid,
+                    iod,
+                })
+            })
+    }
+}
+
+/// The UID of the SOP Class `object` is validated as: the one its Data Set's
+/// SOP Class UID (0008,0016) names, or else its File Meta Information's
+/// Media Storage SOP Class UID (0002,0002), as the IOD checks select it.
+/// `None` when neither names a SOP Class of the pathology-slide IODs or of a
+/// DICOMDIR, so no IOD rules apply to the object.
+pub(in crate::validation) fn validated_sop_class(
+    object: &DefaultDicomObject,
+) -> Option<&'static str> {
+    ValidatedAs::of(object)
+        .ok()
+        .map(|validated| validated.sop_class)
+}
+
+/// The Data Set's SOP Class UID (0008,0016) as encoded: its whole Value,
+/// which names a SOP Class once `unpadded`. SOP Class UID has one Value
+/// (PS3.6) and a UID is padded at its end alone (PS3.5 6.2 and 9.1), so a
+/// Value with a second Value or a leading space names no SOP Class.
+fn declared_sop_class(object: &DefaultDicomObject) -> Option<Cow<'_, str>> {
+    object
         .element(tags::SOP_CLASS_UID)
         .ok()
         .and_then(|element| element.to_str().ok())
-        .map(|uid| trim_uid(&uid).to_string())
-        .filter(|uid| !uid.is_empty());
-    let meta = Some(trim_uid(object.meta().media_storage_sop_class_uid()).to_string())
-        .filter(|uid| !uid.is_empty());
-    if let Some(iod) = [&declared, &meta]
-        .into_iter()
-        .flatten()
-        .find_map(|uid| iod_of(uid.as_str()))
-    {
-        return Ok(iod);
-    }
-    Err(declared
-        .or(meta)
-        .map_or(NoIod::Undeclared, NoIod::Unsupported))
-}
-
-fn trim_uid(uid: &str) -> &str {
-    uid.trim_end_matches(['\0', ' '])
 }
 
 /// The pathology-slide IOD whose SOP Classes include `uid`, or the Basic
 /// Directory IOD for the Media Storage Directory Storage SOP Class of a
 /// DICOMDIR (PS3.10 8.6).
 fn iod_of(uid: &str) -> Option<&'static Iod> {
-    tables::IODS
-        .iter()
-        .chain(std::iter::once(&tables::BASIC_DIRECTORY))
-        .find(|iod| iod.sop_classes.iter().any(|class| class.uid == uid))
+    ValidatedAs::of_sop_class(uid).map(|validated| validated.iod)
 }
 
 /// "A.32.8 VL Whole Slide Microscopy Image, A.32.2 VL Microscopic Image, ...".
@@ -336,11 +399,7 @@ fn sop_class_name(uid: &str) -> &'static str {
 
 /// Whether the Data Set's SOP Class UID is VL Whole Slide Microscopy.
 pub(super) fn declares_vl_wsi(object: &DefaultDicomObject) -> bool {
-    object
-        .element(tags::SOP_CLASS_UID)
-        .ok()
-        .and_then(|element| element.to_str().ok())
-        .is_some_and(|uid| trim_uid(&uid) == crate::VL_WSI_SOP_CLASS_UID)
+    declared_sop_class(object).is_some_and(|uid| unpadded(&uid) == crate::VL_WSI_SOP_CLASS_UID)
 }
 
 fn file_meta_citation() -> String {
@@ -354,7 +413,7 @@ fn file_meta_citation() -> String {
 pub(super) fn run_unparsed_file_meta_check(path: &Path) -> ValidationCheck {
     let mut findings = Findings::default();
     let sop_class = file_meta::check_unparsed_file_meta(path, &mut findings);
-    match sop_class.as_deref().map(trim_uid) {
+    match sop_class.as_deref().map(unpadded) {
         Some(uid) if iod_of(uid).is_none() => NoIod::Unsupported(uid.to_string()).check(path),
         _ => findings
             .file_meta
@@ -365,9 +424,10 @@ pub(super) fn run_unparsed_file_meta_check(path: &Path) -> ValidationCheck {
 fn evaluate(
     path: &Path,
     object: &DefaultDicomObject,
-    iod: &'static Iod,
+    validated: ValidatedAs,
     unavailable: &Unavailable,
 ) -> Findings {
+    let iod = validated.iod;
     let mut findings = Findings::default();
     if unavailable.file_meta.is_none() {
         let directory = std::ptr::eq(iod, &tables::BASIC_DIRECTORY);
@@ -375,7 +435,7 @@ fn evaluate(
     }
     let root: &InMemDicomObject = object;
     let transfer_syntax = object.meta().transfer_syntax();
-    let scope = Scope::top(root, transfer_syntax);
+    let scope = Scope::top(root, transfer_syntax).validated_as(validated.sop_class);
     modules::check_modules(&mut findings, &scope, iod);
     modules::check_functional_groups(&mut findings, &scope, iod);
     let without_pixels;
@@ -390,16 +450,11 @@ fn evaluate(
         root
     };
     single_pixel_data(&mut findings, root);
-    ValueChecks {
-        vr_vm: &mut findings.vr_vm,
-        format: &mut findings.value_format,
-        advisories: &mut findings.advisories,
-        encoding: Encoding {
-            explicit_vr: transfer_syntax != uids::IMPLICIT_VR_LITTLE_ENDIAN,
-            extended_characters: extended_character_set(root),
-        },
-    }
-    .data_set(valued, "", 0);
+    let encoding = Encoding {
+        explicit_vr: transfer_syntax != uids::IMPLICIT_VR_LITTLE_ENDIAN,
+        extended_characters: extended_character_set(root),
+    };
+    ValueChecks::new(&mut findings, encoding).data_set(valued);
     codes::check_representations(&mut findings, valued);
     findings
 }

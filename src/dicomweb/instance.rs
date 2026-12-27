@@ -11,9 +11,9 @@ use dicom_object::mem::InMemElement;
 use dicom_object::InMemDicomObject;
 
 use super::client::{Exchange, Request};
-use super::media::MediaType;
+use super::multipart::Part;
 use super::report::Verdict;
-use super::response::{expect_multipart, expect_status, sec, tag_text, text};
+use super::response::{expect_status, hex_tag, sec, tag_text};
 use super::retrieve::Metadata;
 use super::{DicomWebTransaction, Session, Target};
 use crate::validation::{bulk_references, JsonSource};
@@ -21,6 +21,10 @@ use crate::validation::{bulk_references, JsonSource};
 const RETRIEVE_NAME: &str = "dicomweb-retrieve-instance";
 const RETRIEVE_SECTIONS: &str =
     "10.4.1.1.1 Table 10.4.1-1, 10.4.3.3.1, 10.4.3.3.2, 10.4.3.3.5, 10.4.4 Table 10.4.4-1, 8.7.3.1 and 8.7.9";
+/// An Instance in its Default media type (Table 10.4.4-1), in any Transfer
+/// Syntax.
+pub(super) const ANY_SYNTAX_ACCEPT: &str =
+    "multipart/related; type=\"application/dicom\"; transfer-syntax=*";
 
 /// What the run retrieved of the Instance before it: its Series Metadata
 /// and the Bulk Data Values fetched by BulkDataURI.
@@ -34,23 +38,14 @@ pub(super) struct Held<'h> {
 /// part is validated as a PS3.10 file, and the Metadata and Bulk Data
 /// retrieved are held to it.
 pub(super) fn retrieve(session: &mut Session<'_>, target: &Target, held: &Held<'_>) {
-    if session.skipped(DicomWebTransaction::Instance) {
-        session.not_run(
-            RETRIEVE_NAME,
-            RETRIEVE_SECTIONS,
-            "skipped by request (--skip instance)",
-        );
+    if let Some(reason) = session.unavailable(target, DicomWebTransaction::Instance) {
+        session.not_run(RETRIEVE_NAME, RETRIEVE_SECTIONS, &reason);
         return;
     }
-    let Some(path) = target.instance_path() else {
-        session.not_run(RETRIEVE_NAME, RETRIEVE_SECTIONS, "no Instance to target");
-        return;
-    };
     let mut verdict = Verdict::default();
-    let url = session.url(&path, None);
+    let url = session.url(&target.instance_path().unwrap_or_default(), None);
     let label = PathBuf::from(url.reported());
-    let accept = "multipart/related; type=\"application/dicom\"; transfer-syntax=*";
-    if let Some(exchange) = session.send(&mut verdict, &Request::get(url, accept)) {
+    if let Some(exchange) = session.send(&mut verdict, &Request::get(url, ANY_SYNTAX_ACCEPT)) {
         if expect_status(&mut verdict, &exchange, &[200], "10.4.3.1") {
             instance_part(session, &mut verdict, &exchange, target, held, label);
         }
@@ -70,7 +65,7 @@ fn instance_part(
     held: &Held<'_>,
     label: PathBuf,
 ) {
-    let Some((_, parts)) = expect_multipart(
+    let Some((_, parts)) = session.retrieved_parts(
         verdict,
         exchange,
         Some("application/dicom"),
@@ -78,19 +73,11 @@ fn instance_part(
     ) else {
         return;
     };
-    session.audit.parts(exchange, &parts);
     let line = exchange.request_line();
-    let [part] = parts.as_slice() else {
-        verdict.fail(format!(
-            "{line}: {} parts; the Instance resource holds one Instance ({})",
-            parts.len(),
-            sec("10.4.3.3.1")
-        ));
+    let Some(part) = only_instance(verdict, &line, &parts) else {
         return;
     };
-    let media = part
-        .header("content-type")
-        .and_then(|value| MediaType::parse(value).ok());
+    let media = part.media_type();
     if media.as_ref().map(|media| media.essence.as_str()) != Some("application/dicom") {
         verdict.fail(format!(
             "{line}: the part is not application/dicom ({})",
@@ -125,6 +112,23 @@ fn instance_part(
         target,
         declared.as_deref(),
     );
+}
+
+/// The one part of an Instance resource's payload (10.4.3.3.1).
+pub(super) fn only_instance<'p, 'e>(
+    verdict: &mut Verdict,
+    line: &str,
+    parts: &'p [Part<'e>],
+) -> Option<&'p Part<'e>> {
+    let [part] = parts else {
+        verdict.fail(format!(
+            "{line}: {} parts; the Instance resource holds one Instance ({})",
+            parts.len(),
+            sec("10.4.3.3.1")
+        ));
+        return None;
+    };
+    Some(part)
 }
 
 /// Runs the file validation on the retrieved Instance, the checks labelled
@@ -222,11 +226,7 @@ fn held_to_instance(
     let Some(metadata) = held.metadata else {
         return;
     };
-    let Some(index) = metadata
-        .objects
-        .iter()
-        .position(|object| text(object, tags::SOP_INSTANCE_UID).as_deref() == Some(uid))
-    else {
+    let Some(index) = metadata.position(uid) else {
         return;
     };
     let described: BTreeSet<Tag> = metadata.objects[index]
@@ -281,8 +281,7 @@ fn held_to_instance(
 /// "Value" with an Item index for each Sequence on the way.
 fn element_at<'o>(object: &'o InMemDicomObject, segments: &[&str]) -> Option<&'o InMemElement> {
     let (first, rest) = segments.split_first()?;
-    let raw = u32::from_str_radix(first, 16).ok()?;
-    let element = object.get(Tag((raw >> 16) as u16, raw as u16))?;
+    let element = object.get(hex_tag(first)?)?;
     match rest {
         [] => Some(element),
         ["Value", index, rest @ ..] => {

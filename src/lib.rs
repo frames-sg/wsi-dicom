@@ -18,6 +18,7 @@ mod application;
 #[cfg(feature = "bench-internals")]
 #[doc(hidden)]
 pub mod bench_support;
+mod bounded_read;
 mod calibration;
 mod coordinate;
 mod diagnostics;
@@ -116,4 +117,5 @@ pub mod prelude {
     };
 }
 
-pub(crate) const VL_WSI_SOP_CLASS_UID: &str = "1.2.840.10008.5.1.4.1.1.77.1.6";
+pub(crate) const VL_WSI_SOP_CLASS_UID: &str =
+    dicom_dictionary_std::uids::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE;

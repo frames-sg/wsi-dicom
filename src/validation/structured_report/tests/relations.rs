@@ -46,7 +46,7 @@ fn a_relationship_the_table_does_not_permit_fails() {
     );
     assert_fails(
         object,
-        "Content Sequence[3]: a CONTAINER Source Content Item CONTAINS a CODE Target Content Item, which Table A.35.4-2 does not permit (PS3.3 2026d A.35.4.3.1.2)",
+        "Content Sequence[3]: a CONTAINER Source Content Item CONTAINS a CODE Target Content Item, which Table A.35.4-2 does not permit (PS3.3 2026e A.35.4.3.1.2)",
     );
 }
 
@@ -70,7 +70,7 @@ fn by_value_iods_forbid_by_reference_relationships() {
         push_child(&mut object, &[], by_reference("CONTAINS", &[1, 1]));
         assert_fails(
             object,
-            &format!("relationships between Content Items in the content of this IOD shall be conveyed in the by-value mode (PS3.3 2026d {section}.3.1.2)"),
+            &format!("relationships between Content Items in the content of this IOD shall be conveyed in the by-value mode (PS3.3 2026e {section}.3.1.2)"),
         );
     }
 }
@@ -131,7 +131,7 @@ fn a_reference_to_an_ancestor_fails() {
     );
     assert_fails(
         object,
-        "references Content Item 1.4.1 by-reference, which is an ancestor of its Source Content Item; relationships by-reference to ancestor Content Items are forbidden in this IOD to prevent loops (PS3.3 2026d A.35.3.3.1.2)",
+        "references Content Item 1.4.1 by-reference, which is an ancestor of its Source Content Item; relationships by-reference to ancestor Content Items are forbidden in this IOD to prevent loops (PS3.3 2026e A.35.3.3.1.2)",
     );
     let mut object = measurement_report(COMPREHENSIVE_3D_SR);
     push_child(
@@ -144,7 +144,6 @@ fn a_reference_to_an_ancestor_fails() {
 
 #[test]
 fn a_loop_of_by_reference_relationships_fails() {
-    // Two TEXT findings, each INFERRED FROM the other.
     let finding = |name: &str, other: u32| {
         content(
             "CONTAINS",
@@ -176,7 +175,6 @@ fn a_reference_targets_a_content_item_with_a_value_type() {
         &AREA,
         by_reference("INFERRED FROM", &[1, 4, 1, 4]),
     );
-    // A second by-reference Item names the first.
     push_child(
         &mut object,
         &AREA,
@@ -191,7 +189,7 @@ fn an_scoord_is_selected_from_an_image() {
     set_children(&mut object, &REGION, vec![]);
     assert_fails(
         object,
-        "is an SCOORD Content Item without a SELECTED FROM relationship to an IMAGE Target Content Item; an SCOORD Content Item shall always be the Source Content Item of one or more SELECTED FROM Relationships with IMAGE Target Content Items (PS3.3 2026d C.18.6)",
+        "is an SCOORD Content Item without a SELECTED FROM relationship to an IMAGE Target Content Item; an SCOORD Content Item shall always be the Source Content Item of one or more SELECTED FROM Relationships with IMAGE Target Content Items (PS3.3 2026e C.18.6)",
     );
 }
 
@@ -241,7 +239,7 @@ fn the_image_an_scoord_is_selected_from_is_an_image() {
     );
     assert_fails(
         object,
-        "which is not an Image Storage SOP Class; each IMAGE Target Content Item shall contain a reference to one single-frame or Multi-frame Image (PS3.3 2026d C.18.6)",
+        "which is not an Image Storage SOP Class; each IMAGE Target Content Item shall contain a reference to one single-frame or Multi-frame Image (PS3.3 2026e C.18.6)",
     );
 }
 
@@ -312,7 +310,7 @@ fn referenced_sample_positions_need_a_single_multiplex_group() {
     push_child(&mut object, &GROUP, mixed);
     assert_fails(
         object,
-        "has Referenced Waveform Channels (0040,A0B0) in multiplex groups [1, 2]; it shall only be used when they refer to channels within a single multiplex group (PS3.3 2026d Table C.18.7-1)",
+        "has Referenced Waveform Channels (0040,A0B0) in multiplex groups [1, 2]; it shall only be used when they refer to channels within a single multiplex group (PS3.3 2026e Table C.18.7-1)",
     );
 
     let imaged = temporal(vec![

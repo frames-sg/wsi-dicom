@@ -1,4 +1,4 @@
-//! Unique sibling paths for transient pixel-data files.
+//! Unique sibling paths for transient pixel-data files, and their removal.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,4 +24,18 @@ fn transient_path(path: &Path, kind: &str) -> PathBuf {
         std::process::id(),
         counter
     ))
+}
+
+/// Removes the spool at `path` when its owner is dropped. A destructor
+/// cannot return a failure, so one is reported on stderr, unless the file is
+/// already gone.
+pub(crate) fn remove_spool(path: &Path, kind: &str) {
+    if let Err(err) = std::fs::remove_file(path) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            eprintln!(
+                "wsi-dicom: failed to remove {kind} spool {}: {err}",
+                path.display()
+            );
+        }
+    }
 }

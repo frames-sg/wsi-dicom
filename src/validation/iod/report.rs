@@ -1,9 +1,7 @@
-//! Bounded violation collection and check construction.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::engine::Definition;
+use super::engine::{Definition, RowKey};
 use super::tables::ConditionId;
 use crate::validation::wsi_conformance::rule_path;
 use crate::validation::{intrinsic_check, ValidationCheck, ValidationStatus};
@@ -149,11 +147,10 @@ impl OptionalItems {
     }
 
     pub(super) fn row(&mut self, definition: Definition, present: bool) {
-        let key = (
-            std::ptr::from_ref(definition.attribute) as usize,
-            std::ptr::from_ref(definition.table) as usize,
-        );
-        self.set(present).rows.entry(key).or_insert(definition);
+        self.set(present)
+            .rows
+            .entry(definition.key())
+            .or_insert(definition);
     }
 
     fn set(&mut self, present: bool) -> &mut OptionalSet {
@@ -176,7 +173,7 @@ impl OptionalItems {
 #[derive(Debug, Default)]
 struct OptionalSet {
     groups: BTreeSet<String>,
-    rows: BTreeMap<(usize, usize), Definition>,
+    rows: BTreeMap<RowKey, Definition>,
 }
 
 impl OptionalSet {

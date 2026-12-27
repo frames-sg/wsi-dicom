@@ -1,5 +1,5 @@
 //! What holds across profiles: the conformant scan passes every check and
-//! triggers only the CP-LAB-281 conflict note, every catalogued check reports
+//! triggers only the DPIA completion conflict note, every catalogued check reports
 //! a result on it,
 //! selecting profiles leaves the DICOM checks unchanged, and the catalog
 //! names and cites every convention.
@@ -7,24 +7,25 @@
 use super::*;
 use crate::validation::conventions::{convention_catalog, ConventionKind};
 
-const ALL: [ConventionProfile; 5] = [
+const ALL: [ConventionProfile; 6] = [
     ConventionProfile::Wg26,
     ConventionProfile::IheDpia,
-    ConventionProfile::IheDpiaDraft,
-    ConventionProfile::IheDpiaDraftJpeg,
+    ConventionProfile::IheDpiaPyramid,
+    ConventionProfile::IheDpiaJpeg,
+    ConventionProfile::IheDpiaComplete,
     ConventionProfile::Interop,
 ];
 
 #[test]
 fn the_conformant_scan_meets_dicom_and_every_profile() {
     let scan = Scan::conformant(1);
-    // Every completion KOS carries the CP-LAB-281 conflict note.
+    // Every completion KOS carries the DPIA completion conflict note.
     let report = assert_outcome(
         "conformant",
         &scan,
         &ALL,
         &[],
-        &[super::ihe_dpia_draft::KOS_NOTE],
+        &[super::ihe_dpia_options::KOS_NOTE],
     );
     assert_eq!(
         names_with(&report, ValidationStatus::Skipped),
@@ -155,12 +156,12 @@ fn an_image_without_a_series_is_reported_not_evaluated() {
         object.remove_element(dicom_dictionary_std::tags::SERIES_INSTANCE_UID);
     });
     let dir = FixtureDir::new("no-series");
-    let report = report(&scan.write(&dir.path), &[ConventionProfile::IheDpiaDraft]);
+    let report = report(&scan.write(&dir.path), &[ConventionProfile::IheDpiaPyramid]);
     let skipped: Vec<&super::super::ConventionCheck> = report
         .conventions
         .checks
         .iter()
-        .filter(|check| check.name == "convention-ihe-dpia-draft-evaluable")
+        .filter(|check| check.name == "convention-ihe-dpia-pyramid-evaluable")
         .collect();
     assert_eq!(skipped.len(), 1);
     assert!(skipped[0].message.contains("no Series Instance UID"));
@@ -179,17 +180,14 @@ fn the_catalog_names_and_cites_every_convention() {
             entry.name
         );
         assert!(!entry.source.is_empty() && !entry.requirement.is_empty());
-        let draft = matches!(
-            entry.profile,
-            ConventionProfile::IheDpiaDraft | ConventionProfile::IheDpiaDraftJpeg
-        ) && !entry.name.ends_with("-evaluable");
-        assert_eq!(
-            entry.source.contains("draft (CP under ballot)"),
-            draft,
-            "{}: {}",
-            entry.name,
-            entry.source
-        );
+        if entry.profile.name().starts_with("ihe-dpia") && !entry.name.ends_with("-evaluable") {
+            assert!(
+                entry.source.contains("DPIA Rev. 1.5"),
+                "{}: {}",
+                entry.name,
+                entry.source
+            );
+        }
     }
     for profile in ALL {
         assert!(catalog.iter().any(|entry| entry.profile == profile));
@@ -201,7 +199,7 @@ fn the_catalog_names_and_cites_every_convention() {
 }
 
 #[test]
-fn draft_results_say_draft_in_their_messages() {
+fn legacy_draft_selection_reports_the_published_dpia_options() {
     let scan = Scan::conformant(7).edit(VOLUME_1, |object| {
         object.put(fixture::text(
             dicom_dictionary_std::tags::DIMENSION_ORGANIZATION_TYPE,
@@ -213,11 +211,11 @@ fn draft_results_say_draft_in_their_messages() {
         "draft-message",
         &scan,
         &[ConventionProfile::IheDpiaDraft],
-        &["convention-ihe-dpia-draft-tiled-full"],
-        &[super::ihe_dpia_draft::KOS_NOTE],
+        &["convention-ihe-dpia-pyramid-tiled-full"],
+        &[super::ihe_dpia_options::KOS_NOTE],
     );
-    let message = failure_message(&report, "convention-ihe-dpia-draft-tiled-full");
-    assert!(message.contains("draft (CP under ballot)"), "{message}");
+    let message = failure_message(&report, "convention-ihe-dpia-pyramid-tiled-full");
+    assert!(message.contains("DPIA Rev. 1.5"), "{message}");
     assert!(message.contains("TILED_SPARSE"), "{message}");
 }
 
@@ -226,7 +224,7 @@ fn the_jpeg_option_alone_evaluates_only_its_own_check() {
     let dir = FixtureDir::new("jpeg-only");
     let report = report(
         &Scan::conformant(8).write(&dir.path),
-        &[ConventionProfile::IheDpiaDraftJpeg],
+        &[ConventionProfile::IheDpiaJpeg],
     );
     let names: BTreeSet<&str> = report
         .conventions
@@ -234,7 +232,7 @@ fn the_jpeg_option_alone_evaluates_only_its_own_check() {
         .iter()
         .map(|check| check.name.as_str())
         .collect();
-    assert_eq!(names, ["convention-ihe-dpia-draft-jpeg-baseline"].into());
+    assert_eq!(names, ["convention-ihe-dpia-jpeg-baseline"].into());
     // One result per VL WSI image, and no advisory.
     assert_eq!(report.conventions.checks.len(), WSI.len());
     assert!(report.conventions.advisories.is_empty());
@@ -267,7 +265,7 @@ fn gated_report(scan: &Scan, name: &str, fail_on_conventions: bool) -> Validatio
         fail_on_conventions,
         ..ValidationOptions::default()
     };
-    validate_dicom_path_with_runner(scan.write(&dir.path), &options, &NoTools)
+    validate_dicom_path_with_runner(scan.write(&dir.path), &options, &NoExternalTools)
         .expect("validation report")
 }
 

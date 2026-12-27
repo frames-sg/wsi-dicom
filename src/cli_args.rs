@@ -19,6 +19,8 @@ pub(crate) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
+    /// Converts a whole-slide image to DICOM VL Whole Slide Microscopy Image
+    /// files in the --out directory.
     Convert {
         source: PathBuf,
         #[arg(long)]
@@ -41,6 +43,8 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: CalibrationCommand,
     },
+    /// Profiles frame routing and encoding for a bounded number of frames of
+    /// one level, without writing DICOM.
     Profile {
         source: PathBuf,
         #[command(flatten)]
@@ -52,36 +56,31 @@ pub(crate) enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Profiles frame routing and encoding for each exportable level of a
+    /// slide, without writing DICOM.
     Coverage {
         source: PathBuf,
         #[command(flatten)]
         encode: EncodeArgs,
-        #[arg(long, default_value_t = 64)]
-        max_frames_per_level: u64,
-        #[arg(long)]
-        full_frame_coverage: bool,
-        #[arg(long)]
-        max_levels: Option<u32>,
-        #[arg(long)]
-        max_level_ms: Option<u64>,
+        #[command(flatten)]
+        sampling: CoverageSamplingArgs,
         #[arg(long)]
         json: bool,
     },
+    /// Runs the `coverage` profile on every whole-slide image file found
+    /// under a directory.
     CoverageCorpus {
         root: PathBuf,
         #[command(flatten)]
         encode: EncodeArgs,
-        #[arg(long, default_value_t = 64)]
-        max_frames_per_level: u64,
-        #[arg(long)]
-        full_frame_coverage: bool,
-        #[arg(long)]
-        max_levels: Option<u32>,
-        #[arg(long)]
-        max_level_ms: Option<u64>,
+        #[command(flatten)]
+        sampling: CoverageSamplingArgs,
         #[arg(long)]
         json: bool,
     },
+    /// Repeats `convert`, writing each iteration to its own directory under
+    /// --out, and reports each iteration's time, memory use and the host's
+    /// thermal and memory-pressure state.
     SustainConvert {
         source: PathBuf,
         #[arg(long)]
@@ -101,18 +100,14 @@ pub(crate) enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Repeats `coverage`, and reports each iteration's memory use and the
+    /// host's thermal and memory-pressure state.
     Sustain {
         source: PathBuf,
         #[command(flatten)]
         encode: EncodeArgs,
-        #[arg(long, default_value_t = 64)]
-        max_frames_per_level: u64,
-        #[arg(long)]
-        full_frame_coverage: bool,
-        #[arg(long)]
-        max_levels: Option<u32>,
-        #[arg(long)]
-        max_level_ms: Option<u64>,
+        #[command(flatten)]
+        sampling: CoverageSamplingArgs,
         #[arg(long, default_value_t = 5)]
         iterations: u32,
         #[arg(long, default_value_t = 0)]
@@ -120,6 +115,8 @@ pub(crate) enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Validates a DICOM file, or every DICOM file under a directory, against
+    /// the pinned DICOM edition.
     Validate(ValidateArgs),
     /// Validates a DICOM JSON document (PS3.18 Annex F), such as a saved
     /// Retrieve Metadata response, and each of its Data Sets as a file.
@@ -127,6 +124,8 @@ pub(crate) enum Command {
     /// Checks a DICOMweb origin server against PS3.18 for the transactions a
     /// whole-slide viewer uses, and validates what it returns.
     Dicomweb(DicomwebArgs),
+    /// Checks which of the external DICOM validators `validate` can run are
+    /// installed and working.
     Doctor {
         #[arg(long)]
         strict: bool,
@@ -135,6 +134,8 @@ pub(crate) enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Generates a tiny synthetic slide, converts it and validates the output,
+    /// to check this installation end to end.
     SelfTest(SelfTestArgs),
     /// Lists every normative statement of the pinned DICOM edition in the VL
     /// WSI scope and how validation checks it.
@@ -247,6 +248,24 @@ pub(crate) struct SelfTestArgs {
     pub(crate) command_timeout_secs: u64,
     #[arg(long)]
     pub(crate) json: bool,
+}
+
+// How much of each level `coverage`, `coverage-corpus` and `sustain` sample.
+//
+// Not a doc comment, like the comment of every other group in this file that
+// is flattened into a command: clap applies the doc comment of a flattened
+// group to the command as its description, where it replaces or stands in
+// for the command's own.
+#[derive(Debug, Clone, Copy, Args)]
+pub(crate) struct CoverageSamplingArgs {
+    #[arg(long, default_value_t = 64)]
+    pub(crate) max_frames_per_level: u64,
+    #[arg(long)]
+    pub(crate) full_frame_coverage: bool,
+    #[arg(long)]
+    pub(crate) max_levels: Option<u32>,
+    #[arg(long)]
+    pub(crate) max_level_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Args)]
@@ -527,7 +546,8 @@ pub(crate) struct DicomwebArgs {
     pub(crate) json: bool,
 }
 
-/// HTTP settings of DICOMweb requests.
+// HTTP settings of DICOMweb requests. Not a doc comment: see
+// `CoverageSamplingArgs`.
 #[derive(Debug, Clone, Args)]
 pub(crate) struct HttpArgs {
     /// Name of the environment variable that holds a bearer token; the token
@@ -570,11 +590,12 @@ fn validation_profile(value: &str) -> Result<wsi_dicom::ValidationProfile, Strin
         .map_err(|_| format!("unknown profile {value}; possible values: general, core"))
 }
 
-/// `--conventions` and `--fail-on-conventions`.
+// `--conventions` and `--fail-on-conventions`. Not a doc comment: see
+// `CoverageSamplingArgs`.
 #[derive(Debug, Clone, Default, Args)]
 pub(crate) struct ConventionArgs {
     /// Convention profiles to check as well, comma-separated or repeated:
-    /// wg26, ihe-dpia, ihe-dpia-draft, ihe-dpia-draft-jpeg, interop. They are
+    /// wg26, ihe-dpia, ihe-dpia-pyramid, ihe-dpia-jpeg, ihe-dpia-complete, interop. They are
     /// reported apart from the DICOM checks.
     #[arg(long, value_enum, value_delimiter = ',', value_name = "PROFILE")]
     pub(crate) conventions: Vec<wsi_dicom::ConventionProfile>,
@@ -591,7 +612,8 @@ impl ConventionArgs {
     }
 }
 
-/// `--optional` (the default) or `--required`.
+// `--optional` (the default) or `--required`. Not a doc comment: see
+// `CoverageSamplingArgs`.
 #[derive(Debug, Clone, Copy, Default, Args)]
 pub(crate) struct ConformanceArgs {
     /// Also cover the optional VL WSI modules and attributes (the default).

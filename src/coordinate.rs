@@ -52,15 +52,12 @@ impl InstanceCoordinate {
     }
 
     pub(crate) fn series_number(self) -> Result<u32, Error> {
-        let one_based = self
-            .series_idx
-            .checked_add(1)
+        u32::try_from(self.series_idx)
+            .ok()
+            .and_then(|zero_based| zero_based.checked_add(1))
             .ok_or_else(|| Error::Unsupported {
                 reason: "source series index exceeds DICOM series number range".into(),
-            })?;
-        u32::try_from(one_based).map_err(|_| Error::Unsupported {
-            reason: "source series index exceeds DICOM series number range".into(),
-        })
+            })
     }
 
     pub(crate) fn tile_request(self, col: i64, row: i64) -> TileRequest {
@@ -82,6 +79,18 @@ mod tests {
             coordinate.output_path(Path::new("out")),
             Path::new("out/scene-12-series-34-level-56-z78-c90-t12345.dcm")
         );
+    }
+
+    #[test]
+    fn series_number_is_one_based_and_bounded_by_the_u32_range() {
+        let at_series = |series_idx| InstanceCoordinate::new(0, series_idx, 0, 0, 0, 0);
+        assert_eq!(at_series(0).series_number().unwrap(), 1);
+        let last = usize::try_from(u32::MAX - 1).unwrap();
+        assert_eq!(at_series(last).series_number().unwrap(), u32::MAX);
+        for out_of_range in [last + 1, usize::MAX] {
+            let error = at_series(out_of_range).series_number().unwrap_err();
+            assert!(error.to_string().contains("series number range"));
+        }
     }
 
     #[test]

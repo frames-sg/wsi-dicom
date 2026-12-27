@@ -9,14 +9,10 @@ use super::j2k_policy::{
 #[cfg(all(feature = "metal", target_os = "macos"))]
 use super::jobs::{
     dicom_instance_job_frame_count, export_dicom_instance_job, export_dicom_instance_jobs_serial,
-    DicomExportInstanceJob,
+    instance_export_context, prepare_and_write_instances, DicomExportInstanceJob,
 };
 #[cfg(all(feature = "metal", target_os = "macos"))]
 use super::lossless_j2k_instance::prepare_lossless_j2k_instance;
-#[cfg(all(feature = "metal", target_os = "macos"))]
-use super::pending_instance::PendingLosslessInstance;
-#[cfg(all(feature = "metal", target_os = "macos"))]
-use super::InstanceExportContext;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 use crate::error::Error;
 #[cfg(all(feature = "metal", target_os = "macos"))]
@@ -150,16 +146,6 @@ pub(crate) fn export_dicom_instance_jobs_prefer_device_htj2k_hybrid_lanes(
     }
 
     let mut reports = std::thread::scope(|scope| -> Result<Vec<_>, Error> {
-        let (writer_tx, writer_rx) =
-            std::sync::mpsc::sync_channel::<(usize, PendingLosslessInstance)>(1);
-        let writer_handle = scope.spawn(move || {
-            let mut writer_reports = Vec::new();
-            for (ordinal, pending) in writer_rx {
-                writer_reports.push((ordinal, pending.finish()?));
-            }
-            Ok::<_, Error>(writer_reports)
-        });
-
         let cpu_handle = scope.spawn(|| {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(PREFER_DEVICE_HTJ2K_RPCL_CPU_LANE_THREADS)
@@ -179,33 +165,22 @@ pub(crate) fn export_dicom_instance_jobs_prefer_device_htj2k_hybrid_lanes(
             })
         });
 
-        for job in gpu_jobs {
-            let pending = prepare_lossless_j2k_instance(
-                slide,
-                request,
-                InstanceExportContext {
-                    options,
-                    metadata,
-                    identity,
-                    instance_number: job.instance_number,
-                    coordinate: job.coordinate,
-                    level: job.level,
-                    per_frame_plan: job.per_frame_plan.as_ref(),
-                },
-            )?;
-            writer_tx
-                .send((job.ordinal, pending))
-                .map_err(|_| Error::DicomWrite {
-                    path: request.output_dir.clone(),
-                    message: "DICOM writer lane stopped before receiving GPU instance".into(),
-                })?;
-        }
-        drop(writer_tx);
-
-        let mut lane_reports = writer_handle.join().map_err(|_| Error::DicomWrite {
-            path: request.output_dir.clone(),
-            message: "DICOM writer lane panicked".into(),
-        })??;
+        let mut lane_reports = prepare_and_write_instances(
+            gpu_jobs,
+            |job| {
+                let pending = prepare_lossless_j2k_instance(
+                    slide,
+                    request,
+                    instance_export_context(options, metadata, identity, job),
+                )?;
+                Ok((job.ordinal, pending))
+            },
+            |(ordinal, pending)| Ok((ordinal, pending.finish()?)),
+            || Error::DicomWrite {
+                path: request.output_dir.clone(),
+                message: "DICOM writer lane panicked".into(),
+            },
+        )?;
         let cpu_reports = cpu_handle.join().map_err(|_| Error::Encode {
             message: "DICOM CPU export lane panicked".into(),
         })??;

@@ -13,6 +13,49 @@ use crate::validation::RequirementDisposition::{
     self, Behavior, Checked, OutsideScope, Tables, Undecidable,
 };
 
+// The reasons that many statements share, each worded once.
+
+/// The MPEG-4 AVC/H.264 and HEVC/H.265 encodings (PS3.5 8.2.7 to 8.2.12 and
+/// A.4.6 to A.4.10).
+const NO_AVC_OR_HEVC: RequirementDisposition = OutsideScope(
+    "The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings",
+);
+/// What PS3.18 requires of a user agent.
+const USER_AGENT_REQUEST: RequirementDisposition = Behavior(
+    "Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns",
+);
+/// The Rendered MPR and 3D Volume resources (PS3.18 8.3.5.3).
+const NO_VOLUME_RENDERING: RequirementDisposition = OutsideScope(
+    "Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings",
+);
+/// What PS3.18 requires an origin server's Conformance Statement to document.
+const SERVER_CONFORMANCE_STATEMENT: RequirementDisposition =
+    Undecidable("Conformance Statement content is not part of an origin server's responses");
+/// The Notification resources (PS3.18 8.10).
+const NO_NOTIFICATIONS: RequirementDisposition = OutsideScope(
+    "Binds Notifications (8.10), which the Worklist Service uses and the DICOMweb checks do not cover",
+);
+/// The Image Type and Frame Type specializations of PS3.3 C.8.16.1.
+const ENHANCED_IMAGE_TYPE: RequirementDisposition = OutsideScope(
+    "C.8.16.1 specializes Image Type and Frame Type for Enhanced CT, MR, US and Photoacoustic images; VL WSI specializes them in C.8.12.4.1.1 (checked by intrinsic-wsi-dicom-wsi-image), and its Frame Type is a Shared Functional Group, so MIXED never arises",
+);
+/// Rendering through a Presentation State (PS3.18 8.3.5.1.6).
+const NO_PRESENTATION_STATE_RENDERING: RequirementDisposition = OutsideScope(
+    "Binds rendering through a Presentation State (8.3.5.1.6), which the DICOMweb checks do not request",
+);
+/// The File-set statements of PS3.10 Chapter 8, in the scope of an IOD.
+const FILE_SET_SCOPE: RequirementDisposition = OutsideScope(
+    "Binds a File-set and its DICOMDIR, not this IOD's objects; the File-set check holds every File-set of a validated directory to it in the file-set scope",
+);
+/// Attribute descriptions addressed to the people who read the Value.
+const CONVEYS_TO_READERS: RequirementDisposition = Behavior(
+    "Describes what the Attribute conveys to the people who read it; binds no encoded property",
+);
+/// The PS3.15 Annex E actions that keep or modify a Value of the original.
+const NEEDS_ORIGINAL_OBJECT: RequirementDisposition = Undecidable(
+    "Whether a Value was kept unchanged, or was modified, needs the object before de-identification, which the de-identified object does not hold",
+);
+
 impl Requirement {
     pub(super) const fn disposition(self) -> RequirementDisposition {
         match self {
@@ -27,7 +70,7 @@ impl Requirement {
             Ps5_7_1_3_527d85 => Checked("intrinsic-pixel-structure"),
             // Wrong implicit-VR lengths misframe later elements, usually failing parse; no specific length finding
             Ps5_7_1_3_db44fd => Checked("intrinsic-pixel-structure"),
-            // Mixed VR encoding misframes and fails parsing; invalid VR bytes silently become UN (explicit_le.rs:45)
+            // Mixed VR encoding misframes and fails parsing; invalid VR bytes silently become UN (dicom-encoding's ExplicitVRLittleEndianDecoder::decode_header)
             Ps5_7_1_77af7f => Checked("intrinsic-pixel-structure"),
             // Malformed element headers fail parsing, reported generically as an unreadable file
             Ps5_7_1_f793ac => Checked("intrinsic-pixel-structure"),
@@ -61,7 +104,7 @@ impl Requirement {
             Ps5_7_5_2_b8c23d => Checked("intrinsic-pixel-structure"),
             // Item Data Sets in another VR encoding misframe and fail parsing; generic finding
             Ps5_7_5_e1942b => Checked("intrinsic-pixel-structure"),
-            // Encapsulated Pixel Data without fragments rejected; Number of Frames > 0 required (line 150)
+            // Encapsulated Pixel Data without fragments rejected (frame_offsets_and_lengths in pixel_structure.rs); Number of Frames > 0 required (dicom_frame_count)
             Ps5_8_2_42fb24 => Checked("intrinsic-pixel-structure"),
             // Umbrella for Data Set encoding; only parser rejection enforces it; items classified separately
             Ps5_A_11_6a17ab => Checked("intrinsic-pixel-structure"),
@@ -87,15 +130,15 @@ impl Requirement {
             Ps10_7_1_2f09d3 => Checked("intrinsic-wsi-dicom-file-meta"),
             // Bytes 128-131 must equal "DICM"
             Ps10_7_1_607718 => Checked("intrinsic-wsi-dicom-file-meta"),
-            // Odd Value Lengths and wrong padding characters in File Meta flagged (file_meta.rs:124)
+            // Odd Value Lengths and wrong padding characters in File Meta flagged (check_encoded_group in file_meta.rs)
             Ps10_7_1_6b69cd => Checked("intrinsic-wsi-dicom-file-meta"),
             // Media Storage SOP Class must match SOP Class; full IOD checks run when meta declares WSI
             Ps10_7_1_7cdb3d => Checked("intrinsic-wsi-dicom-file-meta"),
-            // (0002,0102) without (0002,0100) flagged forbidden via Table 7.1-1 1C condition (engine.rs:168)
+            // (0002,0102) without (0002,0100) flagged forbidden via Table 7.1-1 1C condition (Walk::presence in engine.rs)
             Ps10_7_1_a0dff3 => Checked("intrinsic-wsi-dicom-file-meta"),
             // Preamble, DICM prefix, Group Length and Table 7.1-1 presence enforced
             Ps10_7_1_a2a04a => Checked("intrinsic-wsi-dicom-file-meta"),
-            // File Meta SOP Class/Instance UIDs compared to Data Set; DIMSE part out of scope. Also identity.rs:106
+            // File Meta SOP Class/Instance UIDs compared to Data Set; DIMSE part out of scope. Also validate_file_meta_identity in wsi_conformance/identity.rs
             Ps3_C_12_1_1_1_ac243d => Checked("intrinsic-wsi-dicom-file-meta"),
             // Raw group 0002 VRs checked against PS3.6; UN flagged as VR mismatch
             Ps5_6_2_2_78baa9 => Checked("intrinsic-wsi-dicom-file-meta"),
@@ -120,13 +163,13 @@ impl Requirement {
             // WSI forbids Pixel Representation 1 (enforced), so 2's complement samples cannot conformantly occur
             Ps5_8_1_1_c9d618 => Undecidable("For a declared signed field, High Bit defines the sign bit by interpretation; the bytes cannot reveal an intended different sign-bit position"),
             // Planar Configuration depends on the syntax and sample count
-            Ps5_8_2_10_06b5ac => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_10_06b5ac => NO_AVC_OR_HEVC,
             // The pixel sample representation is constrained by the IOD and syntax
-            Ps5_8_2_10_4bebe5 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_10_4bebe5 => NO_AVC_OR_HEVC,
             // Planar Configuration depends on the syntax and sample count
-            Ps5_8_2_11_d5254e => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_11_d5254e => NO_AVC_OR_HEVC,
             // The pixel sample representation is constrained by the IOD and syntax
-            Ps5_8_2_11_f04f36 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_11_f04f36 => NO_AVC_OR_HEVC,
             // Planar Configuration 0 enforced when Samples 3; forbidden when 1 (presence rule)
             Ps5_8_2_14_b2f50a => Checked("intrinsic-wsi-dicom-image-metadata"),
             // YBR_RCT for .201/.202/.203, YBR_ICT only .203, YBR_FULL_422 rejected; matches Table 8.2.14-1
@@ -146,16 +189,16 @@ impl Requirement {
             // Planar Configuration depends on the syntax and sample count
             Ps5_8_2_5_0943da => OutsideScope("Table 8.2.5-1 requires Planar Configuration to be absent for single-component MPEG2; its value 0 applies only to multi-component YBR_PARTIAL_420, which C.8.12.4.1.5 excludes from VL WSI"),
             // The pixel sample representation is constrained by the IOD and syntax
-            Ps5_8_2_7_3ffde9 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_7_3ffde9 => NO_AVC_OR_HEVC,
             // Planar Configuration depends on the syntax and sample count
-            Ps5_8_2_7_b89ecb => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_7_b89ecb => NO_AVC_OR_HEVC,
             // The pixel sample representation is constrained by the IOD and syntax
-            Ps5_8_2_8_6614d4 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_8_6614d4 => NO_AVC_OR_HEVC,
             // Planar Configuration depends on the syntax and sample count
-            Ps5_8_2_8_7f832e => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_8_7f832e => NO_AVC_OR_HEVC,
             // YBR_RCT/ICT rejected outside J2K/HTJ2K syntaxes; YBR_PARTIAL_420 rejected by WSI enumerations
             Ps5_8_2_8a024f => Checked("intrinsic-wsi-dicom-image-metadata"),
-            // Long/URN Code Value forbidden when Code Value present; short code requires Code Value (conditions.rs:70)
+            // Long/URN Code Value forbidden when Code Value present; short code requires Code Value (the Table 8.8-1a arms of conditions::evaluate)
             Ps3_8_1_1c95ed => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
             // Long Code Value required for non-URN code without Code Value; short Long values force Code Value
             Ps3_8_1_597bf2 => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
@@ -163,7 +206,7 @@ impl Requirement {
             Ps3_8_1_5e1957 => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
             // URN Code Value required/forbidden by URN detection; heuristic is urn: prefix or :// only
             Ps3_8_1_aeece1 => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
-            // Extension Creator UID 1C required when Extension Flag is Y (conditions.rs:106)
+            // Extension Creator UID 1C required when Extension Flag is Y (the ContextGroupLocalVersion_b3415f arm of conditions::evaluate, whose condition it shares)
             Ps3_8_7_2d698d => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
             // HL7 Structured Document Reference items include SOP Instance Reference Macro with Type 1 UIDs
             Ps3_C_12_1_1_6_0f08ec => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
@@ -171,9 +214,9 @@ impl Requirement {
             Ps3_C_1_2_3_a1fe07 => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
             // PALETTE COLOR (Icon items) requires R/G/B descriptors and data via presence condition
             Ps3_C_7_6_3_1_2_00abdd => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
-            // Planar Configuration forbidden when Samples per Pixel is 1 (engine.rs:168)
+            // Planar Configuration forbidden when Samples per Pixel is 1 (Walk::presence in engine.rs)
             Ps3_C_7_6_3_1_3_4a62de => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
-            // Planar Configuration required when Samples per Pixel > 1 (engine.rs:139)
+            // Planar Configuration required when Samples per Pixel > 1 (Walk::presence in engine.rs)
             Ps3_C_7_6_3_1_3_5d2797 => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
             // Type 1 attribute present without a Value flagged
             Ps5_7_4_1_1b4c29 => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
@@ -195,21 +238,21 @@ impl Requirement {
             Ps5_8_1_1_3229af => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
             // Decidable part: Pixel Data (Type 1C) presence enforced; image data hidden elsewhere undecidable; overlays not in IOD
             Ps5_8_1_80d60f => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
-            // Pixel Aspect Ratio forbidden when Pixel Spacing specified (conditions.rs:388); WSI always specifies it
-            Ps5_8_2_10_3d6c2c => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            // Pixel Aspect Ratio forbidden when Pixel Spacing specified (conditions.rs:388); WSI always specifies it
-            Ps5_8_2_11_d69e04 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            // Pixel Aspect Ratio forbidden when Pixel Spacing specified (conditions.rs:388); WSI always specifies it
+            // Pixel Aspect Ratio forbidden when Pixel Spacing specified (the PixelAspectRatio_6287c0 arm of conditions::evaluate); WSI always specifies it
+            Ps5_8_2_10_3d6c2c => NO_AVC_OR_HEVC,
+            // Pixel Aspect Ratio forbidden when Pixel Spacing specified (the PixelAspectRatio_6287c0 arm of conditions::evaluate); WSI always specifies it
+            Ps5_8_2_11_d69e04 => NO_AVC_OR_HEVC,
+            // Pixel Aspect Ratio forbidden when Pixel Spacing specified (the PixelAspectRatio_6287c0 arm of conditions::evaluate); WSI always specifies it
             Ps5_8_2_6_d4f25d => Checked("intrinsic-wsi-dicom-iod-attribute-presence"),
-            // Pixel Aspect Ratio forbidden when Pixel Spacing specified (conditions.rs:388); WSI always specifies it
-            Ps5_8_2_7_391ee8 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            // Pixel Aspect Ratio forbidden when Pixel Spacing specified (conditions.rs:388); WSI always specifies it
-            Ps5_8_2_8_302528 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            // C.8.12.4-1 IDENTITY-only enumeration applies to every PI; monochrome rule also checks (instance.rs:258)
+            // Pixel Aspect Ratio forbidden when Pixel Spacing specified (the PixelAspectRatio_6287c0 arm of conditions::evaluate); WSI always specifies it
+            Ps5_8_2_7_391ee8 => NO_AVC_OR_HEVC,
+            // Pixel Aspect Ratio forbidden when Pixel Spacing specified (the PixelAspectRatio_6287c0 arm of conditions::evaluate); WSI always specifies it
+            Ps5_8_2_8_302528 => NO_AVC_OR_HEVC,
+            // C.8.12.4-1 IDENTITY-only enumeration applies to every PI; monochrome rule also checks (validate_monochrome_rule in wsi_conformance/instance.rs)
             Ps3_C_7_9_PresentationLUTShape_92f0e9 => Checked("intrinsic-wsi-dicom-iod-enumerated-values"),
-            // Value 2 Enumerated PRIMARY; Frame Type same at tables.rs:2237
+            // Value 2 Enumerated PRIMARY; Frame Type same in T_C_8_12_9_1 of tables.rs
             Ps3_C_8_12_4_1_1_1befe3 => Checked("intrinsic-wsi-dicom-iod-enumerated-values"),
-            // Value 1 Enumerated ORIGINAL/DERIVED; Frame Type same at tables.rs:2237
+            // Value 1 Enumerated ORIGINAL/DERIVED; Frame Type same in T_C_8_12_9_1 of tables.rs
             Ps3_C_8_12_4_1_1_296245 => Checked("intrinsic-wsi-dicom-iod-enumerated-values"),
             // Multi-Resolution Pyramid Module forbidden unless Image Type Value 3 is VOLUME or THUMBNAIL
             Ps3_A_32_8_3_4f8395 => Tables,
@@ -219,13 +262,13 @@ impl Requirement {
             Ps3_A_32_8_4_706768 => Tables,
             // Enforced for standard WSI Functional Groups; private Functional Groups are not compared
             Ps3_C_7_6_16_1_1_e8853c => Checked("intrinsic-wsi-dicom-iod-modules"),
-            // Item counts from Attribute Descriptions enforced; presence by Type at engine.rs:139
+            // Item counts from Attribute Descriptions enforced; presence by Type in Walk::presence of engine.rs
             Ps5_7_4_6_048def => Checked("intrinsic-wsi-dicom-iod-sequence-items"),
             // Only CS syntax decidable; non-listed values are legal Defined Term extensions (PS3.5)
             Ps3_8_4_79bf54 => Checked("intrinsic-wsi-dicom-iod-value-format"),
             // Non-ASCII text without Specific Character Set flagged; default Latin-1 decode keeps bytes observable
-            Ps5_6_1_2_1_91c5aa => Checked("intrinsic-wsi-dicom-iod-value-format"),
-            // Only one trailing SPACE stripped; NUL or other padding fails repertoire/format checks; odd length flagged values.rs:116
+            Ps5_6_1_2_1_85ec30 => Checked("intrinsic-wsi-dicom-iod-value-format"),
+            // Only one trailing SPACE stripped; NUL or other padding fails repertoire/format checks; odd length flagged by ValueChecks::length in values.rs
             Ps5_6_1_2_3_51ae57 => Checked("intrinsic-wsi-dicom-iod-value-format"),
             // U+007F is a control character, rejected in text VRs; AE/CS/UR/numeric repertoires exclude it
             Ps5_6_1_2_3_a287c9 => Checked("intrinsic-wsi-dicom-iod-value-format"),
@@ -263,7 +306,7 @@ impl Requirement {
             Ps5_6_2_57497d => Checked("intrinsic-wsi-dicom-iod-value-format"),
             // DT month and day validated against the Gregorian calendar, including leap years
             Ps5_6_2_5b8243 => Checked("intrinsic-wsi-dicom-iod-value-format"),
-            // Odd UI length flagged values.rs:116; single NUL stripped, other padding fails UID syntax
+            // Odd UI length flagged by ValueChecks::length in values.rs; single NUL stripped, other padding fails UID syntax
             Ps5_6_2_5e4dd5 => Checked("intrinsic-wsi-dicom-iod-value-format"),
             // DT must start with four year digits
             Ps5_6_2_75c3d6 => Checked("intrinsic-wsi-dicom-iod-value-format"),
@@ -273,7 +316,7 @@ impl Requirement {
             Ps5_6_2_7e81a8 => Checked("intrinsic-wsi-dicom-iod-value-format"),
             // More than five components per component group rejected
             Ps5_6_2_80b965 => Checked("intrinsic-wsi-dicom-iod-value-format"),
-            // Odd length flagged values.rs:116; one NUL stripped, SPACE or extra NUL padding fails UID syntax
+            // Odd length flagged by ValueChecks::length in values.rs; one NUL stripped, SPACE or extra NUL padding fails UID syntax
             Ps5_6_2_82cca4 => Checked("intrinsic-wsi-dicom-iod-value-format"),
             // IS outside -2^31..2^31-1 rejected
             Ps5_6_2_b9e2da => Checked("intrinsic-wsi-dicom-iod-value-format"),
@@ -307,7 +350,7 @@ impl Requirement {
             Ps5_6_4_fde9f8 => Checked("intrinsic-wsi-dicom-iod-value-format"),
             // Values split on 5CH and formats checked per Value; wrong delimiters in free text undecidable
             Ps5_7_1_1_88ebbc => Checked("intrinsic-wsi-dicom-iod-value-format"),
-            // Value formats checked per VR; VM checked by iod-vr-vm at values.rs:85
+            // Value formats checked per VR; VM checked by iod-vr-vm in ValueChecks::element of values.rs
             Ps5_7_4_1_01939a => Checked("intrinsic-wsi-dicom-iod-value-format"),
             // VR/VM validity checked; whether a known Value was omitted is undecidable
             Ps5_7_4_3_0c7254 => Checked("intrinsic-wsi-dicom-iod-value-format"),
@@ -319,7 +362,7 @@ impl Requirement {
             Ps5_9_1_5dab00 => Checked("intrinsic-wsi-dicom-iod-value-format"),
             // Separators limited to '.'; any other character rejected
             Ps5_9_1_98ae51 => Checked("intrinsic-wsi-dicom-iod-value-format"),
-            // Odd UI length flagged (values.rs:116); one trailing NUL removed before the syntax check
+            // Odd UI length flagged (ValueChecks::length in values.rs); one trailing NUL removed before the syntax check
             Ps5_9_1_9be579 => Checked("intrinsic-wsi-dicom-iod-value-format"),
             // Empty components (leading, trailing or doubled periods) and non-digits rejected
             Ps5_9_1_e2c578 => Checked("intrinsic-wsi-dicom-iod-value-format"),
@@ -333,7 +376,7 @@ impl Requirement {
             Ps5_A_1_0482a6 => Checked("intrinsic-pixel-structure"),
             // Umbrella for per-VR encoding under Implicit VR; even-length rule enforced; items classified separately
             Ps5_A_1_0a4a49 => Checked("intrinsic-pixel-structure"),
-            // Umbrella for OB/OL/OV/OW; Value Length multiples enforced (values.rs:116-130); items separate
+            // Umbrella for OB/OL/OV/OW; Value Length multiples enforced (ValueChecks::length in values.rs); items separate
             Ps5_A_1_8481bf => Checked("intrinsic-pixel-structure"),
             // Standard Extended Modality/VOI LUT only; even length enforced; byte order undecidable
             Ps5_A_1_86c594 => Checked("intrinsic-pixel-structure"),
@@ -341,9 +384,9 @@ impl Requirement {
             Ps5_A_1_ea8197 => Checked("intrinsic-pixel-structure"),
             // PS3.6 VM 2 enforced; anatomical meaning of the two directions is undecidable
             Ps3_C_7_6_1_1_1_b53257 => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
-            // Parser splits on 5CH, so stray backslash becomes extra Value; VM-1 elements flagged; UR rejects values.rs:574
+            // Parser splits on 5CH, so stray backslash becomes extra Value; VM-1 elements flagged; UR rejects it in uri() of values.rs
             Ps5_6_1_2_3_5f1078 => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
-            // Explicit-VR Private Creators (gggg,0010-00FF) must be LO; UN flagged at values.rs:73
+            // Explicit-VR Private Creators (gggg,0010-00FF) must be LO; UN flagged by ValueChecks::element in values.rs
             Ps5_6_2_2_b4d2eb => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
             // UN on standard tags flagged in explicit VR; >65534 exemption missed (false positive); encoding history undecidable
             Ps5_6_2_2_b96c3e => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
@@ -351,7 +394,7 @@ impl Requirement {
             Ps5_6_2_5e8cdb => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
             // SH split on 5CH by parser; stray backslash appears as extra Value, flagged for VM-1 elements
             Ps5_6_2_7c3538 => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
-            // UR parsed as a single string, VM 1 by construction; backslash rejected by uri() values.rs:574
+            // UR parsed as a single string, VM 1 by construction; backslash rejected by uri() in values.rs
             Ps5_6_2_89a67a => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
             // These VRs parse as one Value (string or byte stream); VM 1 holds by construction
             Ps5_6_4_29bb04 => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
@@ -359,7 +402,7 @@ impl Requirement {
             Ps5_7_1_1_c8d4ce => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
             // Explicit VR checked against PS3.6 alternatives; implicit VR takes the dictionary VR
             Ps5_7_1_1_ca2b1d => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
-            // Explicit VR SQ mismatch flagged; parser re-types undefined-length non-SQ elements as SQ (read.rs:573)
+            // Explicit VR SQ mismatch flagged; parser re-types undefined-length non-SQ elements as SQ (dicom-parser's DataSetReader::next)
             Ps5_7_5_251684 => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
             // A Sequence element holds one Sequence by construction; VM 1 always
             Ps5_7_5_379e6d => Undecidable("SQ defines one Sequence Value regardless of its Item count; an intended different Value Multiplicity is not encoded"),
@@ -411,7 +454,7 @@ impl Requirement {
             Ps3_C_7_6_1_1_5_2_a81e8a => Checked("intrinsic-wsi-dicom-lossy-history"),
             // Lossy Transfer Syntax with 00 flagged; earlier lossy history under lossless syntax is undetectable
             Ps3_C_7_6_1_1_5_dfc992 => Checked("intrinsic-wsi-dicom-lossy-history"),
-            // UID syntax (identity.rs:208) and in-set UID collisions checked; global uniqueness undecidable
+            // UID syntax (specimen_identities in wsi_conformance/identity.rs) and in-set UID collisions checked; global uniqueness undecidable
             Ps3_C_7_6_22_1_2_464a33 => Checked("intrinsic-wsi-dicom-specimen-uid-set"),
             // Image Type Value 3 present and non-empty in every profile
             Ps3_C_7_6_1_1_2_ef6680 => Checked("intrinsic-wsi-dicom-wsi-image"),
@@ -475,6 +518,8 @@ impl Requirement {
             Ps5_9_5a69d2 => Checked("intrinsic-wsi-dicom-series-set"),
             // Instance Number shared outside one Concatenation within a Series fails
             Ps3_C_7_6_16_1_InstanceNumber_9d6547 => Checked("intrinsic-wsi-dicom-series-set"),
+            Ps3_C_7_6_16_2_2_4_c91551 => Checked("intrinsic-wsi-dicom-series-set"),
+            Ps3_C_7_6_16_1_TotalNumberOfFramesInConcatenation_ac8fab => Checked("intrinsic-wsi-dicom-attribute-relations"),
             // Concatenation members' Dimension Index Sequences compared by digest
             Ps3_C_7_6_16_2_2_4_241add => Checked("intrinsic-wsi-dicom-series-set"),
             // Concatenation members' Shared Functional Groups compared by digest
@@ -560,7 +605,7 @@ impl Requirement {
             // A caret-delimited Code Meaning is checked as a PN Value; caret-free names are LO
             Ps3_10_1_PersonIdentificationCodeSequence_7d0584 => Checked("intrinsic-wsi-dicom-attribute-relations"),
             // Numeric Value with more than one Value in a Measured Value Item fails
-            Ps3_10_2_NumericValue_728e74 => Checked("intrinsic-wsi-dicom-attribute-relations"),
+            Ps3_10_2_NumericValue_f571fd => Checked("intrinsic-wsi-dicom-attribute-relations"),
             // Floating Point Value VM differs from Numeric Value
             Ps3_10_2_FloatingPointValue_796684 => Checked("intrinsic-wsi-dicom-attribute-relations"),
             // Rational Numerator Value VM differs from Numeric Value
@@ -698,63 +743,63 @@ impl Requirement {
             // Video streams follow their Fragment and offset table rules, for every object
             Ps5_8_2_6_6b3ca2 => Checked("intrinsic-pixel-structure"),
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_7_e55180 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_7_e55180 => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_7_020679 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_7_020679 => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_7_53db66 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_7_53db66 => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_7_8993db => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_7_8993db => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_7_bb3858 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_7_bb3858 => NO_AVC_OR_HEVC,
             // The image-metadata check enforces the syntax-specific dimensions and declared frame-rate limits
-            Ps5_8_2_7_c328ad => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_7_c328ad => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_7_7c3a60 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_7_7c3a60 => NO_AVC_OR_HEVC,
             // Video streams follow their Fragment and offset table rules, for every object
-            Ps5_8_2_7_9565ae => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_7_9565ae => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_8_1d080a => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_8_1d080a => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_8_6f91d1 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_8_6f91d1 => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_8_8fdb21 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_8_8fdb21 => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_8_fedd49 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_8_fedd49 => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_8_1973b2 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_8_1973b2 => NO_AVC_OR_HEVC,
             // The image-metadata check enforces the syntax-specific dimensions and declared frame-rate limits
-            Ps5_8_2_8_7718ba => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_8_7718ba => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_8_bc3138 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_8_bc3138 => NO_AVC_OR_HEVC,
             // Video streams follow their Fragment and offset table rules, for every object
-            Ps5_8_2_8_e51cd9 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_8_e51cd9 => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_9_ff677c => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_9_ff677c => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_10_b7f63b => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_10_b7f63b => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_10_226719 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_10_226719 => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_10_bd5c63 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_10_bd5c63 => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_10_58520f => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_10_58520f => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_10_d25e20 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_10_d25e20 => NO_AVC_OR_HEVC,
             // The image-metadata check enforces the syntax-specific dimensions and declared frame-rate limits
-            Ps5_8_2_10_84b09e => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_10_84b09e => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_11_e52f4e => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_11_e52f4e => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_11_514e75 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_11_514e75 => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_11_9c3b42 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_11_9c3b42 => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_11_649e03 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_11_649e03 => NO_AVC_OR_HEVC,
             // The syntax-specific attributes are checked; color-only motion encodings have no conformant VL WSI form
-            Ps5_8_2_11_385c34 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_11_385c34 => NO_AVC_OR_HEVC,
             // The image-metadata check enforces the syntax-specific dimensions and declared frame-rate limits
-            Ps5_8_2_11_f9f4eb => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_11_f9f4eb => NO_AVC_OR_HEVC,
             // A Data Set not encoded in the declared syntax misframes and fails; trailing bytes fail
             Ps5_A_1_3fcdef => Checked("intrinsic-pixel-structure"),
             // A Data Set not encoded in the declared syntax misframes and fails; trailing bytes fail
@@ -1128,15 +1173,15 @@ impl Requirement {
             // ---- Bind IODs, encodings or contexts a VL WSI object cannot carry. ----
             Ps10_7_4_fb6b0c => OutsideScope("A Secure DICOM File is a CMS envelope (PS3.10 7.4), not a Part 10 file: it lacks the DICM prefix the validator reads files by, and the DICOM File it encapsulates is encrypted for recipients whose keys a validator does not hold"),
             Ps10_8_1_02c223 => OutsideScope("Binds how a Media Format (PS3.12) holds the File ID naming space; a file's bytes record no File ID or media structure"),
-            Ps10_8_1_1b75db => OutsideScope("Binds a File-set and its DICOMDIR, not this IOD's objects; the File-set check holds every File-set of a validated directory to it in the file-set scope"),
+            Ps10_8_1_1b75db => FILE_SET_SCOPE,
             Ps10_8_1_b3ba17 => OutsideScope("Binds the PS3.12 Media Format specifications themselves, not files or File-sets"),
-            Ps10_8_1_efcf92 => OutsideScope("Binds a File-set and its DICOMDIR, not this IOD's objects; the File-set check holds every File-set of a validated directory to it in the file-set scope"),
-            Ps10_8_6_0ebc18 => OutsideScope("Binds a File-set and its DICOMDIR, not this IOD's objects; the File-set check holds every File-set of a validated directory to it in the file-set scope"),
-            Ps10_8_6_572268 => OutsideScope("Binds a File-set and its DICOMDIR, not this IOD's objects; the File-set check holds every File-set of a validated directory to it in the file-set scope"),
-            Ps10_8_6_6f3918 => OutsideScope("Binds a File-set and its DICOMDIR, not this IOD's objects; the File-set check holds every File-set of a validated directory to it in the file-set scope"),
-            Ps10_8_6_cab9e6 => OutsideScope("Binds a File-set and its DICOMDIR, not this IOD's objects; the File-set check holds every File-set of a validated directory to it in the file-set scope"),
-            Ps10_8_6_cda158 => OutsideScope("Binds a File-set and its DICOMDIR, not this IOD's objects; the File-set check holds every File-set of a validated directory to it in the file-set scope"),
-            Ps10_8_6_f6c0f3 => OutsideScope("Binds a File-set and its DICOMDIR, not this IOD's objects; the File-set check holds every File-set of a validated directory to it in the file-set scope"),
+            Ps10_8_1_efcf92 => FILE_SET_SCOPE,
+            Ps10_8_6_0ebc18 => FILE_SET_SCOPE,
+            Ps10_8_6_572268 => FILE_SET_SCOPE,
+            Ps10_8_6_6f3918 => FILE_SET_SCOPE,
+            Ps10_8_6_cab9e6 => FILE_SET_SCOPE,
+            Ps10_8_6_cda158 => FILE_SET_SCOPE,
+            Ps10_8_6_f6c0f3 => FILE_SET_SCOPE,
             Ps10_8_968f45 => OutsideScope("Lead-in to the requirements on physical media and Media Formats (PS3.12); a file's bytes carry no medium"),
             Ps3_C_2_1_122fa1 => OutsideScope("C.2.1 Patient Relationship Module belongs to the normalized Patient IOD of PS3.4 Annex F; no composite VL WSI object carries it"),
             Ps3_C_2_3_1a990f => OutsideScope("C.2.3 Patient Demographic Module belongs to the normalized Patient IOD of PS3.4 Annex F; VL WSI patient data come from the C.7.1.1 rows the IOD tables check"),
@@ -1164,25 +1209,25 @@ impl Requirement {
             Ps3_C_7_6_3_1_2_5fa00b => OutsideScope("Native YBR_FULL_422 sample layout; VL WSI admits YBR_FULL_422 only in JPEG syntaxes, whose codestreams fix the layout (C.8.12.4.1.5, checked by intrinsic-wsi-dicom-image-metadata), and Icon Images are single-sample"),
             Ps3_C_7_6_3_1_2_7be829 => OutsideScope("YBR_PARTIAL_420 chroma siting; that Photometric Interpretation is excluded from VL WSI images (C.8.12.4.1.5) and Icon Images (C.7.6.1.1.6), and both exclusions are checked"),
             Ps3_C_7_6_3_1_3_f9dea3 => OutsideScope("Planar Configuration 1 layout; VL WSI enumerates Planar Configuration 0 (checked by intrinsic-wsi-dicom-image-metadata) and Icon Images carry none (checked by intrinsic-wsi-dicom-pixel-attributes)"),
-            Ps3_C_7_6_3_1_5_1d78b7 => OutsideScope("Applies only to the Segmentation IOD"),
+            Ps3_C_7_6_3_1_5_7e54e3 => OutsideScope("Applies only to the Segmentation IOD"),
             Ps3_C_7_6_3_1_5_7659ed => OutsideScope("Binds Palette Color Lookup Tables within the Color Palette IOD A.58; a VL WSI Optical Path palette has 16-bit entries (Table C.7-22a in an Image IOD, checked by intrinsic-wsi-dicom-pixel-attributes)"),
             Ps3_C_7_6_3_1_5_b1076b => OutsideScope("Alpha Palette Color Lookup Table Descriptor (0028,1104) belongs to the Enhanced Palette Color Lookup Table Module of presentation and blending IODs; no VL WSI Module or Macro includes it"),
             Ps3_C_7_9_1_a8a229 => OutsideScope("Binds Palette Color Lookup Table UID within the Color Palette IOD A.58; VL WSI includes no Palette Color Lookup Table Module"),
             Ps3_C_7_9_PresentationLUTShape_579186 => OutsideScope("INVERSE binds MONOCHROME1; VL WSI images are MONOCHROME2 or color, with Presentation LUT Shape IDENTITY for MONOCHROME2 (C.8.12.4, checked by intrinsic-wsi-dicom-monochrome-presentation)"),
             Ps3_C_8_12_2_1_1_4fc3ea => OutsideScope("Image Center Point Coordinates Sequence (Slide Coordinates Module) is not in WSI IOD"),
             Ps3_C_8_12_5_1_1_6f325a => OutsideScope("WSI always includes Multi-frame Functional Groups (M); condition targets other IODs"),
-            Ps3_C_8_16_1_1_3d5347 => OutsideScope("C.8.16.1 specializes Image Type and Frame Type for Enhanced CT, MR, US and Photoacoustic images; VL WSI specializes them in C.8.12.4.1.1 (checked by intrinsic-wsi-dicom-wsi-image), and its Frame Type is a Shared Functional Group, so MIXED never arises"),
-            Ps3_C_8_16_1_1_d275fb => OutsideScope("C.8.16.1 specializes Image Type and Frame Type for Enhanced CT, MR, US and Photoacoustic images; VL WSI specializes them in C.8.12.4.1.1 (checked by intrinsic-wsi-dicom-wsi-image), and its Frame Type is a Shared Functional Group, so MIXED never arises"),
-            Ps3_C_8_16_1_2_9cda19 => OutsideScope("C.8.16.1 specializes Image Type and Frame Type for Enhanced CT, MR, US and Photoacoustic images; VL WSI specializes them in C.8.12.4.1.1 (checked by intrinsic-wsi-dicom-wsi-image), and its Frame Type is a Shared Functional Group, so MIXED never arises"),
-            Ps3_C_8_16_1_2_d4b014 => OutsideScope("C.8.16.1 specializes Image Type and Frame Type for Enhanced CT, MR, US and Photoacoustic images; VL WSI specializes them in C.8.12.4.1.1 (checked by intrinsic-wsi-dicom-wsi-image), and its Frame Type is a Shared Functional Group, so MIXED never arises"),
+            Ps3_C_8_16_1_1_3d5347 => ENHANCED_IMAGE_TYPE,
+            Ps3_C_8_16_1_1_d275fb => ENHANCED_IMAGE_TYPE,
+            Ps3_C_8_16_1_2_9cda19 => ENHANCED_IMAGE_TYPE,
+            Ps3_C_8_16_1_2_d4b014 => ENHANCED_IMAGE_TYPE,
             Ps3_C_8_16_1_3_66c2ea => OutsideScope("C.8.16.1.3 binds CT/MR/US/PA Image Type; WSI defines its own in C.8.12.4.1.1"),
-            Ps3_C_8_16_1_3e29fe => OutsideScope("C.8.16.1 specializes Image Type and Frame Type for Enhanced CT, MR, US and Photoacoustic images; VL WSI specializes them in C.8.12.4.1.1 (checked by intrinsic-wsi-dicom-wsi-image), and its Frame Type is a Shared Functional Group, so MIXED never arises"),
-            Ps3_C_8_16_1_4_0067a1 => OutsideScope("C.8.16.1 specializes Image Type and Frame Type for Enhanced CT, MR, US and Photoacoustic images; VL WSI specializes them in C.8.12.4.1.1 (checked by intrinsic-wsi-dicom-wsi-image), and its Frame Type is a Shared Functional Group, so MIXED never arises"),
-            Ps3_C_8_16_1_4_2f3775 => OutsideScope("C.8.16.1 specializes Image Type and Frame Type for Enhanced CT, MR, US and Photoacoustic images; VL WSI specializes them in C.8.12.4.1.1 (checked by intrinsic-wsi-dicom-wsi-image), and its Frame Type is a Shared Functional Group, so MIXED never arises"),
-            Ps3_C_8_16_1_4_e1a716 => OutsideScope("C.8.16.1 specializes Image Type and Frame Type for Enhanced CT, MR, US and Photoacoustic images; VL WSI specializes them in C.8.12.4.1.1 (checked by intrinsic-wsi-dicom-wsi-image), and its Frame Type is a Shared Functional Group, so MIXED never arises"),
-            Ps3_C_8_16_1_4d8cea => OutsideScope("C.8.16.1 specializes Image Type and Frame Type for Enhanced CT, MR, US and Photoacoustic images; VL WSI specializes them in C.8.12.4.1.1 (checked by intrinsic-wsi-dicom-wsi-image), and its Frame Type is a Shared Functional Group, so MIXED never arises"),
-            Ps3_C_8_16_1_95e046 => OutsideScope("C.8.16.1 specializes Image Type and Frame Type for Enhanced CT, MR, US and Photoacoustic images; VL WSI specializes them in C.8.12.4.1.1 (checked by intrinsic-wsi-dicom-wsi-image), and its Frame Type is a Shared Functional Group, so MIXED never arises"),
-            Ps3_C_8_16_1_a44052 => OutsideScope("C.8.16.1 specializes Image Type and Frame Type for Enhanced CT, MR, US and Photoacoustic images; VL WSI specializes them in C.8.12.4.1.1 (checked by intrinsic-wsi-dicom-wsi-image), and its Frame Type is a Shared Functional Group, so MIXED never arises"),
+            Ps3_C_8_16_1_3e29fe => ENHANCED_IMAGE_TYPE,
+            Ps3_C_8_16_1_4_0067a1 => ENHANCED_IMAGE_TYPE,
+            Ps3_C_8_16_1_4_2f3775 => ENHANCED_IMAGE_TYPE,
+            Ps3_C_8_16_1_4_e1a716 => ENHANCED_IMAGE_TYPE,
+            Ps3_C_8_16_1_4d8cea => ENHANCED_IMAGE_TYPE,
+            Ps3_C_8_16_1_95e046 => ENHANCED_IMAGE_TYPE,
+            Ps3_C_8_16_1_a44052 => ENHANCED_IMAGE_TYPE,
             Ps3_C_8_16_2_1_3_2c806a => OutsideScope("Volume Based Calculation Technique (0008,9207) belongs to the Common CT/MR and Photoacoustic Image Description Macro, which no VL WSI Module or Functional Group includes"),
             Ps3_C_8_16_2_1_3_49f9d6 => OutsideScope("Volume Based Calculation Technique (0008,9207) belongs to the Common CT/MR and Photoacoustic Image Description Macro, which no VL WSI Module or Functional Group includes"),
             Ps3_C_8_30_3_1_4_6f526b => OutsideScope("Binds Corneal Topography Map data (C.8.30.3); no VL WSI Module carries corneal coordinates"),
@@ -1197,17 +1242,17 @@ impl Requirement {
             Ps5_8_1_2_3b62f6 => OutsideScope("Overlay Data bit packing; no Overlay Plane Module in VL WSI IOD"),
             Ps5_8_1_2_70a5ff => OutsideScope("Overlay Data frame concatenation (8.1.2); no Overlay Plane Module in VL WSI IOD"),
             Ps5_8_2_0fadc3 => OutsideScope("Float Pixel Data belongs to no VL WSI IOD module; only Pixel Data (7FE0,0010) carried"),
-            Ps5_8_2_10_17fcd6 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_10_64b5e7 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_10_7e5161 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_10_af1171 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_10_c1679c => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_11_455596 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_11_7456b1 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_11_84bfbd => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_11_a9912e => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_11_ce01f7 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_12_b38f9a => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_10_17fcd6 => NO_AVC_OR_HEVC,
+            Ps5_8_2_10_64b5e7 => NO_AVC_OR_HEVC,
+            Ps5_8_2_10_7e5161 => NO_AVC_OR_HEVC,
+            Ps5_8_2_10_af1171 => NO_AVC_OR_HEVC,
+            Ps5_8_2_10_c1679c => NO_AVC_OR_HEVC,
+            Ps5_8_2_11_455596 => NO_AVC_OR_HEVC,
+            Ps5_8_2_11_7456b1 => NO_AVC_OR_HEVC,
+            Ps5_8_2_11_84bfbd => NO_AVC_OR_HEVC,
+            Ps5_8_2_11_a9912e => NO_AVC_OR_HEVC,
+            Ps5_8_2_11_ce01f7 => NO_AVC_OR_HEVC,
+            Ps5_8_2_12_b38f9a => NO_AVC_OR_HEVC,
             Ps5_8_2_18602a => OutsideScope("Float Pixel Data (Floating Point Image Pixel Module) not in VL WSI IOD"),
             Ps5_8_2_4bcda5 => OutsideScope("Double Float Pixel Data (Double Floating Point Image Pixel Module) not in VL WSI IOD"),
             Ps5_8_2_5_5c5c79 => OutsideScope("Constrains the MPEG2 video bit stream; wsi-dicom validates pathology slides, not video, and holds an MPEG2 object only to its declared Pixel Data attributes and encapsulation"),
@@ -1216,19 +1261,19 @@ impl Requirement {
             Ps5_8_2_6_405812 => OutsideScope("Constrains the MPEG2 video bit stream; wsi-dicom validates pathology slides, not video, and holds an MPEG2 object only to its declared Pixel Data attributes and encapsulation"),
             Ps5_8_2_6_4d8fa8 => OutsideScope("Constrains the MPEG2 video bit stream; wsi-dicom validates pathology slides, not video, and holds an MPEG2 object only to its declared Pixel Data attributes and encapsulation"),
             Ps5_8_2_6_571188 => OutsideScope("Constrains the MPEG2 video bit stream; wsi-dicom validates pathology slides, not video, and holds an MPEG2 object only to its declared Pixel Data attributes and encapsulation"),
-            Ps5_8_2_7_3618e9 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_7_7773fd => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_7_7886b4 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_7_ce01ab => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_7_d08204 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_8_34a4e3 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_8_68acb5 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_8_7fe9c4 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_8_9d4541 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_8_d6c85e => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_9_a52046 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_9_b1098e => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_8_2_9_c7bb6c => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_8_2_7_3618e9 => NO_AVC_OR_HEVC,
+            Ps5_8_2_7_7773fd => NO_AVC_OR_HEVC,
+            Ps5_8_2_7_7886b4 => NO_AVC_OR_HEVC,
+            Ps5_8_2_7_ce01ab => NO_AVC_OR_HEVC,
+            Ps5_8_2_7_d08204 => NO_AVC_OR_HEVC,
+            Ps5_8_2_8_34a4e3 => NO_AVC_OR_HEVC,
+            Ps5_8_2_8_68acb5 => NO_AVC_OR_HEVC,
+            Ps5_8_2_8_7fe9c4 => NO_AVC_OR_HEVC,
+            Ps5_8_2_8_9d4541 => NO_AVC_OR_HEVC,
+            Ps5_8_2_8_d6c85e => NO_AVC_OR_HEVC,
+            Ps5_8_2_9_a52046 => NO_AVC_OR_HEVC,
+            Ps5_8_2_9_b1098e => NO_AVC_OR_HEVC,
+            Ps5_8_2_9_c7bb6c => NO_AVC_OR_HEVC,
             // Explicit VR Waveform Data is OB when Waveform Bits Allocated is 8
             Ps5_8_3_7a124d => Checked("intrinsic-wsi-dicom-encoding"),
             // Channel Minimum/Maximum and Waveform Padding Value share the Waveform Data VR
@@ -1248,24 +1293,24 @@ impl Requirement {
             Ps5_A_2_5cbc84 => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
             // Explicit VR Blending Lookup Table Data is OW, wherever a Standard Extended object carries it
             Ps5_A_2_e15d71 => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
-            Ps5_A_4_10_7a2eb4 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_A_4_10_7a2eb4 => NO_AVC_OR_HEVC,
             // Explicit VR Blending Lookup Table Data is OW, wherever a Standard Extended object carries it
             Ps5_A_4_3dedae => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
             Ps5_A_4_5_54be61 => Undecidable("Assigns the MPEG2 Transfer Syntax UIDs; an alternative UID identifies a different syntax, and the bytes cannot reveal an intended different UID assignment"),
-            Ps5_A_4_6_eaaff4 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_A_4_7_313c85 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_A_4_7_7502f5 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_A_4_7_9b3674 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_A_4_7_d07e3a => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_A_4_8_c22295 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
-            Ps5_A_4_9_85a504 => OutsideScope("The AVC/H.264 and HEVC/H.265 formats require three samples and YBR_PARTIAL_420 (PS3.5 8.2.7-8.2.11); VL WSI excludes YBR_PARTIAL_420 (PS3.3 C.8.12.4.1.5), so no conformant VL WSI uses these encodings"),
+            Ps5_A_4_6_eaaff4 => NO_AVC_OR_HEVC,
+            Ps5_A_4_7_313c85 => NO_AVC_OR_HEVC,
+            Ps5_A_4_7_7502f5 => NO_AVC_OR_HEVC,
+            Ps5_A_4_7_9b3674 => NO_AVC_OR_HEVC,
+            Ps5_A_4_7_d07e3a => NO_AVC_OR_HEVC,
+            Ps5_A_4_8_c22295 => NO_AVC_OR_HEVC,
+            Ps5_A_4_9_85a504 => NO_AVC_OR_HEVC,
             // Explicit VR Track Point Index List is OL, wherever a Standard Extended object carries it
             Ps5_A_4_cd73d1 => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
             Ps5_A_4_cfe2f9 => Undecidable("The byte order of Waveform Data samples is not observable: their bytes read as some valid Little Endian sample. The VR the Explicit VR field gives is checked by intrinsic-wsi-dicom-encoding (PS3.5 8.3)"),
             Ps5_A_8_68d505 => OutsideScope("Constrains a SMPTE ST 2110-20 Transfer Syntax, which describes a DICOM-RTV Video Flow (PS3.22) sent outside any Part 10 file; the pixel encoding it requires is the Flow's, not that of a Part 10 Pixel Data Value"),
             Ps5_A_8_ae75ef => OutsideScope("Constrains a SMPTE ST 2110-20 Transfer Syntax, which describes a DICOM-RTV Video Flow (PS3.22) sent outside any Part 10 file; the pixel encoding it requires is the Flow's, not that of a Part 10 Pixel Data Value"),
             Ps5_A_9_988e06 => OutsideScope("Constrains a SMPTE ST 2110-20 Transfer Syntax, which describes a DICOM-RTV Video Flow (PS3.22) sent outside any Part 10 file; the pixel encoding it requires is the Flow's, not that of a Part 10 Pixel Data Value"),
-            Ps10_8_5_e938f0 => OutsideScope("Binds a File-set and its DICOMDIR, not this IOD's objects; the File-set check holds every File-set of a validated directory to it in the file-set scope"),
+            Ps10_8_5_e938f0 => FILE_SET_SCOPE,
             // Color Space checked against the primaries of the ICC Profile beside it in every Item, the Icon Image included; the top level carries neither beside the Optical Path Sequence
             Ps3_C_7_11c_ColorSpace_763a29 => Checked("intrinsic-wsi-dicom-attribute-relations"),
             // ---- Bind applications or processes, not the encoded objects. ----
@@ -1506,6 +1551,8 @@ impl Requirement {
             Ps3_C_7_9_0dab54 => Checked("intrinsic-wsi-dicom-segmentation"),
             Ps3_C_7_9_1df529 => OutsideScope("Binds Presentation State IODs"),
             Ps3_C_7_9_a0e419 => OutsideScope("Binds the Color Palette IOD (A.58)"),
+            Ps3_10_33_1_ConceptualVolumeConstituentIndex_da0275 => Checked("intrinsic-wsi-dicom-segmentation"),
+            Ps3_10_33_1_ReferencedSegmentReferenceIndex_569ebb => Undecidable("The Direct Segment Reference Sequence is in a referenced RT Segment Annotation Instance outside the pathology-slide IODs"),
             // Native BINARY Pixel Data length is the bits of every Frame packed 8 to a byte, padded once
             Ps3_C_8_20_2_1_672661 => Checked("intrinsic-wsi-dicom-segmentation"),
             // A Segmentation not 01 whose source image in the set is 01 fails
@@ -1573,7 +1620,7 @@ impl Requirement {
             // ---- PS3.15 Annex E Attribute Confidentiality Profiles (every pathology-slide IOD). ----
             // X actions leave the Attribute absent and Z and D ones replace it; a replaced Value's origin is not encoded
             Ps15_E_1_1_3479d4 => Checked("intrinsic-wsi-dicom-deidentification"),
-            Ps15_E_1_1_81c445 => Undecidable("Whether a Value was kept unchanged, or was modified, needs the object before de-identification, which the de-identified object does not hold"),
+            Ps15_E_1_1_81c445 => NEEDS_ORIGINAL_OBJECT,
             Ps15_E_1_1_9e2599 => Checked("intrinsic-wsi-dicom-deidentification"),
             Ps15_E_1_1_d220db => Checked("intrinsic-wsi-dicom-deidentification"),
             Ps15_E_1_1_097048 => Checked("intrinsic-wsi-dicom-deidentification"),
@@ -1602,22 +1649,22 @@ impl Requirement {
             Ps15_E_3_4_4c3e71 => Checked("intrinsic-wsi-dicom-deidentification"),
             Ps15_E_3_5_058346 => Undecidable("The values the Profile removed are no longer in the object, so what remains cannot be compared with them"),
             Ps15_E_3_5_fb5a06 => Undecidable("Conformance Statement content is not in the file"),
-            Ps15_E_3_6_63c876 => Undecidable("Whether a Value was kept unchanged, or was modified, needs the object before de-identification, which the de-identified object does not hold"),
+            Ps15_E_3_6_63c876 => NEEDS_ORIGINAL_OBJECT,
             Ps15_E_3_6_cce630 => Checked("intrinsic-wsi-dicom-deidentification"),
-            Ps15_E_3_6_d4c37e => Undecidable("Whether a Value was kept unchanged, or was modified, needs the object before de-identification, which the de-identified object does not hold"),
-            Ps15_E_3_6_c42405 => Undecidable("Whether a Value was kept unchanged, or was modified, needs the object before de-identification, which the de-identified object does not hold"),
+            Ps15_E_3_6_d4c37e => NEEDS_ORIGINAL_OBJECT,
+            Ps15_E_3_6_c42405 => NEEDS_ORIGINAL_OBJECT,
             Ps15_E_3_6_6c1923 => Checked("intrinsic-wsi-dicom-deidentification"),
             Ps15_E_3_6_4c36ce => Undecidable("Conformance Statement content is not in the file"),
-            Ps15_E_3_7_db14da => Undecidable("Whether a Value was kept unchanged, or was modified, needs the object before de-identification, which the de-identified object does not hold"),
+            Ps15_E_3_7_db14da => NEEDS_ORIGINAL_OBJECT,
             Ps15_E_3_7_e380ce => Undecidable("Conformance Statement content is not in the file"),
-            Ps15_E_3_8_557d78 => Undecidable("Whether a Value was kept unchanged, or was modified, needs the object before de-identification, which the de-identified object does not hold"),
-            Ps15_E_3_9_8d9d37 => Undecidable("Whether a Value was kept unchanged, or was modified, needs the object before de-identification, which the de-identified object does not hold"),
+            Ps15_E_3_8_557d78 => NEEDS_ORIGINAL_OBJECT,
+            Ps15_E_3_9_8d9d37 => NEEDS_ORIGINAL_OBJECT,
             // Private Data Element Characteristics Sequence (0008,0300) records which Private blocks are safe
             Ps15_E_3_10_d4f53a => Checked("intrinsic-wsi-dicom-deidentification"),
             Ps15_E_3_10_c41c02 => Checked("intrinsic-wsi-dicom-deidentification"),
             Ps15_E_3_10_813a17 => Checked("intrinsic-wsi-dicom-deidentification"),
             Ps15_E_3_10_4b1adf => Undecidable("Conformance Statement content is not in the file"),
-            Ps15_E_3_11_ad484b => Undecidable("Whether a Value was kept unchanged, or was modified, needs the object before de-identification, which the de-identified object does not hold"),
+            Ps15_E_3_11_ad484b => NEEDS_ORIGINAL_OBJECT,
             // ---- PS3.3 Annex F Basic Directory IOD and the Macros its Directory Record keys include (file-set). ----
             Ps3_C_18_6_0d9ea4 => Checked("intrinsic-wsi-dicom-structured-report"),
             Ps3_C_18_6_c2d2c9 => Checked("intrinsic-wsi-dicom-structured-report"),
@@ -1748,51 +1795,51 @@ impl Requirement {
             // ---- PS3.18 DICOMweb origin servers and the DICOM JSON Model ("dicomweb" scope). ----
             Ps18_6_d91688 => Behavior("States conformance as following the mandatory sections, each of whose sentences is a statement of its own"),
             Ps18_6_63e622 => OutsideScope("Defers to the other Parts: the retrieved Instances and Metadata are held to them by the file checks, whose statements are catalogued in the IOD scopes"),
-            Ps18_6_a4ac92 => Undecidable("Conformance Statement content is not part of an origin server's responses"),
-            Ps18_6_c5fe84 => Undecidable("Conformance Statement content is not part of an origin server's responses"),
+            Ps18_6_a4ac92 => SERVER_CONFORMANCE_STATEMENT,
+            Ps18_6_c5fe84 => SERVER_CONFORMANCE_STATEMENT,
             Ps18_8_57a047 => Behavior("Lead-in to Section 8, whose sentences are statements of their own"),
             Ps18_8_1_2_2f06d1 => Checked("dicomweb-response-messages"),
             Ps18_8_1_2_1_b2a834 => Checked("dicomweb-response-messages"),
-            Ps18_8_3_9b50d1 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_e050ee => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_3_9b50d1 => USER_AGENT_REQUEST,
+            Ps18_8_3_e050ee => USER_AGENT_REQUEST,
             Ps18_8_3_a6dc97 => Undecidable("Which Query Parameters an origin server defines or extends is recorded only in its Conformance Statement"),
             Ps18_8_3_e6a7e1 => Checked("dicomweb-search-parameters"),
             Ps18_8_3_b43156 => Checked("dicomweb-search-parameters"),
             Ps18_8_3_83893d => Checked("dicomweb-search-parameters"),
-            Ps18_8_3_1_25887b => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_1_29ec53 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_1_709662 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_1_bfb069 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_1_1af926 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_1_364bab => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_1_1_176962 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_3_1_25887b => USER_AGENT_REQUEST,
+            Ps18_8_3_1_29ec53 => USER_AGENT_REQUEST,
+            Ps18_8_3_1_709662 => USER_AGENT_REQUEST,
+            Ps18_8_3_1_bfb069 => USER_AGENT_REQUEST,
+            Ps18_8_3_1_1af926 => USER_AGENT_REQUEST,
+            Ps18_8_3_1_364bab => USER_AGENT_REQUEST,
+            Ps18_8_3_1_1_176962 => USER_AGENT_REQUEST,
             Ps18_8_3_2_9b4ce6 => Behavior("Introduces the usage columns of the Query Parameter tables, whose requirements are the Services' statements"),
-            Ps18_8_3_3_1_bfdd64 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_3_1_2ce95e => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_3_3_1_bfdd64 => USER_AGENT_REQUEST,
+            Ps18_8_3_3_1_2ce95e => USER_AGENT_REQUEST,
             Ps18_8_3_3_1_f66157 => Checked("dicomweb-accept-negotiation"),
             Ps18_8_3_3_1_02034f => Checked("dicomweb-accept-negotiation"),
-            Ps18_8_3_3_1_678a8f => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_3_3_1_678a8f => USER_AGENT_REQUEST,
             Ps18_8_3_3_1_5471db => Checked("dicomweb-accept-negotiation"),
-            Ps18_8_3_3_2_d188ed => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_3_3_2_d188ed => USER_AGENT_REQUEST,
             Ps18_8_3_3_2_f5a10c => Checked("dicomweb-character-sets"),
             Ps18_8_3_4_004aab => Checked("dicomweb-search-matching-parameters"),
-            Ps18_8_3_4_1_96ce71 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_4_1_19e123 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_4_1_e6719a => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_4_1_99a9b1 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_4_1_90ad2e => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_4_1_f1c09e => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_4_1_cd456c => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_4_1_0f2b63 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_4_1_659035 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_3_4_1_96ce71 => USER_AGENT_REQUEST,
+            Ps18_8_3_4_1_19e123 => USER_AGENT_REQUEST,
+            Ps18_8_3_4_1_e6719a => USER_AGENT_REQUEST,
+            Ps18_8_3_4_1_99a9b1 => USER_AGENT_REQUEST,
+            Ps18_8_3_4_1_90ad2e => USER_AGENT_REQUEST,
+            Ps18_8_3_4_1_f1c09e => USER_AGENT_REQUEST,
+            Ps18_8_3_4_1_cd456c => USER_AGENT_REQUEST,
+            Ps18_8_3_4_1_0f2b63 => USER_AGENT_REQUEST,
+            Ps18_8_3_4_1_659035 => USER_AGENT_REQUEST,
             Ps18_8_3_4_1_1_65511e => Checked("dicomweb-search-matching"),
             Ps18_8_3_4_1_1_2ddb8d => Checked("dicomweb-search-matching"),
             Ps18_8_3_4_2_0dc70f => Checked("dicomweb-search-matching-parameters"),
             Ps18_8_3_4_2_99a62c => Checked("dicomweb-search-matching-parameters"),
             Ps18_8_3_4_2_6532de => Checked("dicomweb-search-matching-parameters"),
             Ps18_8_3_4_2_974cbd => Checked("dicomweb-search-matching-parameters"),
-            Ps18_8_3_4_3_3b16a0 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_4_3_449008 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_3_4_3_3b16a0 => USER_AGENT_REQUEST,
+            Ps18_8_3_4_3_449008 => USER_AGENT_REQUEST,
             Ps18_8_3_4_4_535c8f => Checked("dicomweb-search-paging"),
             Ps18_8_3_4_4_57201f => Checked("dicomweb-search-paging"),
             Ps18_8_3_4_4_1_bc96f3 => Checked("dicomweb-search-paging"),
@@ -1814,24 +1861,24 @@ impl Requirement {
             Ps18_8_3_5_1_1_88319d => Undecidable("Whether a rendered image is annotated with patient information is a judgment of its burned-in pixels"),
             Ps18_8_3_5_1_1_25f294 => Undecidable("Whether a rendered image is annotated with information about the procedure is a judgment of its burned-in pixels"),
             Ps18_8_3_5_1_1_6631f6 => Undecidable("Whether a rendered image carries annotations is a judgment of its pixels"),
-            Ps18_8_3_5_1_1_bebf80 => Undecidable("Conformance Statement content is not part of an origin server's responses"),
+            Ps18_8_3_5_1_1_bebf80 => SERVER_CONFORMANCE_STATEMENT,
             Ps18_8_3_5_1_1_f144a7 => Checked("dicomweb-rendered-parameters"),
             Ps18_8_3_5_1_1_f0beb3 => Checked("dicomweb-rendered-parameters"),
             Ps18_8_3_5_1_1_3e159b => Checked("dicomweb-rendered-parameters"),
             Ps18_8_3_5_1_2_2de2b0 => Checked("dicomweb-rendered-parameters"),
-            Ps18_8_3_5_1_2_b4e81b => Undecidable("Conformance Statement content is not part of an origin server's responses"),
+            Ps18_8_3_5_1_2_b4e81b => SERVER_CONFORMANCE_STATEMENT,
             Ps18_8_3_5_1_3_03151c => Checked("dicomweb-rendered-parameters"),
             Ps18_8_3_5_1_3_4d74be => Checked("dicomweb-retrieve-rendered"),
             Ps18_8_3_5_1_3_27beb9 => Checked("dicomweb-rendered-parameters"),
-            Ps18_8_3_5_1_3_f3ea9d => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_5_1_3_e4ca74 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_3_5_1_3_f3ea9d => USER_AGENT_REQUEST,
+            Ps18_8_3_5_1_3_e4ca74 => USER_AGENT_REQUEST,
             Ps18_8_3_5_1_3_097d44 => Checked("dicomweb-retrieve-rendered"),
             Ps18_8_3_5_1_3_32815d => Checked("dicomweb-retrieve-rendered"),
             Ps18_8_3_5_1_3_4361fc => Checked("dicomweb-rendered-parameters"),
-            Ps18_8_3_5_1_4_4b96ca => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_3_5_1_4_4b96ca => USER_AGENT_REQUEST,
             Ps18_8_3_5_1_4_ffbc37 => Checked("dicomweb-rendered-parameters"),
-            Ps18_8_3_5_1_4_1e699e => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_5_1_4_b22e5b => OutsideScope("Binds rendering through a Presentation State (8.3.5.1.6), which the DICOMweb checks do not request"),
+            Ps18_8_3_5_1_4_1e699e => USER_AGENT_REQUEST,
+            Ps18_8_3_5_1_4_b22e5b => NO_PRESENTATION_STATE_RENDERING,
             Ps18_8_3_5_1_5_de2c1f => Checked("dicomweb-rendered-parameters"),
             Ps18_8_3_5_1_5_22e85a => Checked("dicomweb-rendered-parameters"),
             Ps18_8_3_5_1_5_ef6e16 => Checked("dicomweb-rendered-parameters"),
@@ -1840,48 +1887,48 @@ impl Requirement {
             Ps18_8_3_5_1_5_acc817 => Checked("dicomweb-rendered-parameters"),
             Ps18_8_3_5_1_5_3831ed => Checked("dicomweb-rendered-parameters"),
             Ps18_8_3_5_1_5_349394 => OutsideScope("Binds Rendered Media Types that do not embed ICC Profiles; the iccprofile requests are of image/jpeg, which embeds them in APP2 segments"),
-            Ps18_8_3_5_1_6_19bd1d => OutsideScope("Binds rendering through a Presentation State (8.3.5.1.6), which the DICOMweb checks do not request"),
-            Ps18_8_3_5_1_6_b27329 => OutsideScope("Binds rendering through a Presentation State (8.3.5.1.6), which the DICOMweb checks do not request"),
-            Ps18_8_3_5_1_6_f98680 => OutsideScope("Binds rendering through a Presentation State (8.3.5.1.6), which the DICOMweb checks do not request"),
-            Ps18_8_3_5_1_6_002d1a => OutsideScope("Binds rendering through a Presentation State (8.3.5.1.6), which the DICOMweb checks do not request"),
-            Ps18_8_3_5_1_6_57e951 => OutsideScope("Binds rendering through a Presentation State (8.3.5.1.6), which the DICOMweb checks do not request"),
-            Ps18_8_3_5_1_6_bc7191 => OutsideScope("Binds rendering through a Presentation State (8.3.5.1.6), which the DICOMweb checks do not request"),
-            Ps18_8_3_5_1_6_34f954 => OutsideScope("Binds rendering through a Presentation State (8.3.5.1.6), which the DICOMweb checks do not request"),
-            Ps18_8_3_5_1_6_b3c82d => OutsideScope("Binds rendering through a Presentation State (8.3.5.1.6), which the DICOMweb checks do not request"),
-            Ps18_8_3_5_1_6_8680aa => OutsideScope("Binds rendering through a Presentation State (8.3.5.1.6), which the DICOMweb checks do not request"),
-            Ps18_8_3_5_3_1da87b => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_6d180c => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_1_effae8 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_1_701b2e => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_1_ec6f09 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_1_70bdbc => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_2_3cd7db => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_2_44db1a => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_2_8b972f => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_3_8db39b => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_4_37219e => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_4_e99a2c => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_4_70f383 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_5_f6469f => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_6_9e8a7f => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_7_6b200e => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_8_4d60bb => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_9_114552 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_9_a3ae43 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_9_22e88e => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_10_782fd7 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_10_651130 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_10_097876 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_10_c9e8b0 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_11_26ebb7 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_11_215ece => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_12_cede21 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_13_5db0db => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_13_5a0f6a => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_13_abcde0 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_3_5_3_13_fa0104 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_8_4_1_35dcfd => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_4_1_1_5522f3 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_3_5_1_6_19bd1d => NO_PRESENTATION_STATE_RENDERING,
+            Ps18_8_3_5_1_6_b27329 => NO_PRESENTATION_STATE_RENDERING,
+            Ps18_8_3_5_1_6_f98680 => NO_PRESENTATION_STATE_RENDERING,
+            Ps18_8_3_5_1_6_002d1a => NO_PRESENTATION_STATE_RENDERING,
+            Ps18_8_3_5_1_6_57e951 => NO_PRESENTATION_STATE_RENDERING,
+            Ps18_8_3_5_1_6_bc7191 => NO_PRESENTATION_STATE_RENDERING,
+            Ps18_8_3_5_1_6_34f954 => NO_PRESENTATION_STATE_RENDERING,
+            Ps18_8_3_5_1_6_b3c82d => NO_PRESENTATION_STATE_RENDERING,
+            Ps18_8_3_5_1_6_8680aa => NO_PRESENTATION_STATE_RENDERING,
+            Ps18_8_3_5_3_1da87b => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_6d180c => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_1_effae8 => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_1_701b2e => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_1_ec6f09 => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_1_70bdbc => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_2_3cd7db => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_2_44db1a => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_2_8b972f => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_3_8db39b => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_4_37219e => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_4_e99a2c => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_4_70f383 => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_5_f6469f => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_6_9e8a7f => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_7_6b200e => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_8_4d60bb => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_9_114552 => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_9_a3ae43 => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_9_22e88e => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_10_782fd7 => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_10_651130 => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_10_097876 => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_10_c9e8b0 => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_11_26ebb7 => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_11_215ece => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_12_cede21 => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_13_5db0db => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_13_5a0f6a => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_13_abcde0 => NO_VOLUME_RENDERING,
+            Ps18_8_3_5_3_13_fa0104 => NO_VOLUME_RENDERING,
+            Ps18_8_4_1_35dcfd => USER_AGENT_REQUEST,
+            Ps18_8_4_1_1_5522f3 => USER_AGENT_REQUEST,
             Ps18_8_4_2_c379f4 => Behavior("Introduces Table 8.4.2-1, whose rows are statements of their own"),
             Ps18_8_4_2_4547a2 => Checked("dicomweb-payload-headers"),
             Ps18_8_4_2_00363a => Undecidable("A transfer coding or content coding of a payload shows only in the Header Field this row requires"),
@@ -1891,7 +1938,7 @@ impl Requirement {
             Ps18_8_4_3_d18d5e => Checked("dicomweb-payload-headers"),
             Ps18_8_4_3_36d7ba => Checked("dicomweb-payload-headers"),
             Ps18_8_4_3_9f15c9 => Undecidable("A transfer coding or content coding of a payload shows only in the Header Field this row requires"),
-            Ps18_8_5_c46151 => Checked("dicomweb-error-responses"),
+            Ps18_8_5_323d05 => Checked("dicomweb-error-responses"),
             Ps18_8_5_33d660 => Undecidable("Whether a resource was deleted is known only to the origin server"),
             Ps18_8_5_4d465c => Checked("dicomweb-error-responses"),
             Ps18_8_5_5238e7 => Undecidable("Whether a failure is a SOP Class Not Supported error is known only to the origin server; a Store answers that condition with 409 (Table 10.5.3-1)"),
@@ -1899,9 +1946,9 @@ impl Requirement {
             Ps18_8_6_f9a38b => Checked("dicomweb-payload-headers"),
             Ps18_8_6_d75753 => Undecidable("A transfer coding or content coding of a payload shows only in the Header Field this row requires"),
             Ps18_8_6_594d78 => Checked("dicomweb-payload-headers"),
-            Ps18_8_6_779724 => Checked("dicomweb-payload-headers"),
+            Ps18_8_6_82b45f => Checked("dicomweb-payload-headers"),
             Ps18_8_6_1_1_1b7688 => Checked("dicomweb-retrieve-rendered"),
-            Ps18_8_6_1_1_6ca86c => Checked("dicomweb-range-requests"),
+            Ps18_8_6_1_1_fb2f84 => Checked("dicomweb-range-requests"),
             Ps18_8_6_1_2_a37638 => Checked("dicomweb-retrieve-frames"),
             Ps18_8_6_1_2_831ad9 => Checked("dicomweb-retrieve-frames"),
             Ps18_8_6_1_2_0641f0 => Checked("dicomweb-retrieve-frames"),
@@ -1923,22 +1970,22 @@ impl Requirement {
             Ps18_8_7_3_5_2_5f0eab => Checked("dicomweb-retrieve-frames-uncompressed"),
             Ps18_8_7_3_5_2_c627c4 => Checked("dicomweb-retrieve-frames"),
             Ps18_8_7_3_5_2_4e68e5 => Checked("dicomweb-retrieve-instance"),
-            Ps18_8_7_3_5_2_26061c => Undecidable("Conformance Statement content is not part of an origin server's responses"),
-            Ps18_8_7_3_5_2_0a2ea1 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_7_3_5_3_fd72cc => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_7_3_5_2_26061c => SERVER_CONFORMANCE_STATEMENT,
+            Ps18_8_7_3_5_2_0a2ea1 => USER_AGENT_REQUEST,
+            Ps18_8_7_3_5_3_fd72cc => USER_AGENT_REQUEST,
             Ps18_8_7_4_9908e2 => Checked("dicomweb-retrieve-rendered"),
             Ps18_8_7_4_203a41 => Checked("dicomweb-retrieve-rendered"),
             Ps18_8_7_4_cb1519 => Checked("dicomweb-retrieve-rendered"),
-            Ps18_8_7_4_a53bbc => Undecidable("Conformance Statement content is not part of an origin server's responses"),
-            Ps18_8_7_5_cefa65 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_7_4_a53bbc => SERVER_CONFORMANCE_STATEMENT,
+            Ps18_8_7_5_cefa65 => USER_AGENT_REQUEST,
             Ps18_8_7_5_6c4207 => Checked("dicomweb-accept-required"),
-            Ps18_8_7_5_022dcf => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_7_5_022dcf => USER_AGENT_REQUEST,
             Ps18_8_7_5_8edd5d => Checked("dicomweb-accept-negotiation"),
-            Ps18_8_7_7_4cbea7 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_7_7_2b0224 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_7_7_4cbea7 => USER_AGENT_REQUEST,
+            Ps18_8_7_7_2b0224 => USER_AGENT_REQUEST,
             Ps18_8_7_7_3bc9f7 => Checked("dicomweb-accept-required"),
             Ps18_8_7_7_f85808 => Checked("dicomweb-accept-negotiation"),
-            Ps18_8_7_8_1_15cea2 => Checked("dicomweb-accept-negotiation"),
+            Ps18_8_7_8_1_7ef2d1 => Checked("dicomweb-accept-negotiation"),
             Ps18_8_7_8_1_400d8d => Behavior("Leaves a tie to the origin server; any choice conforms"),
             Ps18_8_7_8_2_86982b => Checked("dicomweb-transfer-syntaxes"),
             Ps18_8_7_9_866a62 => Checked("dicomweb-payload-headers"),
@@ -1946,49 +1993,49 @@ impl Requirement {
             Ps18_8_8_82a3c8 => Checked("dicomweb-payload-headers"),
             Ps18_8_8_6509a0 => Checked("dicomweb-character-sets"),
             Ps18_8_8_e453e6 => Checked("dicomweb-payload-headers"),
-            Ps18_8_8_9568d4 => Undecidable("Conformance Statement content is not part of an origin server's responses"),
+            Ps18_8_8_9568d4 => SERVER_CONFORMANCE_STATEMENT,
             Ps18_8_8_bed339 => Checked("dicomweb-capabilities"),
-            Ps18_8_8_1_f28f95 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_8_1_f28f95 => USER_AGENT_REQUEST,
             Ps18_8_8_1_adc968 => Checked("dicomweb-character-sets"),
-            Ps18_8_8_4_82a730 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_8_4_82a730 => USER_AGENT_REQUEST,
             Ps18_8_8_5_66f071 => Undecidable("The Selected Character Set shows only in the strings of a payload: the DICOM JSON Model is UTF-8 whatever is selected (F.2), and a rendered image holds no strings"),
             Ps18_8_8_5_49daaf => OutsideScope("Binds renderings that hold strings, such as the text/html of a Structured Report; the checks render image Frames, which hold none"),
             Ps18_8_8_5_e0818e => Undecidable("Whether the origin server supports transcoding all glyphs of the Target Resource into the Selected Character Set is not observable"),
             Ps18_8_8_5_6484c0 => Undecidable("Whether the origin server supports transcoding all glyphs of the Target Resource into the Selected Character Set is not observable"),
             Ps18_8_9_3807fb => Checked("dicomweb-capabilities"),
-            Ps18_8_9_1_83e9b2 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_9_1_83e9b2 => USER_AGENT_REQUEST,
             Ps18_8_9_2_257548 => Checked("dicomweb-capabilities"),
             Ps18_8_9_3_1_c18832 => Checked("dicomweb-capabilities"),
             Ps18_8_9_3_1_1_56b84b => Checked("dicomweb-payload-headers"),
             Ps18_8_9_3_1_1_a92016 => Undecidable("A transfer coding or content coding of a payload shows only in the Header Field this row requires"),
             Ps18_8_9_3_2_e15f6c => Checked("dicomweb-capabilities"),
             Ps18_8_9_3_2_e951e9 => Checked("dicomweb-capabilities"),
-            Ps18_8_10_2_155142 => OutsideScope("Binds Notifications (8.10), which the Worklist Service uses and the DICOMweb checks do not cover"),
-            Ps18_8_10_2_19fa61 => OutsideScope("Binds Notifications (8.10), which the Worklist Service uses and the DICOMweb checks do not cover"),
-            Ps18_8_10_3_2e922e => OutsideScope("Binds Notifications (8.10), which the Worklist Service uses and the DICOMweb checks do not cover"),
-            Ps18_8_10_4_1_dca2f3 => OutsideScope("Binds Notifications (8.10), which the Worklist Service uses and the DICOMweb checks do not cover"),
-            Ps18_8_10_4_1_1_02c820 => OutsideScope("Binds Notifications (8.10), which the Worklist Service uses and the DICOMweb checks do not cover"),
-            Ps18_8_10_4_2_863806 => OutsideScope("Binds Notifications (8.10), which the Worklist Service uses and the DICOMweb checks do not cover"),
-            Ps18_8_10_4_3_a4ebc9 => OutsideScope("Binds Notifications (8.10), which the Worklist Service uses and the DICOMweb checks do not cover"),
-            Ps18_8_10_5_1_3cd98c => OutsideScope("Binds Notifications (8.10), which the Worklist Service uses and the DICOMweb checks do not cover"),
-            Ps18_8_10_5_1_1_426d0e => OutsideScope("Binds Notifications (8.10), which the Worklist Service uses and the DICOMweb checks do not cover"),
-            Ps18_8_10_5_1_1_85268e => OutsideScope("Binds Notifications (8.10), which the Worklist Service uses and the DICOMweb checks do not cover"),
-            Ps18_8_10_5_2_60518d => OutsideScope("Binds Notifications (8.10), which the Worklist Service uses and the DICOMweb checks do not cover"),
+            Ps18_8_10_2_155142 => NO_NOTIFICATIONS,
+            Ps18_8_10_2_19fa61 => NO_NOTIFICATIONS,
+            Ps18_8_10_3_2e922e => NO_NOTIFICATIONS,
+            Ps18_8_10_4_1_dca2f3 => NO_NOTIFICATIONS,
+            Ps18_8_10_4_1_1_02c820 => NO_NOTIFICATIONS,
+            Ps18_8_10_4_2_863806 => NO_NOTIFICATIONS,
+            Ps18_8_10_4_3_a4ebc9 => NO_NOTIFICATIONS,
+            Ps18_8_10_5_1_3cd98c => NO_NOTIFICATIONS,
+            Ps18_8_10_5_1_1_426d0e => NO_NOTIFICATIONS,
+            Ps18_8_10_5_1_1_85268e => NO_NOTIFICATIONS,
+            Ps18_8_10_5_2_60518d => NO_NOTIFICATIONS,
             Ps18_10_1_2_62533e => Checked("dicomweb-accept-negotiation"),
-            Ps18_10_1_2_c6ec1b => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_10_1_2_c6ec1b => USER_AGENT_REQUEST,
             Ps18_10_1_3_e8962d => Checked("dicomweb-character-sets"),
             Ps18_10_2_ff7bbc => Checked("dicomweb-capabilities"),
             Ps18_10_2_61f20f => OutsideScope("Holds the origin server to every Mandatory Retrieve resource of Table 10.3-2; the Study and Series resources and their renderings hold every Instance of a Study, which the bounded checks do not download, while the Instance, Metadata, Frames, Rendered Frames and Bulk Data resources are held by the dicomweb-retrieve-* checks"),
             Ps18_10_2_f19832 => Checked("dicomweb-store"),
             Ps18_10_2_87e1ae => Checked("dicomweb-search-resources"),
-            Ps18_10_4_1_fbb8ca => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_10_4_1_fbb8ca => USER_AGENT_REQUEST,
             Ps18_10_4_1_1_4_063876 => Checked("dicomweb-retrieve-thumbnail"),
-            Ps18_10_4_1_1_7_9b24ce => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
-            Ps18_10_4_1_1_8_75d4f5 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
+            Ps18_10_4_1_1_7_9b24ce => NO_VOLUME_RENDERING,
+            Ps18_10_4_1_1_8_75d4f5 => NO_VOLUME_RENDERING,
             Ps18_10_4_1_2_218fea => Checked("dicomweb-rendered-parameters"),
-            Ps18_10_4_1_2_3912ad => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_10_4_1_2_3912ad => USER_AGENT_REQUEST,
             Ps18_10_4_1_3_2e2f5e => Checked("dicomweb-character-sets"),
-            Ps18_10_4_1_3_694856 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_10_4_1_3_694856 => USER_AGENT_REQUEST,
             Ps18_10_4_2_b7f863 => Checked("dicomweb-retrieve-frames"),
             Ps18_10_4_2_cdfc30 => Checked("dicomweb-retrieve-frames"),
             Ps18_10_4_2_275fa3 => Checked("dicomweb-retrieve-rendered"),
@@ -2008,34 +2055,34 @@ impl Requirement {
             Ps18_10_4_3_3_5_abaa16 => Checked("dicomweb-retrieve-bulkdata"),
             Ps18_10_4_3_3_6_f8d19e => Checked("dicomweb-retrieve-frames-uncompressed"),
             Ps18_10_4_3_3_6_759e1b => Checked("dicomweb-retrieve-frames"),
-            Ps18_10_4_3_3_7_06b035 => OutsideScope("Binds Rendered MPR and 3D Volume resources (8.3.5.3), which the DICOMweb checks do not request; a whole-slide viewer retrieves no volume renderings"),
+            Ps18_10_4_3_3_7_06b035 => NO_VOLUME_RENDERING,
             Ps18_10_4_4_eca186 => Checked("dicomweb-retrieve-rendered"),
             Ps18_10_4_4_76da6b => Checked("dicomweb-payload-headers"),
             Ps18_10_4_4_7c2906 => Checked("dicomweb-character-sets"),
-            Ps18_10_4_5_97b5d7 => Undecidable("Conformance Statement content is not part of an origin server's responses"),
-            Ps18_10_4_5_c0c860 => Undecidable("Conformance Statement content is not part of an origin server's responses"),
-            Ps18_10_5_1_2679bb => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_1_1_fd05e8 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_10_4_5_97b5d7 => SERVER_CONFORMANCE_STATEMENT,
+            Ps18_10_4_5_c0c860 => SERVER_CONFORMANCE_STATEMENT,
+            Ps18_10_5_1_2679bb => USER_AGENT_REQUEST,
+            Ps18_10_5_1_1_1_fd05e8 => USER_AGENT_REQUEST,
             Ps18_10_5_1_3_32bd96 => Checked("dicomweb-store"),
-            Ps18_10_5_1_3_7f0811 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_3_507839 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_3_0744da => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_3_3c381a => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_4_f145f8 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_4_ae1ee1 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_4_424476 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_4_c91609 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_4_aa2e62 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_4_4e8828 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_4_119083 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_4_55bcba => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_4_91aeab => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_10_5_1_3_7f0811 => USER_AGENT_REQUEST,
+            Ps18_10_5_1_3_507839 => USER_AGENT_REQUEST,
+            Ps18_10_5_1_3_0744da => USER_AGENT_REQUEST,
+            Ps18_10_5_1_3_3c381a => USER_AGENT_REQUEST,
+            Ps18_10_5_1_4_f145f8 => USER_AGENT_REQUEST,
+            Ps18_10_5_1_4_ae1ee1 => USER_AGENT_REQUEST,
+            Ps18_10_5_1_4_424476 => USER_AGENT_REQUEST,
+            Ps18_10_5_1_4_c91609 => USER_AGENT_REQUEST,
+            Ps18_10_5_1_4_aa2e62 => USER_AGENT_REQUEST,
+            Ps18_10_5_1_4_4e8828 => USER_AGENT_REQUEST,
+            Ps18_10_5_1_4_119083 => USER_AGENT_REQUEST,
+            Ps18_10_5_1_4_55bcba => USER_AGENT_REQUEST,
+            Ps18_10_5_1_4_91aeab => USER_AGENT_REQUEST,
             Ps18_10_5_1_4_08d3fd => OutsideScope("Binds a Store of separate Metadata and compressed Bulk Data (10.5.1.4), which the store check does not send; it stores the PS3.10 file the user names"),
-            Ps18_10_5_1_4_44c68a => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_4_835b72 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_4_36b177 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_4_4fe378 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_5_1_4_b233e9 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_10_5_1_4_44c68a => USER_AGENT_REQUEST,
+            Ps18_10_5_1_4_835b72 => USER_AGENT_REQUEST,
+            Ps18_10_5_1_4_36b177 => USER_AGENT_REQUEST,
+            Ps18_10_5_1_4_4fe378 => USER_AGENT_REQUEST,
+            Ps18_10_5_1_4_b233e9 => USER_AGENT_REQUEST,
             Ps18_10_5_2_1454bb => Checked("dicomweb-store-readback"),
             Ps18_10_5_2_52e705 => Checked("dicomweb-store-readback"),
             Ps18_10_5_2_0f4a00 => OutsideScope("Binds a Store of separate Metadata and compressed Bulk Data (10.5.1.4), which the store check does not send; it stores the PS3.10 file the user names"),
@@ -2051,20 +2098,22 @@ impl Requirement {
             Ps18_10_5_3_2_44dbf9 => Checked("dicomweb-store"),
             Ps18_10_5_3_2_6b4aa8 => Checked("dicomweb-payload-headers"),
             Ps18_10_5_3_3_5d01b8 => Checked("dicomweb-store"),
+            Ps18_10_5_3_3_c5ccd7 => Checked("dicomweb-store-readback"),
+            Ps18_10_5_3_3_7ac494 => Checked("dicomweb-store"),
             Ps18_10_5_4_8e8031 => OutsideScope("Binds the Store resources and Media Types beyond the one the store check sends, a PS3.10 file as multipart/related; type=\"application/dicom\" to All Studies; storing the Default and Required Metadata and Bulk Data forms would need them authored from the file and a second stored copy"),
             Ps18_10_5_5_570533 => OutsideScope("Binds the Store resources and Media Types beyond the one the store check sends, a PS3.10 file as multipart/related; type=\"application/dicom\" to All Studies; storing the Default and Required Metadata and Bulk Data forms would need them authored from the file and a second stored copy"),
-            Ps18_10_5_5_0dd1cc => Undecidable("Conformance Statement content is not part of an origin server's responses"),
-            Ps18_10_5_5_3f9a25 => Undecidable("Conformance Statement content is not part of an origin server's responses"),
-            Ps18_10_6_1_13e21f => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_10_5_5_0dd1cc => SERVER_CONFORMANCE_STATEMENT,
+            Ps18_10_5_5_3f9a25 => SERVER_CONFORMANCE_STATEMENT,
+            Ps18_10_6_1_13e21f => USER_AGENT_REQUEST,
             Ps18_10_6_1_1_fbf487 => Checked("dicomweb-search-resources"),
             Ps18_10_6_1_1_739f9a => Checked("dicomweb-search-resources"),
             Ps18_10_6_1_2_b70763 => Checked("dicomweb-search-matching-parameters"),
-            Ps18_10_6_1_2_33e0e4 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_10_6_1_2_1_053f5d => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_10_6_1_2_33e0e4 => USER_AGENT_REQUEST,
+            Ps18_10_6_1_2_1_053f5d => USER_AGENT_REQUEST,
             Ps18_10_6_1_2_3_5f3ea4 => Checked("dicomweb-search-resources"),
             Ps18_10_6_1_2_3_ea8783 => Checked("dicomweb-search-matching-attributes"),
             Ps18_10_6_1_3_4a0146 => Checked("dicomweb-character-sets"),
-            Ps18_10_6_1_3_313eda => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_10_6_1_3_313eda => USER_AGENT_REQUEST,
             Ps18_10_6_2_2e92e4 => Checked("dicomweb-search-matching"),
             Ps18_10_6_3_5fdf5d => Checked("dicomweb-response-messages"),
             Ps18_10_6_3_1_d3c202 => Checked("dicomweb-search-paging"),
@@ -2090,9 +2139,9 @@ impl Requirement {
             Ps18_10_6_3_3_3_c3aa52 => Checked("dicomweb-search-retrieve-url"),
             Ps18_10_6_3_3_3_80ba54 => Checked("dicomweb-search-resources"),
             Ps18_10_6_4_0018ca => Checked("dicomweb-search-studies"),
-            Ps18_10_6_5_a721a2 => Undecidable("Conformance Statement content is not part of an origin server's responses"),
-            Ps18_10_6_5_952a59 => Undecidable("Conformance Statement content is not part of an origin server's responses"),
-            Ps18_10_6_5_02ff26 => Undecidable("Conformance Statement content is not part of an origin server's responses"),
+            Ps18_10_6_5_a721a2 => SERVER_CONFORMANCE_STATEMENT,
+            Ps18_10_6_5_952a59 => SERVER_CONFORMANCE_STATEMENT,
+            Ps18_10_6_5_02ff26 => SERVER_CONFORMANCE_STATEMENT,
             Ps18_F_1_f1d5d4 => Checked("intrinsic-wsi-dicom-json-model"),
             Ps18_F_1_3d429f => Behavior("Binds a recipient converting the DICOM JSON Model back into a binary Data Set, not the document"),
             Ps18_F_2_dc9ab9 => Checked("intrinsic-wsi-dicom-json-model"),
@@ -2110,7 +2159,7 @@ impl Requirement {
             Ps18_I_2_1_613139 => Checked("dicomweb-store-readback"),
             Ps18_I_2_1_564016 => Undecidable("Which of several applicable codes is the most appropriate is the origin server's judgment"),
             Ps18_I_2_2_d7bc8b => Undecidable("Why an Instance could not be stored is known only to the origin server, so which Failure Reason applies is not observable; that each failed Item has one is checked by dicomweb-store"),
-            Ps18_I_2_2_5d438b => Undecidable("Conformance Statement content is not part of an origin server's responses"),
+            Ps18_I_2_2_5d438b => SERVER_CONFORMANCE_STATEMENT,
             Ps18_I_2_2_6d4077 => Undecidable("Which of several applicable codes is the most appropriate is the origin server's judgment"),
             // ---- Recommendations ("should"): a departure is an advisory, never a failure. ----
             Ps3_10_29_1_afd1eb => Behavior("Binds applications reading the Values, not the encoded object"),
@@ -2121,17 +2170,17 @@ impl Requirement {
             Ps3_C_11_15_1_1_108351 => Checked("intrinsic-wsi-dicom-iod-value-format"),
             Ps3_C_11_15_1_1_ee816f => Checked("intrinsic-wsi-dicom-iod-value-format"),
             Ps3_C_11_15_1_1_7708db => Undecidable("The illumination source of the acquisition is not encoded, so whether it was D50 is unknown"),
-            Ps3_C_2_3_87ba73 => Behavior("Describes what the Attribute conveys to the people who read it; binds no encoded property"),
-            Ps3_C_2_3_8d494e => Behavior("Describes what the Attribute conveys to the people who read it; binds no encoded property"),
-            Ps3_C_2_3_ef150f => Behavior("Describes what the Attribute conveys to the people who read it; binds no encoded property"),
-            Ps3_C_2_3_fd5e88 => Behavior("Describes what the Attribute conveys to the people who read it; binds no encoded property"),
-            Ps3_C_2_4_8e42ca => Behavior("Describes what the Attribute conveys to the people who read it; binds no encoded property"),
+            Ps3_C_2_3_87ba73 => CONVEYS_TO_READERS,
+            Ps3_C_2_3_8d494e => CONVEYS_TO_READERS,
+            Ps3_C_2_3_ef150f => CONVEYS_TO_READERS,
+            Ps3_C_2_3_fd5e88 => CONVEYS_TO_READERS,
+            Ps3_C_2_4_8e42ca => CONVEYS_TO_READERS,
             Ps3_C_7_9_2_2_abf79d => Behavior("Binds applications expanding a Segmented Palette Color Lookup Table"),
             Ps3_C_8_16_2_1_2_13b5ce => Behavior("Advises applications on the use of the image; binds no encoded property"),
-            Ps3_C_7_4a_MedicalAlerts_dac93c => Behavior("Describes what the Attribute conveys to the people who read it; binds no encoded property"),
-            Ps3_C_7_4a_GenderIdentityComment_45abf7 => Behavior("Describes what the Attribute conveys to the people who read it; binds no encoded property"),
-            Ps3_C_7_4a_PersonNamesToUseSequence_14184e => Behavior("Describes what the Attribute conveys to the people who read it; binds no encoded property"),
-            Ps3_C_7_4a_NameToUse_03e192 => Behavior("Describes what the Attribute conveys to the people who read it; binds no encoded property"),
+            Ps3_C_7_4a_MedicalAlerts_dac93c => CONVEYS_TO_READERS,
+            Ps3_C_7_4a_GenderIdentityComment_45abf7 => CONVEYS_TO_READERS,
+            Ps3_C_7_4a_PersonNamesToUseSequence_14184e => CONVEYS_TO_READERS,
+            Ps3_C_7_4a_NameToUse_03e192 => CONVEYS_TO_READERS,
             Ps3_C_8_12_4_1_RecommendedAbsentPixelCIELabValue_7c9a62 => Behavior("Binds display applications, which render the content in this recommended color"),
             Ps3_C_12_1_SOPInstanceStatus_dd34ff => Behavior("Defines the storage statuses, which bind how storage applications treat the SOP Instance"),
             Ps5_8_2_4_1391f2 => Behavior("Binds decoders to take the image characteristics from the compressed data stream when the Data Elements disagree with it; the codestream check reports the disagreement"),
@@ -2153,14 +2202,14 @@ impl Requirement {
             Ps3_C_8_20_2_RecommendedDisplayGrayscaleValue_540ae9 => Behavior("Binds display applications, which render the content in this recommended color"),
             Ps3_C_8_20_2_RecommendedDisplayCIELabValue_2cdc83 => Behavior("Binds display applications, which render the content in this recommended color"),
             Ps18_8_1_2_3_9d5b65 => Checked("dicomweb-error-responses"),
-            Ps18_8_2_d8dfb9 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_3_3_1_b942f2 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
+            Ps18_8_2_d8dfb9 => USER_AGENT_REQUEST,
+            Ps18_8_3_3_1_b942f2 => USER_AGENT_REQUEST,
             Ps18_8_3_4_3_fd4aeb => Checked("dicomweb-search-matching-parameters"),
             Ps18_8_3_4_3_09ab10 => Checked("dicomweb-search-matching-parameters"),
             // The scaling this describes is 8.3.5.1.3's requirement (shall), which the rendered check holds.
             Ps18_8_3_5_1_3_668754 => Checked("dicomweb-retrieve-rendered"),
-            Ps18_8_4_1_1_9edde2 => Behavior("Binds the user agent's requests: what the DICOMweb checks send, not what an origin server returns"),
-            Ps18_8_5_5bffa1 => Checked("dicomweb-error-responses"),
+            Ps18_8_4_1_1_9edde2 => USER_AGENT_REQUEST,
+            Ps18_8_5_286c52 => Checked("dicomweb-error-responses"),
             Ps18_8_5_baf5aa => OutsideScope("Recommends 204 for an upload answered without a payload; a Store success carries a Store Instances Response Module (10.5.3.3), and the checks upload nothing else"),
             Ps18_8_5_3bae37 => Checked("dicomweb-error-responses"),
             Ps18_8_5_91af9a => Checked("dicomweb-error-responses"),
@@ -2171,7 +2220,7 @@ impl Requirement {
             Ps18_8_6_3_de8b45 => Checked("dicomweb-accept-required"),
             Ps18_8_7_1_af6537 => Checked("dicomweb-payload-headers"),
             Ps18_8_7_1_6e1f64 => Checked("dicomweb-payload-headers"),
-            Ps18_8_10_4_1_6d25c9 => OutsideScope("Binds Notifications (8.10), which the Worklist Service uses and the DICOMweb checks do not cover"),
+            Ps18_8_10_4_1_6d25c9 => NO_NOTIFICATIONS,
             Ps18_10_4_3_3_6cc548 => Checked("dicomweb-error-responses"),
             Ps18_10_5_3_2_27ad16 => Checked("dicomweb-store"),
             Ps18_10_6_3_1_180987 => Checked("dicomweb-error-responses"),

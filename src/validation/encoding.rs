@@ -25,13 +25,14 @@ use dicom_dictionary_std::uids;
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
 use super::iod::{data_set_start, Family, EDITION};
+use super::transfer_syntaxes::{pixel_encoding, PixelEncoding};
 use super::wsi_conformance::rule_path;
 use super::{intrinsic_check, ValidationCheck, ValidationStatus};
 use attributes::Attributes;
 use reader::Source;
 use walk::{walk, Layout, Syntax};
 
-const ENCODING_RULE: &str = "intrinsic-wsi-dicom-encoding";
+pub(super) const ENCODING_RULE: &str = "intrinsic-wsi-dicom-encoding";
 /// Explicit VR Big Endian; retired, and its `uids` constant deprecated.
 const EXPLICIT_VR_BIG_ENDIAN: &str = "1.2.840.10008.1.2.2";
 
@@ -75,14 +76,8 @@ fn encoding(transfer_syntax: &str) -> Option<Encoding> {
         uids::JPIP_REFERENCED_DEFLATE => (LITTLE_ENDIAN, false, "A.7", true),
         uids::JPIPHTJ2K_REFERENCED => (LITTLE_ENDIAN, false, "A.11", false),
         uids::JPIPHTJ2K_REFERENCED_DEFLATE => (LITTLE_ENDIAN, false, "A.12", true),
-        uid if uid.starts_with("1.2.840.10008.1.2.4.")
-            || matches!(
-                uid,
-                uids::ENCAPSULATED_UNCOMPRESSED_EXPLICIT_VR_LITTLE_ENDIAN
-                    | uids::RLE_LOSSLESS
-                    | uids::DEFLATED_IMAGE_FRAME_COMPRESSION
-            ) =>
-        {
+        // The syntaxes that encapsulate Pixel Data, as the pixel checks class them.
+        uid if matches!(pixel_encoding(uid), PixelEncoding::Encapsulated(_)) => {
             (LITTLE_ENDIAN, true, "A.4", false)
         }
         _ => return None,
@@ -102,15 +97,6 @@ fn encoding(transfer_syntax: &str) -> Option<Encoding> {
 /// encapsulates Pixel Data; otherwise what it is instead. A deflated syntax
 /// compresses the Data Set, not the Data Elements a MAC is calculated over.
 pub(super) fn explicit_little_endian(transfer_syntax: &str) -> Result<bool, &'static str> {
-    explicit_little_endian_encoding(transfer_syntax)
-}
-
-/// Whether PS3.5 Annex A defines how `transfer_syntax` encodes a Data Set.
-pub(super) fn defines_data_set_encoding(transfer_syntax: &str) -> bool {
-    encoding(transfer_syntax).is_some()
-}
-
-fn explicit_little_endian_encoding(transfer_syntax: &str) -> Result<bool, &'static str> {
     let Some(encoding) = encoding(transfer_syntax) else {
         return Err("not a Transfer Syntax whose Data Set encoding PS3.5 Annex A defines");
     };
@@ -122,6 +108,11 @@ fn explicit_little_endian_encoding(transfer_syntax: &str) -> Result<bool, &'stat
     } else {
         Ok(encoding.syntax.encapsulated)
     }
+}
+
+/// Whether PS3.5 Annex A defines how `transfer_syntax` encodes a Data Set.
+pub(super) fn defines_data_set_encoding(transfer_syntax: &str) -> bool {
+    encoding(transfer_syntax).is_some()
 }
 
 fn citation() -> String {

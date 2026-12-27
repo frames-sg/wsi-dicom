@@ -14,4 +14,6 @@ mod origin;
 #[cfg(feature = "dicomweb")]
 mod rendering;
 #[cfg(feature = "dicomweb")]
+mod requests;
+#[cfg(feature = "dicomweb")]
 mod server;

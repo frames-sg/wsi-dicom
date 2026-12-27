@@ -1,5 +1,7 @@
 pub(crate) use crate::coordinate::InstanceCoordinate as FrameLocation;
 use crate::error::Error;
+use crate::tile::PixelProfile;
+use crate::writer::FrameGrid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct OutputFrameRect {
@@ -22,7 +24,7 @@ impl OutputFrameRect {
     pub(super) fn clamped(
         col: u64,
         row: u64,
-        grid: FrameRectGrid,
+        grid: FrameGrid,
         overflow: FrameRectOverflowReasons,
     ) -> Result<Self, Error> {
         let x = col
@@ -110,22 +112,29 @@ impl FrameExtent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FrameRectGrid {
-    pub(crate) matrix_columns: u64,
-    pub(crate) matrix_rows: u64,
-    pub(crate) frame_columns: u32,
-    pub(crate) frame_rows: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FrameRectOverflowReasons {
     pub(super) x: &'static str,
     pub(super) y: &'static str,
 }
 
+/// Decoded size of one `columns` x `rows` frame of `profile` pixels, the
+/// numerator of its Lossy Image Compression Ratio.
+pub(super) fn decoded_frame_bytes(
+    columns: u32,
+    rows: u32,
+    profile: PixelProfile,
+) -> Result<u64, Error> {
+    crate::lossy::uncompressed_pixel_bytes(
+        u64::from(columns),
+        u64::from(rows),
+        u64::from(profile.components),
+        profile.bits_allocated,
+    )
+}
+
 pub(super) struct PreparedCpuRegion {
     pub(super) bytes: std::sync::Arc<Vec<u8>>,
-    pub(super) profile: crate::tile::PixelProfile,
+    pub(super) profile: PixelProfile,
     pub(super) input_decode_duration: std::time::Duration,
     pub(super) compose_duration: std::time::Duration,
 }

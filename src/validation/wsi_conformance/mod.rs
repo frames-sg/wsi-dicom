@@ -20,14 +20,11 @@ mod wsi_image;
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 
-use dicom_dictionary_std::tags;
 use dicom_object::DefaultDicomObject;
 
 pub(super) use corpus::{set_checks, Origin, SetResults, WsiConformanceCorpus};
 
-use geometry::{
-    validate_dimension_rule, validate_slide_coordinate_system_rule, validate_tile_geometry_rule,
-};
+use geometry::{slide_coordinate_identity, validate_dimension_rule, validate_tile_geometry_rule};
 use identity::{
     specimen_identities, validate_file_meta_identity, validate_specimen_container_rule,
 };
@@ -39,14 +36,22 @@ use instance::{
 use nested::Nested;
 use pixel_attributes::validate_pixel_attributes_rule;
 
-use super::codestream::run_codestream_check;
-use super::iod::{declares_vl_wsi, run_iod_checks, run_iod_checks_on, OptionalNotes, Unavailable};
+use super::codestream::{run_codestream_check, CODESTREAM_RULE};
+use super::deidentification::DEIDENTIFICATION_RULE;
+use super::image_semantics::{
+    BULK_ANNOTATIONS_RULE, PARAMETRIC_MAP_RULE, SEGMENTATION_RULE, SYNCHRONIZATION_RULE,
+};
+use super::iod::{
+    declares_vl_wsi, run_iod_checks, run_iod_checks_on, validated_sop_class, OptionalNotes,
+    Unavailable,
+};
+use super::structured_report::{KEY_OBJECT_SELECTION_RULE, STRUCTURED_REPORT_RULE};
 use super::{intrinsic_check, ValidationCheck, ValidationProfile, ValidationStatus};
 use crate::validation::iod::dicom_edition;
 
 const ICC_RULE: &str = "intrinsic-wsi-dicom-icc-profile";
 const MONOCHROME_RULE: &str = "intrinsic-wsi-dicom-monochrome-presentation";
-const LOSSY_RULE: &str = "intrinsic-wsi-dicom-lossy-history";
+pub(in crate::validation) const LOSSY_RULE: &str = "intrinsic-wsi-dicom-lossy-history";
 const SPECIMEN_RULE: &str = "intrinsic-wsi-dicom-specimen-identity";
 const DIMENSION_RULE: &str = "intrinsic-wsi-dicom-dimension-order";
 const TILE_GEOMETRY_RULE: &str = "intrinsic-wsi-dicom-tile-geometry";
@@ -59,7 +64,6 @@ const OPTICAL_PATH_STRUCTURE_RULE: &str = "intrinsic-wsi-dicom-optical-path-stru
 const SPECIMEN_CONTAINER_RULE: &str = "intrinsic-wsi-dicom-specimen-container";
 const WSI_IMAGE_RULE: &str = "intrinsic-wsi-dicom-wsi-image";
 const RELATIONS_RULE: &str = "intrinsic-wsi-dicom-attribute-relations";
-const CODESTREAM_RULE: &str = "intrinsic-wsi-dicom-codestream";
 const SERIES_SET_RULE: &str = series_set::SERIES_SET_RULE;
 const SPECIMEN_SET_RULE: &str = corpus::SPECIMEN_SET_RULE;
 
@@ -118,8 +122,9 @@ const EVERY_FILE: &[&str] = &[
 ];
 /// The files the per-file and IOD checks hold.
 const IOD_CHECKED_FILES: &[&str] = EVERY_FILE;
-/// The IODs that include the Synchronization Module (C.7.4.2).
-const SYNCHRONIZATION_IODS: &[&str] = &[
+/// The IODs that include the Synchronization Module (C.7.4.2): Parametric
+/// Map and the Enhanced, Comprehensive and Comprehensive 3D SR documents.
+pub(in crate::validation) const SYNCHRONIZATION_IODS: &[&str] = &[
     PARAMETRIC_MAP,
     ENHANCED_SR,
     COMPREHENSIVE_SR,
@@ -143,32 +148,17 @@ const SOP_CLASSES: [(&str, &str); 10] = [
     ("1.2.840.10008.5.1.4.1.1.88.34", COMPREHENSIVE_3D_SR),
 ];
 
-/// The pathology-slide IOD an object is held to: the one its Data Set's SOP
-/// Class UID names, or else its File Meta Information's, as for the IOD
-/// checks.
+/// The pathology-slide IOD an object is held to: that of the SOP Class it
+/// is validated as (`validated_sop_class`), as for the IOD checks.
 pub(in crate::validation) fn iod_of(object: &DefaultDicomObject) -> Option<&'static str> {
-    let declared = object
-        .element(tags::SOP_CLASS_UID)
-        .ok()
-        .and_then(|element| element.to_str().ok())
-        .map(|uid| uid.trim_end_matches(['\0', ' ']).to_string());
-    let meta = object
-        .meta()
-        .media_storage_sop_class_uid()
-        .trim_end_matches(['\0', ' '])
-        .to_string();
-    [declared, Some(meta)]
-        .into_iter()
-        .flatten()
-        .find_map(|uid| {
-            if uid == DICOMDIR_SOP_CLASS {
-                return Some(FILE_SET);
-            }
-            SOP_CLASSES
-                .iter()
-                .find(|(class, _)| *class == uid)
-                .map(|(_, iod)| *iod)
-        })
+    let uid = validated_sop_class(object)?;
+    if uid == DICOMDIR_SOP_CLASS {
+        return Some(FILE_SET);
+    }
+    SOP_CLASSES
+        .iter()
+        .find(|(class, _)| *class == uid)
+        .map(|(_, iod)| *iod)
 }
 
 /// A check of one object: its name, the citation its message opens with,
@@ -317,7 +307,7 @@ const CORE_RULES: &[Rule] = &[
         SLIDE_COORDINATE_RULE,
         concat!("DICOM PS3.3 ", dicom_edition!(), " C.8.12.14"),
         VL_WSI_ONLY,
-        |object, _| validate_slide_coordinate_system_rule(object),
+        |object, _| slide_coordinate_identity(object).map(|_| ()),
     ),
     rule(
         OPTICAL_PATH_STRUCTURE_RULE,
@@ -400,11 +390,11 @@ const EVERY_IOD_ELSEWHERE: [&str; 11] = [
 /// The checks of the IOD families' own semantics, which their modules run
 /// beside `RULES` (per object and over the set), with the IODs of each.
 const FAMILY_RULES: [(&str, &[&str]); 5] = [
-    ("intrinsic-wsi-dicom-bulk-annotations", &[BULK_ANNOTATIONS]),
-    ("intrinsic-wsi-dicom-segmentation", &[SEGMENTATION]),
-    ("intrinsic-wsi-dicom-parametric-map", &[PARAMETRIC_MAP]),
+    (BULK_ANNOTATIONS_RULE, &[BULK_ANNOTATIONS]),
+    (SEGMENTATION_RULE, &[SEGMENTATION]),
+    (PARAMETRIC_MAP_RULE, &[PARAMETRIC_MAP]),
     (
-        "intrinsic-wsi-dicom-structured-report",
+        STRUCTURED_REPORT_RULE,
         &[
             BASIC_TEXT_SR,
             ENHANCED_SR,
@@ -412,10 +402,7 @@ const FAMILY_RULES: [(&str, &[&str]); 5] = [
             COMPREHENSIVE_3D_SR,
         ],
     ),
-    (
-        "intrinsic-wsi-dicom-key-object-selection",
-        &[KEY_OBJECT_SELECTION],
-    ),
+    (KEY_OBJECT_SELECTION_RULE, &[KEY_OBJECT_SELECTION]),
 ];
 
 /// The family check holding the objects of `iod` to the semantics of its
@@ -439,7 +426,7 @@ const EVERY_OBJECT_SET_RULES: [&str; 3] = [
     IDENTITY_SET_RULE,
     SERIES_SET_RULE,
     // Per object (object_checks) and over the set.
-    "intrinsic-wsi-dicom-deidentification",
+    DEIDENTIFICATION_RULE,
 ];
 
 /// The IODs whose objects the intrinsic check `rule` holds: what the
@@ -467,7 +454,7 @@ pub(in crate::validation) fn rule_iods(rule: &str) -> &'static [&'static str] {
     }
     // The IOD semantics check of the Synchronization Module, per object and
     // over the set.
-    if rule == "intrinsic-wsi-dicom-synchronization" {
+    if rule == SYNCHRONIZATION_RULE {
         return SYNCHRONIZATION_IODS;
     }
     if let Some((_, iods)) = FAMILY_RULES.iter().find(|(name, _)| *name == rule) {
@@ -532,14 +519,13 @@ fn object_checks(
     profile: ValidationProfile,
     max_pixel_frame_bytes: usize,
 ) -> (Vec<ValidationCheck>, Option<OptionalNotes>) {
+    let mut checks = core_profile_scope(label, object, profile);
     let Some(iod) = iod_of(object) else {
         // An object of another SOP Class: the IOD checks say why no IOD
         // rules apply.
-        let mut checks = core_profile_scope(label, object, profile);
         checks.extend(iod_checks);
         return (checks, notes);
     };
-    let mut checks = core_profile_scope(label, object, profile);
     let nested = OnceCell::new();
     for rule in RULES.iter().filter(|rule| rule.iods.contains(&iod)) {
         checks.push(run_rule(label, object, iod, rule, unavailable, &nested));
@@ -552,7 +538,7 @@ fn object_checks(
             skipped(
                 label,
                 CODESTREAM_RULE,
-                &format!(
+                format!(
                     "DICOM PS3.5 {} 8.2 and A.4: needs the encoded Frames of Pixel Data (7FE0,0010), which the source does not hold",
                     crate::validation::iod::EDITION
                 ),
@@ -626,7 +612,7 @@ fn run_rule<'a>(
         (Some(reason), IDENTITY_SET_RULE) => skipped(
             label,
             rule.name,
-            &format!(
+            format!(
                 "{}: compares the File Meta Information with the Data Set: {reason}",
                 rule.citation
             ),
@@ -659,13 +645,8 @@ fn advise(
     }
 }
 
-fn skipped(label: &Path, name: &str, message: &str) -> ValidationCheck {
-    intrinsic_check(
-        name,
-        rule_path(label),
-        ValidationStatus::Skipped,
-        message.to_string(),
-    )
+fn skipped(label: &Path, name: &str, message: String) -> ValidationCheck {
+    intrinsic_check(name, rule_path(label), ValidationStatus::Skipped, message)
 }
 
 fn rule_check(

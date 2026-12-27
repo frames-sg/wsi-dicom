@@ -55,17 +55,12 @@ fn cli_coverage_full_frame_coverage_overrides_bounded_frame_count() {
     ])
     .unwrap();
 
-    let Command::Coverage {
-        max_frames_per_level,
-        full_frame_coverage,
-        ..
-    } = cli.command
-    else {
+    let Command::Coverage { sampling, .. } = cli.command else {
         panic!("expected coverage command");
     };
 
     assert_eq!(
-        effective_max_frames_per_level(max_frames_per_level, full_frame_coverage),
+        effective_max_frames_per_level(sampling.max_frames_per_level, sampling.full_frame_coverage),
         u64::MAX
     );
 }
@@ -475,4 +470,186 @@ fn cli_self_test_accepts_reviewer_evidence_options() {
     assert!(keep_output);
     assert_eq!(dcmvalidate_iod, Some(PathBuf::from("vl-wsi.xml")));
     assert_eq!(command_timeout_secs, 12);
+}
+
+/// The description each subcommand shows, in the order the help lists them.
+/// A subcommand with no entry here, or one whose description comes from a
+/// flattened argument group, fails the test below.
+const SUBCOMMAND_DESCRIPTIONS: &[(&str, &str)] = &[
+    (
+        "convert",
+        "Converts a whole-slide image to DICOM VL Whole Slide Microscopy Image files in the --out directory",
+    ),
+    (
+        "calibration",
+        "Inspect or package governed scanner ICC calibration profiles",
+    ),
+    (
+        "calibration inspect",
+        "Validate an existing ICC profile and print its digest and DICOM suitability",
+    ),
+    (
+        "calibration create",
+        "Package an existing vendor- or target-generated ICC profile into a portable registry",
+    ),
+    (
+        "profile",
+        "Profiles frame routing and encoding for a bounded number of frames of one level, without writing DICOM",
+    ),
+    (
+        "coverage",
+        "Profiles frame routing and encoding for each exportable level of a slide, without writing DICOM",
+    ),
+    (
+        "coverage-corpus",
+        "Runs the `coverage` profile on every whole-slide image file found under a directory",
+    ),
+    (
+        "sustain-convert",
+        "Repeats `convert`, writing each iteration to its own directory under --out, and reports each iteration's time, memory use and the host's thermal and memory-pressure state",
+    ),
+    (
+        "sustain",
+        "Repeats `coverage`, and reports each iteration's memory use and the host's thermal and memory-pressure state",
+    ),
+    (
+        "validate",
+        "Validates a DICOM file, or every DICOM file under a directory, against the pinned DICOM edition",
+    ),
+    (
+        "validate-json",
+        "Validates a DICOM JSON document (PS3.18 Annex F), such as a saved Retrieve Metadata response, and each of its Data Sets as a file",
+    ),
+    (
+        "dicomweb",
+        "Checks a DICOMweb origin server against PS3.18 for the transactions a whole-slide viewer uses, and validates what it returns",
+    ),
+    (
+        "doctor",
+        "Checks which of the external DICOM validators `validate` can run are installed and working",
+    ),
+    (
+        "self-test",
+        "Generates a tiny synthetic slide, converts it and validates the output, to check this installation end to end",
+    ),
+    (
+        "requirements",
+        "Lists every normative statement of the pinned DICOM edition in the VL WSI scope and how validation checks it",
+    ),
+];
+
+/// `(command path, description)` of every subcommand below `command`, built-in
+/// `help` aside, in help order.
+fn subcommand_descriptions(command: &clap::Command, prefix: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for subcommand in command.get_subcommands() {
+        if subcommand.get_name() == "help" {
+            continue;
+        }
+        let path = format!("{prefix}{}", subcommand.get_name());
+        let description = subcommand
+            .get_about()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        found.push((path.clone(), description));
+        found.extend(subcommand_descriptions(subcommand, &format!("{path} ")));
+    }
+    found
+}
+
+/// The `name  description` rows under `Commands:` in a rendered help page.
+fn listed_commands(help: &str) -> Vec<(String, String)> {
+    help.lines()
+        .skip_while(|line| *line != "Commands:")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .map(|line| {
+            let line = line.trim();
+            let (name, description) = line.split_once(' ').unwrap_or((line, ""));
+            (name.to_string(), description.trim().to_string())
+        })
+        .filter(|(name, _)| name != "help")
+        .collect()
+}
+
+#[test]
+fn every_subcommand_shows_its_own_description_in_the_help() {
+    use clap::CommandFactory;
+
+    // Width 0 turns wrapping off, so the rendering does not depend on COLUMNS.
+    let mut cli = Cli::command().term_width(0);
+    cli.build();
+    let expected = SUBCOMMAND_DESCRIPTIONS
+        .iter()
+        .map(|(path, description)| (path.to_string(), description.to_string()))
+        .collect::<Vec<_>>();
+
+    assert_eq!(subcommand_descriptions(&cli, ""), expected);
+
+    let top_level = expected
+        .iter()
+        .filter(|(path, _)| !path.contains(' '))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        listed_commands(&cli.render_help().to_string()),
+        top_level,
+        "top-level help"
+    );
+
+    for (path, description) in &expected {
+        let mut command = &mut cli;
+        for name in path.split(' ') {
+            command = command.find_subcommand_mut(name).unwrap();
+        }
+        for (page, help) in [
+            ("-h", command.render_help().to_string()),
+            ("--help", command.render_long_help().to_string()),
+        ] {
+            assert_eq!(
+                help.lines().next(),
+                Some(description.as_str()),
+                "{path} {page}"
+            );
+            assert_eq!(
+                help.lines().nth(1),
+                Some(""),
+                "{path} {page}: the description is one paragraph"
+            );
+        }
+    }
+}
+
+#[test]
+fn flattened_argument_groups_do_not_describe_the_command_they_join() {
+    use crate::cli_args::{
+        AnnotationCliArgs, ConformanceArgs, ConventionArgs, CoverageSamplingArgs, EncodeArgs,
+        ExportCliArgs, GpuEncodeArgs, HttpArgs,
+    };
+    use crate::cli_calibration::ColorManagementArgs;
+
+    fn description<T: clap::Args>() -> (Option<String>, Option<String>) {
+        let command = T::augment_args(clap::Command::new("probe"));
+        (
+            command.get_about().map(ToString::to_string),
+            command.get_long_about().map(ToString::to_string),
+        )
+    }
+
+    for (group, description) in [
+        ("AnnotationCliArgs", description::<AnnotationCliArgs>()),
+        ("ColorManagementArgs", description::<ColorManagementArgs>()),
+        ("ConformanceArgs", description::<ConformanceArgs>()),
+        ("ConventionArgs", description::<ConventionArgs>()),
+        (
+            "CoverageSamplingArgs",
+            description::<CoverageSamplingArgs>(),
+        ),
+        ("EncodeArgs", description::<EncodeArgs>()),
+        ("ExportCliArgs", description::<ExportCliArgs>()),
+        ("GpuEncodeArgs", description::<GpuEncodeArgs>()),
+        ("HttpArgs", description::<HttpArgs>()),
+    ] {
+        assert_eq!(description, (None, None), "{group}");
+    }
 }

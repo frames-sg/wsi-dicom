@@ -1,5 +1,3 @@
-//! Types for the generated PS3.3 requirement tables and PS3.6 dictionary.
-
 use dicom_core::VR;
 
 use super::tables::ConditionId;
@@ -263,6 +261,13 @@ pub(in crate::validation) struct Code {
     pub(in crate::validation) value: &'static str,
     pub(in crate::validation) meaning: &'static str,
     pub(in crate::validation) legacy: &'static str,
+}
+
+/// `(value, scheme, "meaning")`, as messages name a coded concept.
+impl std::fmt::Display for Code {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "({}, {}, \"{}\")", self.value, self.scheme, self.meaning)
+    }
 }
 
 #[derive(Debug)]

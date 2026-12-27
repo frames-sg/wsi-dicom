@@ -1,3 +1,4 @@
+use crate::error::allocation_error;
 use crate::Error;
 use j2k_metal_support::{MetalImageLayout, ResidentMetalImage};
 use objc2::{rc::Retained, runtime::ProtocolObject, Message};
@@ -283,9 +284,9 @@ pub(crate) fn submit_images_for_same_queue_consumer(
     let mut tiles = Vec::new();
     tiles
         .try_reserve_exact(outputs.len())
-        .map_err(|_| Error::Unsupported {
-            reason: "pending Metal tile batch exceeds available memory".into(),
-        })?;
+        .map_err(allocation_error(
+            "pending Metal tile batch exceeds available memory",
+        ))?;
     for FreshMetalImageOutput { buffer, layout } in outputs {
         if buffer.device().registryID() != registry_id {
             return Err(support_error(

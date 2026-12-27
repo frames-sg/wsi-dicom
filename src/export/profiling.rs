@@ -8,7 +8,8 @@ use super::corpus_discovery::collect_wsi_candidate_paths;
 use super::defaults::default_transfer_syntax_for_open_slide;
 use super::jobs::{dicom_route_profile_jobs, DicomRouteProfileJob};
 use super::jpeg_baseline::{jpeg_baseline_route_frame_geometry, JpegBaselineFrameLocation};
-use crate::error::Error;
+use super::tile_grid::TileGrid;
+use crate::error::{allocation_error, Error};
 use crate::options::{
     ExportOptions, JpegDirectHtj2kProfile, NormalizedExportOptions, TransferSyntax,
 };
@@ -20,7 +21,7 @@ use crate::request::{
     CorpusRouteCoverageRequest, DefaultTransferSyntaxRequest, RouteCoverageRequest,
     RouteCoverageTarget, RouteProfileRequest, RouteProgressSink, SlideRouteCoverageRequest,
 };
-use crate::routing::{j2k_route_tile_size, open_slide};
+use crate::routing::open_slide;
 use crate::time::duration_as_reported_micros;
 
 #[cfg(all(feature = "metal", target_os = "macos"))]
@@ -50,13 +51,32 @@ impl RouteLevelDeadline {
     }
 }
 
-pub(super) fn validate_max_level_elapsed(
-    max_level_elapsed: Option<Duration>,
+/// Refuse limits of zero, under which a coverage profile measures nothing.
+fn validate_coverage_limits(request: &RouteCoverageRequest, context: &str) -> Result<(), Error> {
+    let zero_limit = if request.max_frames_per_level == 0 {
+        "max_frames_per_level > 0"
+    } else if request.max_levels == Some(0) {
+        "max_levels > 0 when provided"
+    } else if request.max_level_elapsed == Some(Duration::ZERO) {
+        "max_level_elapsed > 0 when provided"
+    } else {
+        return Ok(());
+    };
+    Err(Error::Unsupported {
+        reason: format!("{context} requires {zero_limit}"),
+    })
+}
+
+/// Route profiling runs only the JPEG Baseline and JPEG 2000 family routes.
+fn ensure_profiled_transfer_syntax(
+    transfer_syntax: TransferSyntax,
     context: &str,
 ) -> Result<(), Error> {
-    if max_level_elapsed == Some(Duration::ZERO) {
+    if transfer_syntax != TransferSyntax::JpegBaseline8Bit && !transfer_syntax.is_j2k_family() {
         return Err(Error::Unsupported {
-            reason: format!("{context} requires max_level_elapsed > 0 when provided"),
+            reason: format!(
+                "{context} currently supports JPEG Baseline, JPEG 2000, and HTJ2K transfer syntaxes"
+            ),
         });
     }
     Ok(())
@@ -102,15 +122,9 @@ fn route_profile_available_frames(
                 reason: "route profile JPEG frame count overflow".into(),
             });
     }
-    let (matrix_columns, matrix_rows) = level.dimensions;
-    let tile_size = j2k_route_tile_size(
-        options.semantics.tile_size,
-        options.semantics.transfer_syntax,
-        level,
-    )?;
-    matrix_columns
-        .div_ceil(u64::from(tile_size))
-        .checked_mul(matrix_rows.div_ceil(u64::from(tile_size)))
+    let grid = TileGrid::for_level(options, level)?;
+    grid.tiles_across
+        .checked_mul(grid.tiles_down)
         .ok_or_else(|| Error::Unsupported {
             reason: "route profile frame count overflow".into(),
         })
@@ -159,14 +173,7 @@ pub fn profile_dicom_routes(request: RouteProfileRequest) -> Result<RouteProfile
         None,
         request.source_aware_transfer_syntax,
     )?;
-    if options.semantics.transfer_syntax != TransferSyntax::JpegBaseline8Bit
-        && !options.semantics.transfer_syntax.is_j2k_family()
-    {
-        return Err(Error::Unsupported {
-            reason: "bounded route profiling currently supports JPEG Baseline, JPEG 2000, and HTJ2K transfer syntaxes"
-                .into(),
-        });
-    }
+    ensure_profiled_transfer_syntax(options.semantics.transfer_syntax, "bounded route profiling")?;
 
     let jobs = dicom_route_profile_jobs(&slide, Some(request.level), None)?;
     if jobs.is_empty() {
@@ -226,17 +233,7 @@ pub fn profile_dicom_route_coverage(
 ) -> Result<RouteCoverageReport, Error> {
     #[cfg(all(feature = "metal", target_os = "macos"))]
     load_persistent_auto_metal_input_route_cache_if_requested()?;
-    if request.max_frames_per_level == 0 {
-        return Err(Error::Unsupported {
-            reason: "route coverage profiling requires max_frames_per_level > 0".into(),
-        });
-    }
-    if request.max_levels == Some(0) {
-        return Err(Error::Unsupported {
-            reason: "route coverage profiling requires max_levels > 0 when provided".into(),
-        });
-    }
-    validate_max_level_elapsed(request.max_level_elapsed, "route coverage profiling")?;
+    validate_coverage_limits(&request, "route coverage profiling")?;
     let source_path = match &request.target {
         RouteCoverageTarget::Source(source_path) => source_path.clone(),
         RouteCoverageTarget::Corpus(_) => {
@@ -255,15 +252,10 @@ pub fn profile_dicom_route_coverage(
         request.max_levels,
         request.source_aware_transfer_syntax,
     )?;
-
-    if options.semantics.transfer_syntax != TransferSyntax::JpegBaseline8Bit
-        && !options.semantics.transfer_syntax.is_j2k_family()
-    {
-        return Err(Error::Unsupported {
-            reason: "route coverage profiling currently supports JPEG Baseline, JPEG 2000, and HTJ2K transfer syntaxes"
-                .into(),
-        });
-    }
+    ensure_profiled_transfer_syntax(
+        options.semantics.transfer_syntax,
+        "route coverage profiling",
+    )?;
 
     let jobs = dicom_route_profile_jobs(&slide, None, request.max_levels)?;
     if jobs.is_empty() {
@@ -277,18 +269,18 @@ pub fn profile_dicom_route_coverage(
     let mut jobs_by_level: BTreeMap<u32, Vec<DicomRouteProfileJob<'_>>> = BTreeMap::new();
     for job in jobs {
         let level_jobs = jobs_by_level.entry(job.coordinate.level_idx).or_default();
-        level_jobs.try_reserve(1).map_err(|_| Error::Unsupported {
-            reason: "route coverage level plan exceeds available memory".into(),
-        })?;
+        level_jobs.try_reserve(1).map_err(allocation_error(
+            "route coverage level plan exceeds available memory",
+        ))?;
         level_jobs.push(job);
     }
     let level_count = jobs_by_level.len();
     let mut levels = Vec::new();
     levels
         .try_reserve_exact(level_count)
-        .map_err(|_| Error::Unsupported {
-            reason: "route coverage level report exceeds available memory".into(),
-        })?;
+        .map_err(allocation_error(
+            "route coverage level report exceeds available memory",
+        ))?;
     let mut metrics = ExportMetrics::default();
     let mut available_frames = 0u64;
 
@@ -402,17 +394,7 @@ pub fn profile_slide_route_coverage(
 pub fn profile_dicom_route_corpus_coverage(
     request: RouteCoverageRequest,
 ) -> Result<RouteCorpusCoverageReport, Error> {
-    if request.max_frames_per_level == 0 {
-        return Err(Error::Unsupported {
-            reason: "corpus route coverage profiling requires max_frames_per_level > 0".into(),
-        });
-    }
-    if request.max_levels == Some(0) {
-        return Err(Error::Unsupported {
-            reason: "corpus route coverage profiling requires max_levels > 0 when provided".into(),
-        });
-    }
-    validate_max_level_elapsed(request.max_level_elapsed, "corpus route coverage profiling")?;
+    validate_coverage_limits(&request, "corpus route coverage profiling")?;
     let started = Instant::now();
     let source_root = match &request.target {
         RouteCoverageTarget::Corpus(source_root) => source_root.clone(),
@@ -423,29 +405,26 @@ pub fn profile_dicom_route_corpus_coverage(
         }
     };
     request.options.validate()?;
-    if !request.source_aware_transfer_syntax
-        && request.options.transfer_syntax != TransferSyntax::JpegBaseline8Bit
-        && !request.options.transfer_syntax.is_j2k_family()
-    {
-        return Err(Error::Unsupported {
-            reason: "corpus route coverage profiling currently supports JPEG Baseline, JPEG 2000, and HTJ2K transfer syntaxes"
-                .into(),
-        });
+    if !request.source_aware_transfer_syntax {
+        ensure_profiled_transfer_syntax(
+            request.options.transfer_syntax,
+            "corpus route coverage profiling",
+        )?;
     }
     let sources =
         collect_wsi_candidate_paths(&source_root, request.max_sources, request.max_depth)?;
     let mut reports = Vec::new();
     reports
         .try_reserve_exact(sources.len())
-        .map_err(|_| Error::Unsupported {
-            reason: "corpus coverage report plan exceeds available memory".into(),
-        })?;
+        .map_err(allocation_error(
+            "corpus coverage report plan exceeds available memory",
+        ))?;
     let mut failures = Vec::new();
     failures
         .try_reserve_exact(sources.len())
-        .map_err(|_| Error::Unsupported {
-            reason: "corpus coverage failure plan exceeds available memory".into(),
-        })?;
+        .map_err(allocation_error(
+            "corpus coverage failure plan exceeds available memory",
+        ))?;
     let mut metrics = ExportMetrics::default();
     let mut available_frames = 0u64;
 
@@ -539,9 +518,9 @@ fn corpus_transfer_syntax_uids(
     let mut transfer_syntax_uids = Vec::new();
     transfer_syntax_uids
         .try_reserve_exact(reports.len())
-        .map_err(|_| Error::Unsupported {
-            reason: "corpus transfer syntax summary exceeds available memory".into(),
-        })?;
+        .map_err(allocation_error(
+            "corpus transfer syntax summary exceeds available memory",
+        ))?;
     transfer_syntax_uids.extend(reports.iter().map(|report| report.transfer_syntax_uid));
     transfer_syntax_uids.sort_unstable();
     transfer_syntax_uids.dedup();

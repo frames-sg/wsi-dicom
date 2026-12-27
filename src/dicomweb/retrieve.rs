@@ -10,9 +10,10 @@ use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 
 use super::client::{Exchange, Request, BULKDATA_ACCEPT};
-use super::media::MediaType;
+use super::media::{reported_or_absent, JSON, XML, XML_ACCEPT};
 use super::report::Verdict;
-use super::response::{expect_multipart, expect_status, integer, sec, text};
+use super::response::{data_sets, expect_media_type, expect_status, find_by, integer, sec, text};
+use super::search::default_instance;
 use super::url::Url;
 use super::{DicomWebTransaction, Session, Target};
 use crate::validation::disclosure::withheld;
@@ -21,8 +22,6 @@ use crate::validation::{
     JsonSource,
 };
 
-const JSON: &str = "application/dicom+json";
-const XML_ACCEPT: &str = "multipart/related; type=\"application/dicom+xml\"";
 /// Distinct BulkDataURIs fetched per run.
 const MAX_BULK_FETCHES: usize = 8;
 
@@ -36,19 +35,20 @@ pub(super) struct Metadata {
 impl Metadata {
     /// The Data Set of SOP Instance `uid`.
     pub(super) fn object(&self, uid: &str) -> Option<&InMemDicomObject> {
+        find_by(&self.objects, tags::SOP_INSTANCE_UID, uid)
+    }
+
+    /// Where the Data Set of SOP Instance `uid` is in the Metadata's Array.
+    pub(super) fn position(&self, uid: &str) -> Option<usize> {
         self.objects
             .iter()
-            .find(|object| text(object, tags::SOP_INSTANCE_UID).as_deref() == Some(uid))
+            .position(|object| text(object, tags::SOP_INSTANCE_UID).as_deref() == Some(uid))
     }
 
     /// The BulkDataURI of SOP Instance `uid`'s Pixel Data, resolved against
     /// the Metadata request (10.4.1.1.6.1).
     pub(super) fn pixel_data_uri(&self, uid: &str) -> Option<Url> {
-        let index = self
-            .objects
-            .iter()
-            .position(|object| text(object, tags::SOP_INSTANCE_UID).as_deref() == Some(uid))?;
-        let prefix = format!("/{index}/");
+        let prefix = format!("/{}/", self.position(uid)?);
         bulk_references(&self.bytes, JsonSource::Metadata)?
             .into_iter()
             .find(|reference| reference.pixel_data && reference.pointer.starts_with(&prefix))
@@ -72,12 +72,12 @@ impl Metadata {
 
 /// Series Metadata (Table 10.4.1-2) in its Default media type,
 /// application/dicom+json (Table 10.4.4-1). Picks the Instance to target
-/// when the Search did not.
+/// when the Search did not, as the Search would have.
 pub(super) fn series_metadata(session: &mut Session<'_>, target: &mut Target) -> Option<Metadata> {
     const NAME: &str = "dicomweb-retrieve-metadata";
     const SECTIONS: &str = "10.4.1.1.2 Table 10.4.1-2, 10.4.3.3.2, 10.4.4 Table 10.4.4-1 and F.2.1";
-    if session.skipped(DicomWebTransaction::Metadata) {
-        session.not_run(NAME, SECTIONS, "skipped by request (--skip metadata)");
+    if let Some(reason) = session.skip_reason(DicomWebTransaction::Metadata) {
+        session.not_run(NAME, SECTIONS, &reason);
         return None;
     }
     let Some(path) = target.series_path() else {
@@ -85,9 +85,8 @@ pub(super) fn series_metadata(session: &mut Session<'_>, target: &mut Target) ->
         return None;
     };
     let mut verdict = Verdict::default();
-    let url = session.url(&format!("{path}/metadata"), None);
     let metadata = session
-        .send(&mut verdict, &Request::get(url, JSON))
+        .get(&mut verdict, &format!("{path}/metadata"), None, JSON)
         .and_then(|exchange| read_metadata(session, &mut verdict, exchange, target));
     session.push(verdict.finish(
         NAME,
@@ -108,7 +107,7 @@ fn read_metadata(
     }
     session.retrieved = true;
     session.audit.representation(&exchange);
-    super::response::expect_media_type(verdict, &exchange, JSON, "10.4.4 Table 10.4.4-1")?;
+    expect_media_type(verdict, &exchange, JSON, "10.4.4 Table 10.4.4-1")?;
     session.served("metadata");
     if !exchange.body.trim_ascii_start().starts_with(b"[") {
         verdict.fail(format!(
@@ -140,10 +139,7 @@ fn read_metadata(
     }
     match target.instance.clone() {
         Some(uid) => {
-            let present = objects.iter().any(|object| {
-                text(object, tags::SOP_INSTANCE_UID).as_deref() == Some(uid.as_str())
-            });
-            if !present {
+            if find_by(&objects, tags::SOP_INSTANCE_UID, &uid).is_none() {
                 verdict.fail(format!(
                     "{line}: the Series Metadata holds no Instance {} ({})",
                     withheld(&uid),
@@ -151,13 +147,16 @@ fn read_metadata(
                 ));
             }
         }
-        None => target.instance = smallest_slide(&objects),
+        None => {
+            target.instance =
+                default_instance(&objects).and_then(|object| text(object, tags::SOP_INSTANCE_UID));
+        }
     }
-    if let Some(object) = target.instance.as_deref().and_then(|uid| {
-        objects
-            .iter()
-            .find(|object| text(object, tags::SOP_INSTANCE_UID).as_deref() == Some(uid))
-    }) {
+    if let Some(object) = target
+        .instance
+        .as_deref()
+        .and_then(|uid| find_by(&objects, tags::SOP_INSTANCE_UID, uid))
+    {
         target.frames = target
             .frames
             .or_else(|| integer(object, tags::NUMBER_OF_FRAMES));
@@ -167,20 +166,6 @@ fn read_metadata(
         bytes: exchange.body,
         objects,
     })
-}
-
-/// The VL Whole Slide Microscopy Instance with the fewest Frames beyond one.
-fn smallest_slide(objects: &[InMemDicomObject]) -> Option<String> {
-    let frames = |object: &&InMemDicomObject| integer(object, tags::NUMBER_OF_FRAMES).unwrap_or(1);
-    objects
-        .iter()
-        .filter(|object| {
-            text(object, tags::SOP_CLASS_UID).as_deref() == Some(crate::VL_WSI_SOP_CLASS_UID)
-        })
-        .filter(|object| frames(object) > 1)
-        .min_by_key(|object| frames(object))
-        .or(objects.first())
-        .and_then(|object| text(object, tags::SOP_INSTANCE_UID))
 }
 
 /// Bulk Data resources (10.4.1.1.5): the non-Pixel Data BulkDataURIs of the
@@ -195,8 +180,8 @@ pub(super) fn bulkdata(
     const SECTIONS: &str =
         "10.4.1.1.5, 10.4.1.1.5.1, 10.4.3.3.5, 10.4.4 Table 10.4.4-1 and 8.7.3.3.1";
     let mut fetched = BTreeMap::new();
-    if session.skipped(DicomWebTransaction::Bulkdata) {
-        session.not_run(NAME, SECTIONS, "skipped by request (--skip bulkdata)");
+    if let Some(reason) = session.skip_reason(DicomWebTransaction::Bulkdata) {
+        session.not_run(NAME, SECTIONS, &reason);
         return fetched;
     }
     let Some(metadata) = metadata else {
@@ -259,13 +244,12 @@ fn bulk_value(
     if !expect_status(verdict, exchange, &[200], "10.4.3.1") {
         return None;
     }
-    let (_, parts) = expect_multipart(
+    let (_, parts) = session.retrieved_parts(
         verdict,
         exchange,
         Some("application/octet-stream"),
         "10.4.4 Table 10.4.4-1",
     )?;
-    session.audit.parts(exchange, &parts);
     let line = exchange.request_line();
     let [part] = parts.as_slice() else {
         verdict.fail(format!(
@@ -275,21 +259,11 @@ fn bulk_value(
         ));
         return None;
     };
-    let essence = part
-        .header("content-type")
-        .and_then(|value| MediaType::parse(value).ok())
-        .map(|media| media.essence);
-    if essence.as_deref() != Some("application/octet-stream") {
-        let shown = essence
-            .as_deref()
-            .and_then(|essence| MediaType::parse(essence).ok())
-            .map_or_else(
-                || "without Content-Type".to_string(),
-                |media| media.reported_essence().to_string(),
-            );
+    let media = part.media_type();
+    if media.as_ref().map(|media| media.essence.as_str()) != Some("application/octet-stream") {
         verdict.fail(format!(
             "{line}: the part is {}; uncompressed Bulk Data is application/octet-stream ({})",
-            shown,
+            reported_or_absent(media.as_ref()),
             sec("8.7.3.3.1")
         ));
     }
@@ -355,24 +329,15 @@ pub(super) fn instance_metadata(
     const JSON_SECTIONS: &str = "10.4.1.1.2 Table 10.4.1-2, 10.4.3.3.2 and 10.4.4 Table 10.4.4-1";
     const XML_NAME: &str = "dicomweb-retrieve-metadata-xml";
     const XML_SECTIONS: &str = "10.4.4 Table 10.4.4-1, 8.7.3.2 Table 8.7.3-3 and 8.6.1.2";
-    let path = target.instance_path();
-    let reason = if session.skipped(DicomWebTransaction::Metadata) {
-        Some("skipped by request (--skip metadata)")
-    } else if path.is_none() {
-        Some("no Instance to target")
-    } else {
-        None
-    };
-    if let Some(reason) = reason {
-        session.not_run(JSON_NAME, JSON_SECTIONS, reason);
-        session.not_run(XML_NAME, XML_SECTIONS, reason);
+    if let Some(reason) = session.unavailable(target, DicomWebTransaction::Metadata) {
+        session.not_run(JSON_NAME, JSON_SECTIONS, &reason);
+        session.not_run(XML_NAME, XML_SECTIONS, &reason);
         return;
     }
-    let path = path.unwrap_or_default();
+    let path = format!("{}/metadata", target.instance_path().unwrap_or_default());
     let uid = target.instance.clone().unwrap_or_default();
-    let url = session.url(&format!("{path}/metadata"), None);
     let mut verdict = Verdict::default();
-    if let Some(exchange) = session.send(&mut verdict, &Request::get(url.clone(), JSON)) {
+    if let Some(exchange) = session.get(&mut verdict, &path, None, JSON) {
         let expected = series.and_then(|metadata| metadata.object(&uid));
         instance_json(session, &mut verdict, &exchange, &uid, expected);
     }
@@ -382,7 +347,7 @@ pub(super) fn instance_metadata(
         "the Instance Metadata is one Data Set, with the Attributes the Series Metadata holds for it",
     ));
     let mut verdict = Verdict::default();
-    if let Some(exchange) = session.send(&mut verdict, &Request::get(url, XML_ACCEPT)) {
+    if let Some(exchange) = session.get(&mut verdict, &path, None, XML_ACCEPT) {
         instance_xml(session, &mut verdict, &exchange);
     }
     session.push(verdict.finish(
@@ -403,9 +368,7 @@ fn instance_json(
         return;
     }
     session.audit.representation(exchange);
-    if super::response::expect_media_type(verdict, exchange, JSON, "10.4.4 Table 10.4.4-1")
-        .is_none()
-    {
+    if expect_media_type(verdict, exchange, JSON, "10.4.4 Table 10.4.4-1").is_none() {
         return;
     }
     let line = exchange.request_line();
@@ -416,17 +379,8 @@ fn instance_json(
             sec("F.2.1 and 10.4.4")
         ));
     }
-    let objects = match read_json_data_sets(&exchange.body, &BTreeMap::new()) {
-        Ok((objects, violations)) => {
-            if let Some(violations) = violations {
-                verdict.fail(format!("{line}: {violations}"));
-            }
-            objects
-        }
-        Err(reason) => {
-            verdict.fail(format!("{line}: {reason}"));
-            return;
-        }
+    let Some(objects) = data_sets(verdict, exchange) else {
+        return;
     };
     let [object] = objects.as_slice() else {
         verdict.fail(format!(
@@ -478,36 +432,19 @@ fn instance_xml(session: &mut Session<'_>, verdict: &mut Verdict, exchange: &Exc
     ) {
         return;
     }
-    let Some((_, parts)) = expect_multipart(
-        verdict,
-        exchange,
-        Some("application/dicom+xml"),
-        "10.4.4 Table 10.4.4-1",
-    ) else {
+    let Some((_, parts)) =
+        session.retrieved_parts(verdict, exchange, Some(XML), "10.4.4 Table 10.4.4-1")
+    else {
         return;
     };
-    session.audit.parts(exchange, &parts);
     let line = exchange.request_line();
-    if parts.is_empty() {
-        return;
-    }
     for (index, part) in parts.iter().enumerate() {
-        let essence = part
-            .header("content-type")
-            .and_then(|value| MediaType::parse(value).ok())
-            .map(|media| media.essence);
-        if essence.as_deref() != Some("application/dicom+xml") {
-            let shown = essence
-                .as_deref()
-                .and_then(|essence| MediaType::parse(essence).ok())
-                .map_or_else(
-                    || "without Content-Type".to_string(),
-                    |media| media.reported_essence().to_string(),
-                );
+        let media = part.media_type();
+        if media.as_ref().map(|media| media.essence.as_str()) != Some(XML) {
             verdict.fail(format!(
                 "{line}: part {} is {}, not application/dicom+xml ({})",
                 index + 1,
-                shown,
+                reported_or_absent(media.as_ref()),
                 sec("8.7.3.2 Table 8.7.3-3")
             ));
         }

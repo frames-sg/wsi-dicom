@@ -337,6 +337,113 @@ fn motion_syntaxes_are_rejected_with_their_attribute_departures() {
     }
 }
 
+/// Every Transfer Syntax with a PS3.5 table of Photometric Interpretations,
+/// and one without: the Values a VL WSI image may declare with it, whether it
+/// admits 8-bit samples only, and the statement the message cites.
+#[test]
+fn each_syntax_admits_its_table_within_the_wsi_photometric_interpretations() {
+    use super::pixel_syntax::validate_photometric_for_syntax;
+    use crate::validation::iod::EDITION;
+
+    const MONOCHROME_OR_RGB: &[&str] = &["MONOCHROME2", "RGB"];
+    const DCT: &[&str] = &["MONOCHROME2", "YBR_FULL_422", "RGB"];
+    const REVERSIBLE: &[&str] = &["MONOCHROME2", "YBR_RCT", "RGB"];
+    const IRREVERSIBLE: &[&str] = &["MONOCHROME2", "YBR_RCT", "YBR_ICT", "RGB"];
+    const REFERENCED: &[&str] = &["MONOCHROME2", "YBR_ICT", "YBR_RCT"];
+    const EVERY_VALUE: [&str; 10] = [
+        "MONOCHROME1",
+        "MONOCHROME2",
+        "PALETTE COLOR",
+        "RGB",
+        "YBR_FULL",
+        "YBR_FULL_422",
+        "YBR_PARTIAL_420",
+        "YBR_ICT",
+        "YBR_RCT",
+        "XYB",
+    ];
+    let jpeg = "8.2.1 Table 8.2.1-1";
+    let lossless_jpeg = "8.2.1 Table 8.2.1-2";
+    let jpeg_ls = "8.2.3 Table 8.2.3-1";
+    let j2k = "8.2.4 Table 8.2.4-1";
+    let htj2k = "8.2.14 Table 8.2.14-1";
+    let jpeg_xl = "8.2.15 Table 8.2.15-1";
+    for (syntax, admitted, eight_bit, citation) in [
+        (uids::JPEG_BASELINE8_BIT, DCT, true, jpeg),
+        (uids::JPEG_EXTENDED12_BIT, &["MONOCHROME2"][..], true, jpeg),
+        (uids::JPEG_LOSSLESS, MONOCHROME_OR_RGB, false, lossless_jpeg),
+        (
+            uids::JPEG_LOSSLESS_SV1,
+            MONOCHROME_OR_RGB,
+            false,
+            lossless_jpeg,
+        ),
+        (
+            uids::RLE_LOSSLESS,
+            MONOCHROME_OR_RGB,
+            false,
+            "8.2.2 Table 8.2.2-1",
+        ),
+        (uids::JPEGLS_LOSSLESS, MONOCHROME_OR_RGB, false, jpeg_ls),
+        (
+            uids::JPEGLS_NEAR_LOSSLESS,
+            MONOCHROME_OR_RGB,
+            false,
+            jpeg_ls,
+        ),
+        (uids::JPEG2000_LOSSLESS, REVERSIBLE, false, j2k),
+        (uids::JPEG2000, IRREVERSIBLE, false, j2k),
+        (uids::JPEG2000MC_LOSSLESS, REVERSIBLE, false, "8.2.4"),
+        (uids::JPEG2000MC, IRREVERSIBLE, false, "8.2.4"),
+        (uids::HTJ2K_LOSSLESS, REVERSIBLE, false, htj2k),
+        (uids::HTJ2K_LOSSLESS_RPCL, REVERSIBLE, false, htj2k),
+        (uids::HTJ2K, IRREVERSIBLE, false, htj2k),
+        (uids::JPEGXL_LOSSLESS, REVERSIBLE, false, jpeg_xl),
+        (uids::JPEGXL, REVERSIBLE, false, jpeg_xl),
+        (uids::JPEGXLJPEG_RECOMPRESSION, DCT, true, jpeg_xl),
+        (uids::JPIP_REFERENCED, REFERENCED, false, "A.6"),
+        (uids::JPIP_REFERENCED_DEFLATE, REFERENCED, false, "A.6"),
+        (uids::JPIPHTJ2K_REFERENCED, REFERENCED, false, "A.11"),
+        (
+            uids::JPIPHTJ2K_REFERENCED_DEFLATE,
+            REFERENCED,
+            false,
+            "A.11",
+        ),
+        (
+            uids::EXPLICIT_VR_LITTLE_ENDIAN,
+            MONOCHROME_OR_RGB,
+            false,
+            "8.2",
+        ),
+        (
+            uids::DEFLATED_IMAGE_FRAME_COMPRESSION,
+            MONOCHROME_OR_RGB,
+            false,
+            "8.2",
+        ),
+        (uids::MPEG2MPML, MONOCHROME_OR_RGB, false, "8.2"),
+    ] {
+        for photometric in EVERY_VALUE {
+            let expected = if admitted.contains(&photometric) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Photometric Interpretation {photometric} is not permitted with Transfer Syntax {syntax}; a VL WSI image in this syntax uses {} (PS3.3 {EDITION} C.8.12.4.1.5, PS3.5 {EDITION} {citation})",
+                    admitted.join(", ")
+                ))
+            };
+            assert_eq!(
+                validate_photometric_for_syntax(syntax, photometric, 8),
+                expected,
+                "{syntax} with {photometric}"
+            );
+        }
+        let sixteen_bit = validate_photometric_for_syntax(syntax, "MONOCHROME2", 16);
+        assert_eq!(sixteen_bit.is_err(), eight_bit, "{syntax}: {sixteen_bit:?}");
+    }
+}
+
 fn wsi_with(elements: Vec<InMemElement>) -> DefaultDicomObject {
     let mut all = pixels(1, "MONOCHROME2", 8);
     all.extend(elements);
@@ -976,4 +1083,289 @@ fn frames_of_one_index_may_spread_until_they_reach_another_index() {
         error.contains("a Frame with index 1 has Value 16, nearer to the typical Value 20 of index 2 than half the gap from the typical Value 10 of index 1"),
         "{error}"
     );
+}
+
+/// The violations in the message of the failed series set check of
+/// `objects`, each of a file name.
+fn series_set_violations(objects: &[(&str, DefaultDicomObject)]) -> String {
+    use super::series_set::{run_series_set_check, SeriesFacts};
+    use crate::validation::iod::EDITION;
+    let facts: Vec<SeriesFacts> = objects
+        .iter()
+        .map(|(name, object)| SeriesFacts::of(object, std::path::Path::new(name), VL_WSI))
+        .collect();
+    let (check, _) = run_series_set_check(&facts).expect("a check of the objects");
+    assert_eq!(check.status, crate::ValidationStatus::Failed);
+    let citation = format!(
+        "DICOM PS3.3 {EDITION} C.7.1.4, C.7.4.1, C.7.6.1.1.5, C.7.6.16, C.7.6.22, C.8.20.2.2, C.8.32.2.1 and C.12.3, and PS3.5 {EDITION} 9: "
+    );
+    check
+        .message
+        .strip_prefix(&citation)
+        .unwrap_or_else(|| panic!("{}", check.message))
+        .to_string()
+}
+
+#[test]
+fn images_of_two_slides_sharing_a_frame_of_reference_fail_the_series_set() {
+    let image = |instance: &str, container: &str| {
+        object(
+            uids::EXPLICIT_VR_LITTLE_ENDIAN,
+            vec![
+                text(tags::SOP_INSTANCE_UID, VR::UI, instance),
+                text(
+                    tags::FRAME_OF_REFERENCE_UID,
+                    VR::UI,
+                    "1.2.826.0.1.3680043.10.999.1",
+                ),
+                text(tags::CONTAINER_IDENTIFIER, VR::LO, container),
+            ],
+        )
+    };
+    // The slide of the first image is the one each later image is held to.
+    assert_eq!(
+        series_set_violations(&[
+            ("a.dcm", image("1.2.826.0.1.3680043.10.999.2", "S-1")),
+            ("b.dcm", image("1.2.826.0.1.3680043.10.999.3", "S-22")),
+            ("c.dcm", image("1.2.826.0.1.3680043.10.999.4", "S-1")),
+        ]),
+        format!(
+            "Frame of Reference UID (value withheld: identifying; 28 characters) is shared by images of slides (value withheld: identifying; 3 characters) (a.dcm) and (value withheld: identifying; 4 characters) (b.dcm), first differing at character 3; images sharing a slide-related Frame of Reference are spatially related to one slide (PS3.3 {} C.7.4.1.1.1 and C.8.12.2.1)",
+            crate::validation::iod::EDITION
+        )
+    );
+}
+
+#[test]
+fn a_dimension_organization_indexing_other_attributes_fails_the_series_set() {
+    let image = |instance: &str, pointer: Tag| {
+        object(
+            uids::EXPLICIT_VR_LITTLE_ENDIAN,
+            vec![
+                text(tags::SOP_INSTANCE_UID, VR::UI, instance),
+                sequence(
+                    tags::DIMENSION_INDEX_SEQUENCE,
+                    vec![item(vec![
+                        text(
+                            tags::DIMENSION_ORGANIZATION_UID,
+                            VR::UI,
+                            "1.2.826.0.1.3680043.10.999.5",
+                        ),
+                        tag_value(tags::DIMENSION_INDEX_POINTER, pointer),
+                    ])],
+                ),
+            ],
+        )
+    };
+    let row = tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX;
+    let column = tags::COLUMN_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX;
+    assert_eq!(
+        series_set_violations(&[
+            ("a.dcm", image("1.2.826.0.1.3680043.10.999.6", row)),
+            ("b.dcm", image("1.2.826.0.1.3680043.10.999.7", column)),
+            ("c.dcm", image("1.2.826.0.1.3680043.10.999.8", row)),
+        ]),
+        format!(
+            "Dimension Organization UID (value withheld: identifying; 28 characters) indexes different Attributes in a.dcm and b.dcm; shared indices shall have the same meaning (PS3.3 {} C.7.6.17.2)",
+            crate::validation::iod::EDITION
+        )
+    );
+}
+
+#[test]
+fn frame_references_to_unknown_optical_paths_and_specimens_are_counted_from_the_first() {
+    let identification = |identifier: &str| {
+        sequence(
+            tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE,
+            vec![item(vec![text(
+                tags::OPTICAL_PATH_IDENTIFIER,
+                VR::SH,
+                identifier,
+            )])],
+        )
+    };
+    let specimen = |uid: &str| item(vec![text(tags::SPECIMEN_UID, VR::UI, uid)]);
+    let reference = |uid: &str| sequence(tags::SPECIMEN_REFERENCE_SEQUENCE, vec![specimen(uid)]);
+    let image = object(
+        uids::EXPLICIT_VR_LITTLE_ENDIAN,
+        vec![
+            sequence(
+                tags::OPTICAL_PATH_SEQUENCE,
+                vec![item(vec![text(tags::OPTICAL_PATH_IDENTIFIER, VR::SH, "1")])],
+            ),
+            sequence(
+                tags::SPECIMEN_DESCRIPTION_SEQUENCE,
+                vec![specimen("1.2.826.0.1.3680043.10.999.1")],
+            ),
+            sequence(
+                tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE,
+                vec![item(vec![identification("1")])],
+            ),
+            sequence(
+                tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+                vec![
+                    item(vec![identification("2")]),
+                    item(vec![
+                        identification("1"),
+                        reference("1.2.826.0.1.3680043.10.999.20"),
+                    ]),
+                    item(vec![
+                        identification("3"),
+                        reference("1.2.826.0.1.3680043.10.999.1"),
+                    ]),
+                    item(vec![reference("1.2.826.0.1.3680043.10.999.300")]),
+                ],
+            ),
+        ],
+    );
+    let edition = crate::validation::iod::EDITION;
+    assert_eq!(
+        super::wsi_image::validate_wsi_image_rule(&image, VL_WSI),
+        Err(format!(
+            "Per-Frame Functional Groups Sequence[1] > Optical Path Identification Sequence > Optical Path Identifier \"2\" names no Optical Path Sequence Item (2 Frame group(s); PS3.3 {edition} C.8.12.6.2); Per-Frame Functional Groups Sequence[2] > Specimen Reference Sequence (0048,0110) > Specimen UID (value withheld: identifying; 29 characters) is not in the Specimen Description Sequence (0040,0560), which identifies each specimen imaged in the Pixel Data (2 reference(s); PS3.3 {edition} C.8.12.6.3 and C.7.6.22)"
+        ))
+    );
+}
+
+/// A 6x4 RGB frame that dcmtk 3.7 (CharLS) encoded near-lossless with NEAR
+/// `near`; 0 selects lossless coding.
+fn jpeg_ls_stream(near: u8) -> Vec<u8> {
+    let mut stream: Vec<u8> = vec![
+        0xFF, 0xD8, 0xFF, 0xF7, 0x00, 0x11, 0x08, 0x00, 0x04, 0x00, 0x06, 0x03, 0x01, 0x11, 0x00,
+        0x02, 0x11, 0x00, 0x03, 0x11, 0x00, 0xFF, 0xDA, 0x00, 0x0C, 0x03, 0x01, 0x00, 0x02, 0x00,
+        0x03, 0x00, near, 0x01, 0x00,
+    ];
+    stream.extend_from_slice(&[0x00, 0x54, 0x00, 0x00, 0x02, 0x73, 0xFF, 0xD9]);
+    stream
+}
+
+/// `stream` with `count` FFH fill bytes before the marker at `marker`, which
+/// "may precede" any marker (ISO/IEC 10918-1 B.1.1.2).
+fn with_fill_bytes(stream: &[u8], marker: usize, count: usize) -> Vec<u8> {
+    assert_eq!(stream[marker], 0xFF, "a marker begins at {marker}");
+    let mut filled = stream[..marker].to_vec();
+    filled.extend(std::iter::repeat_n(0xFF, count));
+    filled.extend_from_slice(&stream[marker..]);
+    filled
+}
+
+/// A VL WSI object in the JPEG-LS Near-Lossless Transfer Syntax whose Lossy
+/// Image Compression is 00 and whose one Frame is `stream`.
+fn near_lossless_wsi(stream: Vec<u8>) -> DefaultDicomObject {
+    declared_lossless(uids::JPEGLS_NEAR_LOSSLESS, stream)
+}
+
+/// A VL WSI object in Transfer Syntax `syntax` whose Lossy Image Compression
+/// is 00 and whose one Frame is `stream`.
+fn declared_lossless(syntax: &str, stream: Vec<u8>) -> DefaultDicomObject {
+    let mut stream = stream;
+    if stream.len() % 2 == 1 {
+        stream.push(0);
+    }
+    object(
+        syntax,
+        vec![
+            text(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "00"),
+            DataElement::new(
+                tags::PIXEL_DATA,
+                VR::OB,
+                dicom_core::value::Value::PixelSequence(
+                    dicom_core::value::PixelFragmentSequence::new(Vec::<u32>::new(), vec![stream]),
+                ),
+            ),
+        ],
+    )
+}
+
+/// The lossy-history rule reads a JPEG-LS scan header by the marker grammar
+/// the codestream check reads it by: fill bytes before a marker, standalone
+/// markers and a scan header as long as it declares.
+#[test]
+fn near_lossless_evidence_is_read_past_fill_bytes() {
+    use super::instance::validate_lossy_rule;
+    const SOF: usize = 2;
+    const SOS: usize = 21;
+    let evidence = "Lossy Image Compression is 00, but the Frames are JPEG-LS scans with a NEAR parameter greater than 0";
+    let near_lossless = jpeg_ls_stream(3);
+    assert_eq!(near_lossless[SOF..SOF + 2], [0xFF, 0xF7]);
+    assert_eq!(near_lossless[SOS..SOS + 2], [0xFF, 0xDA]);
+    for (name, stream) in [
+        ("no fill bytes", near_lossless.clone()),
+        ("one before SOS", with_fill_bytes(&near_lossless, SOS, 1)),
+        ("three before SOS", with_fill_bytes(&near_lossless, SOS, 3)),
+        ("one before SOF55", with_fill_bytes(&near_lossless, SOF, 1)),
+    ] {
+        let error = validate_lossy_rule(&near_lossless_wsi(stream), VL_WSI)
+            .expect_err(&format!("{name}: NEAR 3 is lossy"));
+        assert!(error.contains(evidence), "{name}: {error}");
+    }
+    // NEAR 0 is lossless coding, with or without fill bytes.
+    let lossless = jpeg_ls_stream(0);
+    for stream in [lossless.clone(), with_fill_bytes(&lossless, SOS, 2)] {
+        validate_lossy_rule(&near_lossless_wsi(stream), VL_WSI).unwrap();
+    }
+}
+
+/// A JPEG 2000 main header: SOC, the SIZ of one 16x16 8-bit component, a COD
+/// whose wavelet transformation is `transform`, then SOT.
+fn j2k_main_header(transform: u8) -> Vec<u8> {
+    let mut header = vec![0xFF, 0x4F, 0xFF, 0x51, 0x00, 0x29, 0x00, 0x00];
+    // Xsiz, Ysiz, XOsiz, YOsiz, XTsiz, YTsiz, XTOsiz and YTOsiz.
+    for value in [16u32, 16, 0, 0, 16, 16, 0, 0] {
+        header.extend_from_slice(&value.to_be_bytes());
+    }
+    header.extend_from_slice(&[0x00, 0x01, 0x07, 0x01, 0x01]);
+    header.extend_from_slice(&[0xFF, 0x52, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x01, 0x00]);
+    header.extend_from_slice(&[0x05, 0x04, 0x04, 0x00, transform]);
+    header.extend_from_slice(&[0xFF, 0x90, 0x00, 0x0A]);
+    header
+}
+
+/// The lossy-history rule reads a JPEG 2000 main header as the codestream
+/// check reads it: the COD of a header that check finds malformed before it
+/// is no evidence of the coding.
+#[test]
+fn irreversible_evidence_is_read_by_the_grammar_of_the_codestream_check() {
+    use super::instance::validate_lossy_rule;
+    /// Where the COD of `j2k_main_header` begins, after SOC and SIZ.
+    const COD: usize = 45;
+    let evidence = "Lossy Image Compression is 00, but the Frames are JPEG 2000 codestreams whose COD selects the irreversible 9-7 wavelet";
+    let irreversible = j2k_main_header(0);
+    assert_eq!(irreversible[COD..COD + 2], [0xFF, 0x52]);
+    let error = validate_lossy_rule(
+        &declared_lossless(uids::JPEG2000, irreversible.clone()),
+        VL_WSI,
+    )
+    .expect_err("the 9-7 wavelet is lossy");
+    assert!(error.contains(evidence), "{error}");
+    validate_lossy_rule(
+        &declared_lossless(uids::JPEG2000, j2k_main_header(1)),
+        VL_WSI,
+    )
+    .unwrap();
+    let inserted = |at: usize, bytes: &[u8]| {
+        let mut header = irreversible[..at].to_vec();
+        header.extend_from_slice(bytes);
+        header.extend_from_slice(&irreversible[at..]);
+        header
+    };
+    for (name, header) in [
+        // The codestream check: "begins with ..., not the SOC and SIZ markers".
+        (
+            "no SIZ",
+            [&irreversible[..2], &irreversible[COD..]].concat(),
+        ),
+        // "byte 45 holds 0000H where a marker is expected".
+        (
+            "no marker before COD",
+            inserted(COD, &[0x00, 0x00, 0x00, 0x02]),
+        ),
+        // "SOD (FF93H) appears before the first SOT".
+        ("SOD before COD", inserted(COD, &[0xFF, 0x93, 0x00, 0x02])),
+        // "marker FFD9H appears inside a header".
+        ("EOC before COD", inserted(COD, &[0xFF, 0xD9, 0x00, 0x02])),
+    ] {
+        let result = validate_lossy_rule(&declared_lossless(uids::JPEG2000, header), VL_WSI);
+        assert_eq!(result, Ok(()), "{name}");
+    }
 }

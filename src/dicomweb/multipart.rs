@@ -6,7 +6,8 @@
 //! the part it occurs in, and a part whose Content-Length disagrees with its
 //! delimiters is reported rather than silently re-cut.
 
-use super::EDITION;
+use super::media::{is_token, MediaType};
+use super::{first_value, EDITION};
 
 /// Parts beyond this count are not read.
 const MAX_PARTS: usize = 100_000;
@@ -23,10 +24,13 @@ pub(crate) struct Part<'a> {
 impl Part<'_> {
     /// The first value of header field `name` (lowercase).
     pub(crate) fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(candidate, _)| candidate == name)
-            .map(|(_, value)| value.as_str())
+        first_value(&self.headers, name)
+    }
+
+    /// The part's Content-Type, if it has one that is a media type.
+    pub(crate) fn media_type(&self) -> Option<MediaType> {
+        self.header("content-type")
+            .and_then(|value| MediaType::parse(value).ok())
     }
 }
 
@@ -170,10 +174,8 @@ fn read_part<'a>(
             end + 4,
         )
     };
-    let declared = headers
-        .iter()
-        .find(|(name, _)| name == "content-length")
-        .map(|(_, value)| value.trim().parse::<usize>());
+    let declared =
+        first_value(&headers, "content-length").map(|value| value.trim().parse::<usize>());
     let found = find(body, delimiter, payload_start).ok_or_else(|| {
         format!(
             "part {number}: no delimiter ends the part; the payload is truncated ({})",
@@ -229,12 +231,7 @@ fn header_fields(
             continue;
         }
         match line.split_once(':') {
-            Some((name, value))
-                if !name.is_empty()
-                    && name.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
-                    }) =>
-            {
+            Some((name, value)) if is_token(name) => {
                 fields.push((name.to_ascii_lowercase(), value.trim().to_string()));
             }
             _ => violations.push(format!(

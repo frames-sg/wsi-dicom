@@ -337,6 +337,57 @@ fn grayscale_export_writes_the_monochrome2_conformance_attributes() {
 }
 
 #[test]
+fn export_rejects_multiple_source_optical_paths_without_publishing_an_instance() {
+    use dicom_core::{value::DataSetSequence, DataElement, VR};
+    use dicom_object::InMemDicomObject;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source.dcm");
+    write_source_dicom(&source);
+    let mut object = dicom_object::open_file(&source).unwrap();
+    let paths: Vec<InMemDicomObject> = ["A", "B"]
+        .into_iter()
+        .map(|id| {
+            InMemDicomObject::from_element_iter([DataElement::new(
+                tags::OPTICAL_PATH_IDENTIFIER,
+                VR::SH,
+                id,
+            )])
+        })
+        .collect();
+    object.put(DataElement::new(
+        tags::OPTICAL_PATH_SEQUENCE,
+        VR::SQ,
+        DataSetSequence::from(paths),
+    ));
+    object.write_to_file(&source).unwrap();
+    let out = tmp.path().join("out");
+    let error = export_dicom(ExportRequest {
+        source_path: source,
+        output_dir: out.clone(),
+        options: ExportOptions {
+            tile_size: 2,
+            encode_backend: EncodeBackendPreference::CpuOnly,
+            ..ExportOptions::default()
+        },
+        color_management: ColorManagement::SourceOrSrgb,
+        metadata: MetadataSource::ResearchPlaceholder,
+        level_filter: None,
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("optical paths"), "{error}");
+    assert!(
+        !out.exists()
+            || std::fs::read_dir(out).unwrap().all(|entry| entry
+                .unwrap()
+                .path()
+                .extension()
+                .is_none_or(|ext| ext != "dcm"))
+    );
+}
+
+#[test]
 fn lossless_export_preserves_declared_source_lossy_history() {
     let tmp = tempfile::tempdir().unwrap();
     let raw_source = tmp.path().join("raw-source.dcm");
@@ -1134,4 +1185,56 @@ fn jpeg_baseline_raw_passthrough_requires_jpeg_compression_and_matching_geometry
         &padded_edge,
         FrameExtent::at(1, 0, 100, 512, 200, 512)
     ));
+}
+
+#[cfg(all(feature = "metal", target_os = "macos"))]
+#[test]
+fn prefer_device_htj2k_rpcl_export_writes_gpu_and_cpu_lane_instances_in_level_order() {
+    if j2k_metal_support::system_default_device().is_err() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let source_dir = tmp.path().join("source");
+    std::fs::create_dir_all(&source_dir).unwrap();
+    let level0 = source_dir.join("level0.dcm");
+    // 144 frames exceed the CPU lane's limit of 128 and 36 frames do not.
+    write_source_dicom_with_dimensions(&level0, "1.2.826.0.1.3680043.10.999.91", 96, 96);
+    write_source_dicom_with_dimensions(
+        &source_dir.join("level1.dcm"),
+        "1.2.826.0.1.3680043.10.999.92",
+        48,
+        48,
+    );
+
+    let report = export_dicom(ExportRequest {
+        source_path: level0,
+        output_dir: tmp.path().join("out"),
+        options: ExportOptions {
+            tile_size: 8,
+            transfer_syntax: TransferSyntax::Htj2kLosslessRpcl,
+            encode_backend: EncodeBackendPreference::PreferDevice,
+            codec_validation: CodecValidation::Disabled,
+            ..ExportOptions::default()
+        },
+        color_management: ColorManagement::SourceOrSrgb,
+        metadata: MetadataSource::ResearchPlaceholder,
+        level_filter: None,
+    })
+    .unwrap();
+
+    let lanes = report
+        .instances
+        .iter()
+        .map(|instance| {
+            (
+                instance.level,
+                instance.frame_count,
+                instance.metrics.routes.gpu_encode_frames,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(lanes, [(0, 144, 144), (1, 36, 0)]);
+    for instance in &report.instances {
+        assert!(instance.path.is_file());
+    }
 }

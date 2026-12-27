@@ -31,7 +31,11 @@ use super::pixel_structure::{dicom_frame_count, optional_u64_values, visit_encap
 use super::wsi_conformance::rule_path;
 use super::{intrinsic_check, ValidationCheck, ValidationStatus};
 
-const CODESTREAM_RULE: &str = "intrinsic-wsi-dicom-codestream";
+pub(super) const CODESTREAM_RULE: &str = "intrinsic-wsi-dicom-codestream";
+
+// The lossy-history rule reads the coding from a header as this check does.
+pub(super) use j2k::main_header_wavelet as j2k_main_header_wavelet;
+pub(super) use jpeg_ls::first_scan_near as jpeg_ls_first_scan_near;
 
 /// The codestream check of one object. A Transfer Syntax that encapsulates no
 /// codestream this rule parses (native, Deflated Explicit VR, video, JPIP
@@ -120,6 +124,7 @@ fn check_frames(
     let declared = Declared::read(object, syntax);
     let profiles = matches!(codec, Codec::Jpeg(_)).then(|| icc::FrameProfiles::read(object));
     visit_encapsulated_frames(
+        syntax,
         sequence,
         frame_count,
         extended_offsets.as_deref(),

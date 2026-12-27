@@ -45,7 +45,6 @@ fn lossy(width: u32, height: u32, components: u16, mode: J2kBlockCodingMode) -> 
         .codestream
 }
 
-/// A Part 1 codestream with the reversible color transformation.
 pub(super) fn lossless_rgb(width: u32, height: u32) -> Vec<u8> {
     lossless(width, height, 3, J2kLosslessEncodeOptions::default())
 }
@@ -69,7 +68,6 @@ fn color(syntax: &str, (rows, columns): (u32, u32), photometric: &str) -> Declar
     declared(syntax, (rows, columns), 3, 8, photometric)
 }
 
-/// Offset of a main header marker, which precedes the first SOT.
 fn main_marker(codestream: &[u8], marker: u16) -> usize {
     let tile = find(codestream, &[0xFF, 0x90]);
     find(&codestream[..tile], &marker.to_be_bytes())
@@ -144,19 +142,19 @@ fn image_and_tile_size_agrees_with_the_image_pixel_attributes() {
     for (declared, expected) in [
         (
             color(PART1_LOSSLESS, (16, 16), "YBR_RCT"),
-            "Frame 1: SIZ height (Ysiz - YOsiz) is 8 but Rows (0028,0010) is 16 (PS3.5 2026d 8.2.4)",
+            "Frame 1: SIZ height (Ysiz - YOsiz) is 8 but Rows (0028,0010) is 16 (PS3.5 2026e 8.2.4)",
         ),
         (
             color(PART1_LOSSLESS, (8, 8), "YBR_RCT"),
-            "SIZ width (Xsiz - XOsiz) is 16 but Columns (0028,0011) is 8 (PS3.5 2026d 8.2.4)",
+            "SIZ width (Xsiz - XOsiz) is 16 but Columns (0028,0011) is 8 (PS3.5 2026e 8.2.4)",
         ),
         (
             declared(PART1_LOSSLESS, (8, 16), 1, 8, "MONOCHROME2"),
-            "SIZ Csiz is 3 but Samples per Pixel (0028,0002) is 1 (PS3.5 2026d 8.2.4)",
+            "SIZ Csiz is 3 but Samples per Pixel (0028,0002) is 1 (PS3.5 2026e 8.2.4)",
         ),
         (
             declared(PART1_LOSSLESS, (8, 16), 3, 12, "YBR_RCT"),
-            "SIZ component 0 precision (Ssiz) is 8 but Bits Stored (0028,0101) is 12 (PS3.5 2026d 8.2.4)",
+            "SIZ component 0 precision (Ssiz) is 8 but Bits Stored (0028,0101) is 12 (PS3.5 2026e 8.2.4)",
         ),
     ] {
         assert_violation(&check_frame(&codestream, &declared), expected);
@@ -165,14 +163,14 @@ fn image_and_tile_size_agrees_with_the_image_pixel_attributes() {
     signed.pixel_representation.value = Some(1);
     assert_violation(
         &check_frame(&codestream, &signed),
-        "SIZ component 0 sign (Ssiz) is 0 but Pixel Representation (0028,0103) is 1 (PS3.5 2026d 8.2.4)",
+        "SIZ component 0 sign (Ssiz) is 0 but Pixel Representation (0028,0103) is 1 (PS3.5 2026e 8.2.4)",
     );
     assert_violation(
         &check_frame(
             &lossless(16, 8, 3, high_throughput()),
             &color(HTJ2K_LOSSLESS, (8, 32), "YBR_RCT"),
         ),
-        "SIZ width (Xsiz - XOsiz) is 16 but Columns (0028,0011) is 32 (PS3.5 2026d 8.2.14)",
+        "SIZ width (Xsiz - XOsiz) is 16 but Columns (0028,0011) is 32 (PS3.5 2026e 8.2.14)",
     );
 }
 
@@ -184,19 +182,19 @@ fn all_components_share_size_precision_and_sign() {
     precision[COMPONENTS + 6] = 0x0B;
     assert_violation(
         &check_frame(&precision, &declared),
-        "SIZ component precisions differ (8, 8, 12 bits), but every sample has the same Bits Allocated, Bits Stored and High Bit (PS3.3 2026d C.7-11c and PS3.3 2026d C.7.6.3.1.1)",
+        "SIZ component precisions differ (8, 8, 12 bits), but every sample has the same Bits Allocated, Bits Stored and High Bit (PS3.3 2026e C.7-11c and PS3.3 2026e C.7.6.3.1.1)",
     );
     let mut sign = codestream.clone();
     sign[COMPONENTS + 3] |= 0x80;
     assert_violation(
         &check_frame(&sign, &declared),
-        "SIZ component signs differ (0, 1, 0), but every sample has the same Pixel Representation (PS3.3 2026d C.7-11c and PS3.3 2026d C.7.6.3.1.1)",
+        "SIZ component signs differ (0, 1, 0), but every sample has the same Pixel Representation (PS3.3 2026e C.7-11c and PS3.3 2026e C.7.6.3.1.1)",
     );
     let mut separation = codestream.clone();
     separation[COMPONENTS + 4] = 2;
     assert_violation(
         &check_frame(&separation, &declared),
-        "SIZ component separations (1x1, 2x1, 1x1) encode image planes of different sizes, but all image planes have the same Rows and Columns (PS3.3 2026d C.7.6.3.1.1)",
+        "SIZ component separations (1x1, 2x1, 1x1) encode image planes of different sizes, but all image planes have the same Rows and Columns (PS3.3 2026e C.7.6.3.1.1)",
     );
 }
 
@@ -204,21 +202,21 @@ fn all_components_share_size_precision_and_sign() {
 fn multiple_component_transformation_matches_photometric_interpretation() {
     assert_violation(
         &check_frame(&lossless_rgb(16, 8), &color(PART1_LOSSLESS, (8, 16), "RGB")),
-        "main header COD applies the Part 1 reversible (RCT) multiple component transformation, so Photometric Interpretation is YBR_RCT, not RGB (PS3.5 2026d 8.2.4)",
+        "main header COD applies the Part 1 reversible (RCT) multiple component transformation, so Photometric Interpretation is YBR_RCT, not RGB (PS3.5 2026e 8.2.4)",
     );
     assert_violation(
         &check_frame(
             &lossy(16, 8, 3, J2kBlockCodingMode::Classic),
             &color(PART1, (8, 16), "YBR_RCT"),
         ),
-        "main header COD applies the Part 1 irreversible (ICT) multiple component transformation, so Photometric Interpretation is YBR_ICT, not YBR_RCT (PS3.5 2026d 8.2.4)",
+        "main header COD applies the Part 1 irreversible (ICT) multiple component transformation, so Photometric Interpretation is YBR_ICT, not YBR_RCT (PS3.5 2026e 8.2.4)",
     );
     assert_violation(
         &check_frame(
             &lossless(16, 8, 3, untransformed(J2kLosslessEncodeOptions::default())),
             &color(PART1_LOSSLESS, (8, 16), "YBR_RCT"),
         ),
-        "main header COD applies no multiple component transformation, so the components are not the YBR_RCT that Photometric Interpretation declares (PS3.5 2026d 8.2.4)",
+        "main header COD applies no multiple component transformation, so the components are not the YBR_RCT that Photometric Interpretation declares (PS3.5 2026e 8.2.4)",
     );
 }
 
@@ -229,21 +227,21 @@ fn htj2k_multiple_component_transformation_matches_photometric_interpretation() 
             &lossless(16, 8, 3, high_throughput()),
             &color(HTJ2K_LOSSLESS, (8, 16), "RGB"),
         ),
-        "applies the Part 1 reversible (RCT) multiple component transformation, so Photometric Interpretation is YBR_RCT, not RGB (PS3.5 2026d 8.2.14)",
+        "applies the Part 1 reversible (RCT) multiple component transformation, so Photometric Interpretation is YBR_RCT, not RGB (PS3.5 2026e 8.2.14)",
     );
     assert_violation(
         &check_frame(
             &lossy(16, 8, 3, J2kBlockCodingMode::HighThroughput),
             &color(HTJ2K, (8, 16), "RGB"),
         ),
-        "applies the Part 1 irreversible (ICT) multiple component transformation, so Photometric Interpretation is YBR_ICT, not RGB (PS3.5 2026d 8.2.14)",
+        "applies the Part 1 irreversible (ICT) multiple component transformation, so Photometric Interpretation is YBR_ICT, not RGB (PS3.5 2026e 8.2.14)",
     );
     assert_violation(
         &check_frame(
             &lossless(16, 8, 3, untransformed(high_throughput())),
             &color(HTJ2K_LOSSLESS, (8, 16), "YBR_ICT"),
         ),
-        "applies no multiple component transformation, so the components are not the YBR_ICT that Photometric Interpretation declares (PS3.5 2026d 8.2.14)",
+        "applies no multiple component transformation, so the components are not the YBR_ICT that Photometric Interpretation declares (PS3.5 2026e 8.2.14)",
     );
 }
 
@@ -253,7 +251,7 @@ fn lossless_transfer_syntaxes_use_the_reversible_path() {
         &lossy(16, 8, 3, J2kBlockCodingMode::Classic),
         &color(PART1_LOSSLESS, (8, 16), "YBR_ICT"),
     );
-    assert_violation(&irreversible, "main header COD selects the 9-7 irreversible wavelet transformation, but lossless Transfer Syntax 1.2.840.10008.1.2.4.90 uses the reversible 5-3 transformation (PS3.5 2026d A.4.4)");
+    assert_violation(&irreversible, "main header COD selects the 9-7 irreversible wavelet transformation, but lossless Transfer Syntax 1.2.840.10008.1.2.4.90 uses the reversible 5-3 transformation (PS3.5 2026e A.4.4)");
     assert_violation(
         &irreversible,
         "quantizes, but lossless Transfer Syntax 1.2.840.10008.1.2.4.90 uses no quantization",
@@ -273,7 +271,7 @@ fn part1_transfer_syntaxes_admit_no_htj2k_or_part2_coding() {
         &lossless(16, 8, 3, high_throughput()),
         &color(PART1_LOSSLESS, (8, 16), "YBR_RCT"),
     );
-    assert_violation(&ht, "declares HTJ2K (ISO/IEC 15444-15) coding, which Transfer Syntax 1.2.840.10008.1.2.4.90 does not identify (PS3.5 2026d A.4.4)");
+    assert_violation(&ht, "declares HTJ2K (ISO/IEC 15444-15) coding, which Transfer Syntax 1.2.840.10008.1.2.4.90 does not identify (PS3.5 2026e A.4.4)");
     assert_violation(
         &ht,
         "CAP marker segment declares HTJ2K (Part 15) capabilities",
@@ -284,12 +282,12 @@ fn part1_transfer_syntaxes_admit_no_htj2k_or_part2_coding() {
     let declared = color(PART1, (8, 16), "YBR_RCT");
     assert_violation(
         &check_frame(&with_rsiz(&codestream, 0x8000), &declared),
-        "SIZ Rsiz 8000H declares JPEG 2000 Part 2 capabilities, extensions that Part 1 decoders cannot decode, in Part 1 Transfer Syntax 1.2.840.10008.1.2.4.91 (PS3.5 2026d A.4.4)",
+        "SIZ Rsiz 8000H declares JPEG 2000 Part 2 capabilities, extensions that Part 1 decoders cannot decode, in Part 1 Transfer Syntax 1.2.840.10008.1.2.4.91 (PS3.5 2026e A.4.4)",
     );
     let offset = with_main_segment(&codestream, &[0xFF, 0x70, 0x00, 0x03, 0x00]);
     assert_violation(
         &check_frame(&offset, &declared),
-        "main header DCO (FF70H) is a JPEG 2000 Part 2 extension that Transfer Syntax 1.2.840.10008.1.2.4.91 does not admit (PS3.5 2026d A.4.4)",
+        "main header DCO (FF70H) is a JPEG 2000 Part 2 extension that Transfer Syntax 1.2.840.10008.1.2.4.91 does not admit (PS3.5 2026e A.4.4)",
     );
     let mut array_transform = codestream.clone();
     array_transform[main_marker(&codestream, 0xFF52) + 8] = 2;
@@ -305,7 +303,7 @@ fn htj2k_transfer_syntaxes_identify_htj2k_codestreams() {
         &lossless_rgb(16, 8),
         &color(HTJ2K_LOSSLESS, (8, 16), "YBR_RCT"),
     );
-    assert_violation(&classic, "lacks the HTJ2K capability bit 14 of an ISO/IEC 15444-15 codestream, which Transfer Syntax 1.2.840.10008.1.2.4.201 identifies (PS3.5 2026d A.4.4)");
+    assert_violation(&classic, "lacks the HTJ2K capability bit 14 of an ISO/IEC 15444-15 codestream, which Transfer Syntax 1.2.840.10008.1.2.4.201 identifies (PS3.5 2026e A.4.4)");
     assert_violation(
         &classic,
         "main header has no CAP marker segment declaring Part 15 capabilities",
@@ -331,11 +329,11 @@ fn part2_transfer_syntaxes_admit_only_annex_j_extensions() {
     assert_conformant(&check_frame(&annex_j, &declared));
     assert_violation(
         &check_frame(&with_rsiz(&codestream, 0x8101), &declared),
-        "SIZ Rsiz 8101H declares Part 2 extensions other than the Annex J multiple component transformations (bits 0001H) (PS3.5 2026d A.4.4)",
+        "SIZ Rsiz 8101H declares Part 2 extensions other than the Annex J multiple component transformations (bits 0001H) (PS3.5 2026e A.4.4)",
     );
     assert_violation(
         &check_frame(&with_main_segment(&codestream, &[0xFF, 0x79, 0x00, 0x03, 0x00]), &declared),
-        "main header ATK (FF79H) belongs to a JPEG 2000 Part 2 Annex other than the Annex J multiple component transformations (PS3.5 2026d A.4.4)",
+        "main header ATK (FF79H) belongs to a JPEG 2000 Part 2 Annex other than the Annex J multiple component transformations (PS3.5 2026e A.4.4)",
     );
 }
 
@@ -457,7 +455,7 @@ fn jp2_file_format_header_is_not_included() {
     jp2.extend_from_slice(&codestream);
     assert_violation(
         &check_frame(&jp2, &color(PART1_LOSSLESS, (8, 16), "YBR_RCT")),
-        "begins with the JP2 signature box: the optional JP2 file format header shall not be included (PS3.5 2026d A.4.4)",
+        "begins with the JP2 signature box: the optional JP2 file format header shall not be included (PS3.5 2026e A.4.4)",
     );
 }
 
@@ -466,7 +464,7 @@ fn frames_hold_a_jpeg_2000_codestream() {
     let declared = color(PART1_LOSSLESS, (8, 16), "YBR_RCT");
     assert_violation(
         &check_frame(&crate::test_support::encode_test_jpeg(16, 8, [1, 2, 3]), &declared),
-        "begins with bytes FF D8 FF DB (a JPEG stream: SOI), not the SOC and SIZ markers of the JPEG 2000 codestream Transfer Syntax 1.2.840.10008.1.2.4.90 identifies (PS3.10 2026d 7.2 and PS3.5 2026d A.4.4)",
+        "begins with bytes FF D8 FF DB (a JPEG stream: SOI), not the SOC and SIZ markers of the JPEG 2000 codestream Transfer Syntax 1.2.840.10008.1.2.4.90 identifies (PS3.10 2026e 7.2 and PS3.5 2026e A.4.4)",
     );
     let mut malformed = lossless_rgb(16, 8);
     malformed[5] += 3;
@@ -484,7 +482,7 @@ fn each_frame_is_one_complete_separately_encoded_codestream() {
     assert_violation(
         &check_frame(&doubled, &declared),
         &format!(
-            "data follows EOC at byte {}, so the Frame holds more than one codestream (PS3.5 2026d A.4.4)",
+            "data follows EOC at byte {}, so the Frame holds more than one codestream (PS3.5 2026e A.4.4)",
             codestream.len() - 2
         ),
     );
@@ -504,7 +502,7 @@ fn htj2k_rpcl_codestreams_progress_by_resolution_with_tile_lengths() {
     let layered = high_throughput().with_marker_segments(&[J2kMarkerSegment::Tlm]);
     assert_violation(
         &check_frame(&lossless(128, 128, 3, layered), &declared),
-        "main header COD progression order LRCP is not RPCL, which HTJ2K Lossless RPCL requires (PS3.5 2026d 10.18.1)",
+        "main header COD progression order LRCP is not RPCL, which HTJ2K Lossless RPCL requires (PS3.5 2026e 10.18.1)",
     );
     // The encoder writes TLM for RPCL; removing it leaves a decodable codestream.
     let with_tile_lengths = lossless(128, 128, 3, rpcl());
@@ -520,12 +518,12 @@ fn htj2k_rpcl_codestreams_progress_by_resolution_with_tile_lengths() {
     .concat();
     assert_violation(
         &check_frame(&without_tile_lengths, &declared),
-        "main header has no TLM (tile-part length) marker segment, which HTJ2K Lossless RPCL requires (PS3.5 2026d 10.18.1)",
+        "main header has no TLM (tile-part length) marker segment, which HTJ2K Lossless RPCL requires (PS3.5 2026e 10.18.1)",
     );
     let undecomposed = rpcl().with_max_decomposition_levels(Some(0));
     assert_violation(
         &check_frame(&lossless(128, 128, 3, undecomposed), &declared),
-        "main header COD has 0 decomposition levels, leaving a 128x128 base resolution with neither side at most 64 (PS3.5 2026d 10.18.1)",
+        "main header COD has 0 decomposition levels, leaving a 128x128 base resolution with neither side at most 64 (PS3.5 2026e 10.18.1)",
     );
     // The statement asks for the width or the height to reach 64.
     assert_conformant(&check_frame(
@@ -555,4 +553,24 @@ fn malformed_codestreams_are_reported_without_panicking() {
     let tile_part = find(&overlong, &[0xFF, 0x90]);
     overlong[tile_part + 6..tile_part + 10].copy_from_slice(&u32::MAX.to_be_bytes());
     assert_violation(&check_frame(&overlong, &declared), "runs past the Frame");
+}
+
+/// SOD delimits a tile-part header; in the main header it is a malformation
+/// the walk reports, not a segment it can stay on.
+#[test]
+fn a_main_header_that_reaches_sod_is_malformed() {
+    let stream = with_main_segment(&lossless_rgb(8, 8), &[0xFF, 0x93]);
+    let declared = color(PART1_LOSSLESS, (8, 8), "YBR_RCT");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // The receiver is gone if the check outlasts the wait below.
+        let _ = sender.send(check_frame(&stream, &declared));
+    });
+    let check = receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the main header walk ends on an SOD before the first SOT");
+    assert_violation(
+        &check,
+        "main header is malformed: SOD (FF93H) appears before the first SOT",
+    );
 }

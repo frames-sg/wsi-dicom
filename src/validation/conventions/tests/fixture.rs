@@ -325,7 +325,6 @@ impl Image {
         ));
     }
 
-    /// Deterministic RGB samples of Frame `frame`.
     fn samples(&self, frame: u32) -> Vec<u8> {
         let size = usize::from(self.tile);
         let mut bytes = Vec::with_capacity(size * size * 3);
@@ -818,7 +817,6 @@ fn with_meta(object: InMemDicomObject, sop_class: &str, syntax: &str) -> Default
         .expect("file meta")
 }
 
-/// Writes `object` to `dir/<name>.dcm`.
 pub(super) fn write(object: &DefaultDicomObject, dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(format!("{name}.dcm"));
     object.write_to_file(&path).expect("write fixture");

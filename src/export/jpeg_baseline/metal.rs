@@ -1,6 +1,7 @@
 use j2k_jpeg::{EncodedJpeg, JpegBackend};
 use j2k_jpeg_metal::{encode_jpeg_baseline_batch_from_metal_buffers, JpegBaselineMetalEncodeTile};
 
+use crate::error::allocation_error;
 use crate::tile::{pixel_profile_from_wsi_device_format, PixelProfile};
 use crate::Error;
 
@@ -22,9 +23,9 @@ pub(in crate::export) fn encode_jpeg_baseline_metal_device_tile_batch(
     let mut requests = Vec::new();
     requests
         .try_reserve_exact(tiles.len())
-        .map_err(|_| Error::Unsupported {
-            reason: "JPEG Baseline Metal encode request batch exceeds available memory".into(),
-        })?;
+        .map_err(allocation_error(
+            "JPEG Baseline Metal encode request batch exceeds available memory",
+        ))?;
     for tile in tiles {
         if pixel_profile_from_wsi_device_format(tile.format)? != source_profile {
             return Err(Error::UnsupportedPixelData {

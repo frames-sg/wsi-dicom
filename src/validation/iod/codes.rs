@@ -1,5 +1,6 @@
 //! PS3.16 Context Group membership of coded entries (PS3.3 8.8, PS3.16 7.2).
 
+use dicom_core::Tag;
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 
@@ -53,21 +54,20 @@ fn check_representation(
     items: &[InMemDicomObject],
     nesting: Nesting,
 ) {
+    const CODE_VALUE: (Tag, &str) = (tags::CODE_VALUE, "Code Value (0008,0100)");
+    const LONG_CODE_VALUE: (Tag, &str) = (tags::LONG_CODE_VALUE, "Long Code Value (0008,0119)");
+    const URN_CODE_VALUE: (Tag, &str) = (tags::URN_CODE_VALUE, "URN Code Value (0008,0120)");
     for (index, item) in items.iter().enumerate() {
-        for (tag, name) in [
-            (tags::CODE_VALUE, "Code Value (0008,0100)"),
-            (tags::LONG_CODE_VALUE, "Long Code Value (0008,0119)"),
-            (tags::URN_CODE_VALUE, "URN Code Value (0008,0120)"),
-        ] {
+        for (tag, name) in [CODE_VALUE, LONG_CODE_VALUE, URN_CODE_VALUE] {
             let Some(value) = string_value(item, tag, 1) else {
                 continue;
             };
             let (expected_tag, expected) = if super::conditions::is_urn_or_url(&value) {
-                (tags::URN_CODE_VALUE, "URN Code Value (0008,0120)")
+                URN_CODE_VALUE
             } else if value.chars().count() <= 16 {
-                (tags::CODE_VALUE, "Code Value (0008,0100)")
+                CODE_VALUE
             } else {
-                (tags::LONG_CODE_VALUE, "Long Code Value (0008,0119)")
+                LONG_CODE_VALUE
             };
             if tag == expected_tag {
                 continue;
@@ -136,6 +136,53 @@ impl Coded {
     }
 }
 
+/// Whether the Code Sequence Item `item` is the coded entry (`scheme`,
+/// `value`): its Coding Scheme Designator is `scheme` and its identifier is
+/// `value`, in whichever of Code Value, Long Code Value and URN Code Value
+/// carries it (`code_identifier`), as for `Coded::is`. Which of the three
+/// should carry an identifier is `check_representation`'s finding (PS3.3
+/// 8.1), so an entry in the wrong one is still that entry.
+pub(in crate::validation) fn is_code(item: &InMemDicomObject, scheme: &str, value: &str) -> bool {
+    string_value(item, tags::CODING_SCHEME_DESIGNATOR, 1).as_deref() == Some(scheme)
+        && code_identifier(item).as_deref() == Some(value)
+}
+
+/// The coded entry's identifier, from whichever of Code Value, Long Code
+/// Value and URN Code Value holds it.
+pub(in crate::validation) fn code_identifier(item: &InMemDicomObject) -> Option<String> {
+    [
+        tags::CODE_VALUE,
+        tags::LONG_CODE_VALUE,
+        tags::URN_CODE_VALUE,
+    ]
+    .into_iter()
+    .find_map(|tag| string_value(item, tag, 1))
+}
+
+/// Homo sapiens in Patient Species Code Sequence (PS3.16 CID 7454), with its
+/// legacy SNOMED-RT and NCBI Taxonomy identifiers. L-85003 is the SNOMED-RT
+/// identifier CID 7454 lists for 337915000; L-85B00 is the one earlier
+/// editions and existing objects use.
+const HOMO_SAPIENS: [(&str, &str); 4] = [
+    ("SCT", "337915000"),
+    ("SRT", "L-85003"),
+    ("SRT", "L-85B00"),
+    ("NCBITaxon", "9606"),
+];
+
+/// Whether the Patient is a non-human organism, as the first Item of Patient
+/// Species Code Sequence (0010,2202) states: Homo sapiens is human, and any
+/// other species is not, whatever its coding scheme. `None` without a coded
+/// species (no Item, or one lacking its Coding Scheme Designator or its
+/// identifier): nothing encoded then states it, since a Patient Species
+/// Description is free text.
+pub(in crate::validation) fn non_human_species(root: &InMemDicomObject) -> Option<bool> {
+    let species = super::scope::items(root, tags::PATIENT_SPECIES_CODE_SEQUENCE).first()?;
+    let scheme = string_value(species, tags::CODING_SCHEME_DESIGNATOR, 1)?;
+    let value = code_identifier(species)?;
+    Some(!HOMO_SAPIENS.contains(&(scheme.as_str(), value.as_str())))
+}
+
 pub(super) fn group(id: u32) -> Option<&'static ContextGroup> {
     CONTEXT_GROUPS
         .binary_search_by_key(&id, |group| group.id)
@@ -183,13 +230,10 @@ pub(super) fn check_code(
         if !coded.is(code.scheme, code.value) {
             findings.value_sets.push(|| {
                 format!(
-                    "{label} {}[{}]: {} is not ({}, {}, \"{}\"), which PS3.3 {section} requires",
+                    "{label} {}[{}]: {} is not {code}, which PS3.3 {section} requires",
                     tag_text(tag),
                     index + 1,
-                    coded.describe(nesting.withholds_every_value()),
-                    code.value,
-                    code.scheme,
-                    code.meaning
+                    coded.describe(nesting.withholds_every_value())
                 )
             });
         }

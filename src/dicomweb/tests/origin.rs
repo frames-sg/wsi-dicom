@@ -159,6 +159,10 @@ pub(super) enum Break {
     MetadataOmitsAttribute,
     BulkTruncated,
     MetadataBadDate,
+    // Content-Location of the parts of two more Retrieve responses (8.6.1.2):
+    // the XML Metadata a weighted Accept selects, and the stored Instance.
+    NegotiatedPartNoContentLocation,
+    StoredPartNoContentLocation,
     // Rendered resources (8.3.5, 8.6.1.1, 8.7.4).
     RenderedWithSyntax,
     JphWithoutJp2Box,
@@ -203,7 +207,6 @@ pub(super) enum Break {
     StoreWarningWithoutStatus,
 }
 
-/// The slide the mock origin server holds.
 pub(super) struct Slide {
     pub(super) study: String,
     pub(super) series: String,
@@ -291,7 +294,6 @@ impl Slide {
 }
 
 impl Slide {
-    /// Forgets what earlier runs stored and searched.
     pub(super) fn reset(&self) {
         self.stored.store(false, Ordering::SeqCst);
         *self.stored_file.lock().unwrap() = None;
@@ -299,7 +301,6 @@ impl Slide {
     }
 }
 
-/// An Original Attributes Sequence (0400,0561) Item recording `original`.
 fn original_attributes(
     original: Option<dicom_object::mem::InMemElement>,
 ) -> dicom_object::mem::InMemElement {
@@ -388,7 +389,6 @@ pub(super) fn multipart(
     multipart_framed(root, parts, truncated, true)
 }
 
-/// `multipart`, each part with a Content-Length if `lengths`.
 fn multipart_framed(
     root: &str,
     parts: Vec<(String, Option<String>, Vec<u8>)>,
@@ -420,7 +420,6 @@ fn multipart_framed(
     )
 }
 
-/// One media range of an Accept value.
 struct Range {
     essence: String,
     kind: Option<String>,
@@ -732,8 +731,6 @@ pub(super) fn attribute(tag: &str, vr: &str, value: Option<String>) -> String {
 pub(super) fn quoted(text: &str) -> Option<String> {
     Some(format!("\"{text}\""))
 }
-
-// --- searches ---------------------------------------------------------------
 
 /// The Study's matching Attributes: keyword and Value.
 const STUDY_VALUES: [(&str, &str); 9] = [
@@ -1109,7 +1106,6 @@ fn instance_members(slide: &Slide, base: &str, breaks: &BTreeSet<Break>) -> Vec<
     ]
 }
 
-/// Whether an Instance result (its members) matches the query.
 fn instance_matches(members: &[String], request: &MockRequest) -> bool {
     let held = |tag: &str| {
         members
@@ -1234,8 +1230,6 @@ fn level_search(
     json(format!("[{}]", results.join(",")))
 }
 
-// --- metadata ---------------------------------------------------------------
-
 fn series_metadata(slide: &Slide, breaks: &BTreeSet<Break>) -> MockResponse {
     let mut metadata = slide.metadata.clone();
     if breaks.contains(&Break::MetadataFileMeta) {
@@ -1298,11 +1292,14 @@ fn instance_metadata(
         return MockResponse::new(400, "text/plain", "mixed media types");
     };
     if xml {
+        let weighted = ranges(accept).iter().any(|range| range.q < 1.0);
+        let location = (!(weighted && broken(Break::NegotiatedPartNoContentLocation)))
+            .then(|| format!("{instance_base}/metadata"));
         return multipart(
             "application/dicom+xml",
             vec![(
                 "application/dicom+xml".into(),
-                Some(format!("{instance_base}/metadata")),
+                location,
                 b"<?xml version=\"1.0\"?><NativeDicomModel/>".to_vec(),
             )],
             false,
@@ -1343,7 +1340,6 @@ fn instance_metadata(
     json(body).with("Content-Location", &format!("{instance_base}/metadata"))
 }
 
-/// Whether the Instance Metadata is selected as XML; `None` answers 400.
 fn metadata_choice(breaks: &BTreeSet<Break>, request: &MockRequest, accept: &str) -> Option<bool> {
     let broken = |kind| breaks.contains(&kind);
     let is_dicom = |range: &Range| {
@@ -1394,9 +1390,6 @@ fn metadata_choice(breaks: &BTreeSet<Break>, request: &MockRequest, accept: &str
     Some(false)
 }
 
-// --- frames and instances ---------------------------------------------------
-
-/// What a Frames request is answered in.
 enum FrameEncoding {
     /// Explicit VR Little Endian bytes, labelled with this syntax.
     Uncompressed(&'static str),
@@ -1556,7 +1549,6 @@ fn frames_response(
     response
 }
 
-/// `bytes` with each `from` replaced by `to`.
 fn replace_bytes(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let mut replaced = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -1594,6 +1586,8 @@ fn instance(
         return MockResponse::status(406);
     }
     let stored = slide.stored_file.lock().unwrap().clone();
+    let location = (!(stored.is_some() && broken(Break::StoredPartNoContentLocation)))
+        .then(|| instance_base.to_string());
     let (file, syntax) = if let Some(stored) = stored {
         let kept = if broken(Break::StoredCorrupted) {
             stored.len() - 64
@@ -1619,14 +1613,12 @@ fn instance(
         "application/dicom",
         vec![(
             format!("application/dicom; transfer-syntax={label}"),
-            Some(instance_base.to_string()),
+            location,
             file,
         )],
         false,
     )
 }
-
-// --- thumbnails and store -----------------------------------------------------
 
 fn thumbnail(breaks: &BTreeSet<Break>, series: bool) -> MockResponse {
     if breaks.contains(&Break::ThumbnailNone)
@@ -1751,7 +1743,6 @@ fn store(
     response
 }
 
-/// ICC profiles of the named color spaces, for the rendered images.
 pub(super) fn named_profile(space: &str) -> Vec<u8> {
     match space {
         "srgb" => crate::icc::synthetic_srgb_icc_profile().unwrap(),
@@ -1779,7 +1770,6 @@ pub(super) fn with_icc(jpeg: Vec<u8>, profile: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// A JP2 file: the Signature box, then the codestream.
 pub(super) fn jp2(codestream: &[u8]) -> Vec<u8> {
     let mut bytes = JP2_SIGNATURE.to_vec();
     bytes.extend_from_slice(codestream);

@@ -43,7 +43,7 @@ pub(crate) use pixel_data::{
 pub(crate) use pixel_sink::{BufferedPixelDataSink, PixelDataSink};
 #[cfg(test)]
 pub(crate) use pixel_storage::{write_dicom_object_with_spooled_pixel_data, PixelDataSpool};
-pub(crate) use spool_path::unique_spool_path;
+pub(crate) use spool_path::{remove_spool, unique_spool_path};
 
 #[cfg(test)]
 mod tests;

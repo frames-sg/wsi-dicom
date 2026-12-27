@@ -5,25 +5,27 @@ use j2k_core::CompressedTransferSyntax;
 use rayon::prelude::*;
 use wsi_rs::{Compression, Slide, TileLayout};
 
-use super::frame_region::{FrameExtent, FrameRectGrid, FrameRectOverflowReasons, OutputFrameRect};
+use super::frame_region::{FrameExtent, FrameRectOverflowReasons, OutputFrameRect};
 use super::j2k_policy::{reject_lossy_j2k_lossless_fallback, RawJ2kInspection};
 use super::jpeg_baseline::{declare_untransformed_rgb, read_raw_source_tile};
 use super::jpeg_retile::{read_raw_jpeg_retile_display_tile, RawJpegRetileProbe};
 use super::raw_tile::{
-    raw_tile_read_declined, undersized_jpeg_tile, undersized_jpeg_tile_lossy_counts,
+    native_tile_size, raw_tile_read_declined, undersized_jpeg_tile,
+    undersized_jpeg_tile_lossy_counts,
 };
 use super::route_plan::{
     FrameRouteDecision, FrameRouteSource, RouteExecutionContext, RoutePlanner,
 };
 use super::{j2k_direct_htj2k, jpeg_direct_htj2k};
 use crate::coordinate::InstanceCoordinate;
-use crate::error::Error;
+use crate::error::{allocation_error, Error};
 use crate::lossy::{
     LossyCompressionByteCounts, HTJ2K_METHOD, JPEG_2000_METHOD, JPEG_BASELINE_METHOD,
 };
 use crate::options::{PixelReencodePolicy, TransferSyntax};
 use crate::report::JpegRetileRejectionReason;
 use crate::tile::PixelProfile;
+use crate::writer::FrameGrid;
 
 pub(crate) struct LosslessJ2kPlannedFrame {
     pub(super) row: u64,
@@ -72,6 +74,40 @@ impl LosslessJ2kPlannedFrame {
             direct_jpeg: self.source_jpeg.is_some(),
         })
     }
+
+    /// Takes a frame the direct J2K route declined off that route. It is then
+    /// a compressed source that no compressed-domain route preserves.
+    pub(super) fn leave_direct_j2k_route(
+        &mut self,
+        pixel_reencode: PixelReencodePolicy,
+        transfer_syntax: TransferSyntax,
+    ) -> Result<(), Error> {
+        self.source_j2k = None;
+        self.require_pixel_reencode(pixel_reencode, transfer_syntax)
+    }
+
+    /// Marks a compressed source frame that no compressed-domain route
+    /// preserves for decoding and re-encoding, when the policy permits one.
+    fn require_pixel_reencode(
+        &mut self,
+        pixel_reencode: PixelReencodePolicy,
+        transfer_syntax: TransferSyntax,
+    ) -> Result<(), Error> {
+        reject_lossy_j2k_lossless_fallback(self, transfer_syntax)?;
+        if !pixel_reencode.permits(transfer_syntax) {
+            return Err(Error::Unsupported {
+                reason: format!(
+                    "compressed source frame row={} col={} cannot be preserved by passthrough or direct transcoding ({:?}); {}",
+                    self.row,
+                    self.col,
+                    self.source_jpeg_retile_rejection,
+                    pixel_reencode.refusal(transfer_syntax),
+                ),
+            });
+        }
+        self.compressed_source_reencode = true;
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -89,7 +125,7 @@ pub(crate) struct LosslessJ2kPlanRequest {
     pub(crate) row_count: u64,
     pub(crate) start_col: u64,
     pub(crate) tile_count: u64,
-    pub(crate) grid: FrameRectGrid,
+    pub(crate) grid: FrameGrid,
     pub(crate) transfer_syntax: TransferSyntax,
     pub(crate) allow_passthrough_probe: bool,
     pub(crate) pixel_reencode: PixelReencodePolicy,
@@ -152,9 +188,7 @@ pub(super) fn plan_lossless_j2k_frames_with_preflight(
     let mut positions = Vec::new();
     positions
         .try_reserve_exact(frame_capacity)
-        .map_err(|_| Error::Unsupported {
-            reason: "J2K frame plan exceeds available memory".into(),
-        })?;
+        .map_err(allocation_error("J2K frame plan exceeds available memory"))?;
     for offset in 0..request.row_count {
         let row = request
             .start_row
@@ -336,7 +370,9 @@ fn plan_lossless_j2k_frame_at(
                     });
                 }
                 let source_j2k_syntax = inspection.as_ref().map(RawJ2kInspection::syntax);
-                let source_j2k_profile = inspection.as_ref().and_then(RawJ2kInspection::profile);
+                let source_j2k_profile = inspection
+                    .as_ref()
+                    .and_then(RawJ2kInspection::coefficient_recode_profile);
                 let source_lossy_compression = lossy_compression_from_raw(&raw, source_j2k_syntax)?;
                 let raw_is_jpeg = raw.compression() == Compression::Jpeg;
                 let source_jpeg_profile_unsupported = raw_is_jpeg
@@ -489,16 +525,7 @@ fn plan_lossless_j2k_frame_at(
             || source_is_compressed
             || planned.source_jpeg_direct_rejected)
     {
-        reject_lossy_j2k_lossless_fallback(&planned, request.transfer_syntax, row)?;
-        if !request.pixel_reencode.permits(request.transfer_syntax) {
-            return Err(Error::Unsupported {
-                reason: format!(
-                    "compressed source frame row={row} col={col} cannot be preserved by passthrough or direct transcoding ({source_jpeg_retile_rejection:?}); {}",
-                    request.pixel_reencode.refusal(request.transfer_syntax),
-                ),
-            });
-        }
-        planned.compressed_source_reencode = true;
+        planned.require_pixel_reencode(request.pixel_reencode, request.transfer_syntax)?;
     }
     Ok(planned)
 }
@@ -511,26 +538,17 @@ fn native_tile_position(
     col: i64,
     row: i64,
 ) -> Result<(i64, i64), Error> {
-    match level.tile_layout {
-        TileLayout::Regular {
-            tile_width,
-            tile_height,
-            ..
-        }
-        | TileLayout::WholeLevel {
-            virtual_tile_width: tile_width,
-            virtual_tile_height: tile_height,
-            ..
-        } if tile_width > 0 && tile_height > 0 => Ok((
-            i64::try_from(rect.x / u64::from(tile_width)).map_err(|_| Error::Unsupported {
-                reason: "J2K native tile column exceeds i64".into(),
-            })?,
-            i64::try_from(rect.y / u64::from(tile_height)).map_err(|_| Error::Unsupported {
-                reason: "J2K native tile row exceeds i64".into(),
-            })?,
-        )),
-        _ => Ok((col, row)),
-    }
+    let Some((tile_width, tile_height)) = native_tile_size(level) else {
+        return Ok((col, row));
+    };
+    Ok((
+        i64::try_from(rect.x / u64::from(tile_width)).map_err(|_| Error::Unsupported {
+            reason: "J2K native tile column exceeds i64".into(),
+        })?,
+        i64::try_from(rect.y / u64::from(tile_height)).map_err(|_| Error::Unsupported {
+            reason: "J2K native tile row exceeds i64".into(),
+        })?,
+    ))
 }
 
 /// Whether the native tile at (`col`, `row`) is, on its own, the output

@@ -20,7 +20,8 @@ use crate::validation::iod::deidentification::{
     DeidentificationAction,
 };
 use crate::validation::iod::{
-    element_label, integer_value, is_private, items, string_value, Family, MAX_NESTING,
+    code_identifier, element_label, integer_value, is_code, is_private, items, string_value,
+    Family, MAX_NESTING,
 };
 
 use DeidentificationAction as A;
@@ -379,9 +380,11 @@ impl Walk<'_> {
         let Some(concept) = items(item, tags::CONCEPT_NAME_CODE_SEQUENCE).first() else {
             return;
         };
+        // In whichever Attribute the identifier is: an identifying Content
+        // Item with a misplaced one is still identifying.
         let (Some(scheme), Some(value)) = (
             string_value(concept, tags::CODING_SCHEME_DESIGNATOR, 1),
-            string_value(concept, tags::CODE_VALUE, 1),
+            code_identifier(concept),
         ) else {
             return;
         };
@@ -505,9 +508,5 @@ fn specimen_identifier_conflict(object: &InMemDicomObject, findings: &mut Findin
 fn is_specimen_identifier(item: &InMemDicomObject) -> bool {
     items(item, tags::CONCEPT_NAME_CODE_SEQUENCE)
         .first()
-        .is_some_and(|concept| {
-            string_value(concept, tags::CODE_VALUE, 1).as_deref() == Some("121041")
-                && string_value(concept, tags::CODING_SCHEME_DESIGNATOR, 1).as_deref()
-                    == Some("DCM")
-        })
+        .is_some_and(|concept| is_code(concept, "DCM", "121041"))
 }

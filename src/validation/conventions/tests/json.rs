@@ -11,23 +11,22 @@ use super::*;
 use crate::dicomweb::tests::fixture::to_json;
 use crate::validation::{validate_dicom_json_path, DicomJsonOptions};
 
-const ALL: [ConventionProfile; 5] = [
+const ALL: [ConventionProfile; 6] = [
     ConventionProfile::Wg26,
     ConventionProfile::IheDpia,
-    ConventionProfile::IheDpiaDraft,
-    ConventionProfile::IheDpiaDraftJpeg,
+    ConventionProfile::IheDpiaPyramid,
+    ConventionProfile::IheDpiaJpeg,
+    ConventionProfile::IheDpiaComplete,
     ConventionProfile::Interop,
 ];
 
 /// The checks that read the Transfer Syntax or the encoded Pixel Data.
 const NEED_BYTES: [&str; 3] = [
     "convention-wg26-transfer-syntax",
-    "convention-ihe-dpia-draft-jpeg-baseline",
-    "convention-ihe-dpia-draft-offset-table",
+    "convention-ihe-dpia-jpeg-baseline",
+    "convention-ihe-dpia-pyramid-offset-table",
 ];
 
-/// The scan as one DICOM JSON document, its ICC Profiles and Pixel Data as
-/// BulkDataURIs, written to `dir/scan.json`.
 fn document(scan: &Scan, dir: &Path) -> PathBuf {
     let data_sets: Vec<String> = scan
         .objects
@@ -69,7 +68,7 @@ fn a_scans_metadata_meets_every_profile_and_reports_what_it_lacks() {
     );
     assert_eq!(
         advised(&report),
-        [super::ihe_dpia_draft::KOS_NOTE.to_string()].into()
+        [super::ihe_dpia_options::KOS_NOTE.to_string()].into()
     );
     let skipped: Vec<&super::super::ConventionCheck> = report
         .conventions
@@ -99,7 +98,6 @@ fn a_scans_metadata_meets_every_profile_and_reports_what_it_lacks() {
             check.message
         );
     }
-    // Every other check passed on the Data Sets as it does on the files.
     assert!(report
         .conventions
         .checks
@@ -113,7 +111,7 @@ fn a_known_transfer_syntax_lets_its_checks_run() {
     let dir = FixtureDir::new("json-with-syntax");
     let report = json_report(
         &document(&Scan::conformant(121), &dir.path),
-        &[ConventionProfile::Wg26, ConventionProfile::IheDpiaDraftJpeg],
+        &[ConventionProfile::Wg26, ConventionProfile::IheDpiaJpeg],
         |options| options.transfer_syntax = Some(uids::JPEG_BASELINE8_BIT.into()),
     );
     let skipped = names_with(&report, ValidationStatus::Skipped);

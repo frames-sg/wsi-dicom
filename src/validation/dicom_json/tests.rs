@@ -61,7 +61,6 @@ fn check<'c>(checks: &'c [ValidationCheck], name: &str) -> &'c ValidationCheck {
         .unwrap_or_else(|| panic!("no {name} check in {checks:#?}"))
 }
 
-/// A minimal Data Set wrapped as a Metadata Array.
 fn document(members: &str) -> String {
     format!("[{{{members}}}]")
 }
@@ -291,7 +290,6 @@ fn documents_that_are_not_dicom_json_fail_whole() {
         .all(|check| check.status == ValidationStatus::Passed));
 }
 
-/// An exported slide's Metadata: Pixel Data and ICC Profile by BulkDataURI.
 fn exported(root: &Path, transfer_syntax: TransferSyntax) -> (String, Vec<u8>) {
     let path = export_wsi(root, "json", (32, 32, 16), transfer_syntax);
     let object = open(&path);
@@ -510,7 +508,6 @@ fn checks_reading_an_unfetched_bulkdata_value_are_skipped_until_it_is_fetched() 
         check(&checked, "intrinsic-wsi-dicom-icc-profile").status,
         ValidationStatus::Passed
     );
-    // A fetched ICC Profile that is not one fails as in a file.
     let garbage = BTreeMap::from([("bulk/icc".to_string(), vec![7; 200])]);
     let broken = checks_of(&json, Source::Metadata, &options, &garbage);
     assert_eq!(
@@ -549,6 +546,184 @@ fn search_results_read_with_their_model_violations() {
     assert_eq!(objects.len(), 1);
     assert!(violations.unwrap().contains("F.3.1"));
     assert!(super::read_json_data_sets(b"7", &BTreeMap::new()).is_err());
+}
+
+/// Table F.2.3-1 and F.2.5 for the VRs the model writes as Strings, and for
+/// DS and IS, which may also be Numbers: the violation of each Value, and
+/// the Values read all the same.
+#[test]
+fn string_and_numeric_string_values_are_checked_and_read_alike() {
+    use dicom_core::Tag;
+    for (attribute, violations, read) in [
+        (
+            r#""00080008":{"vr":"CS","Value":["A","",null]}"#,
+            vec!["/0/00080008/Value/1: an empty Value is encoded as null, not as an empty String (PS3.18 2026e F.2.5)"],
+            vec!["A", "", ""],
+        ),
+        (
+            r#""00281052":{"vr":"DS","Value":["1","",null,2.50]}"#,
+            vec!["/0/00281052/Value/1: an empty Value is encoded as null, not as an empty String (PS3.18 2026e F.2.5)"],
+            vec!["1", "", "", "2.50"],
+        ),
+        (
+            r#""00080060":{"vr":"CS","Value":[5,true,"SM"]}"#,
+            vec![
+                "/0/00080060/Value/0: a CS Value is a JSON Number; Table F.2.3-1 requires a String (PS3.18 2026e F.2.3)",
+                "/0/00080060/Value/1: a CS Value is a JSON Boolean; Table F.2.3-1 requires a String (PS3.18 2026e F.2.3)",
+            ],
+            vec!["5", "SM"],
+        ),
+        (
+            r#""00200013":{"vr":"IS","Value":[true,1.5,7]}"#,
+            vec![
+                "/0/00200013/Value/0: a IS Value is a JSON Boolean; Table F.2.3-1 requires a Number or String (PS3.18 2026e F.2.3)",
+                "/0/00200013/Value/1: IS Number 1.5 is not an integer; an Integer String holds an integer (PS3.5 2026e 6.2, PS3.18 2026e F.2.3)",
+            ],
+            vec!["1.5", "7"],
+        ),
+    ] {
+        let (objects, summary) =
+            super::read_json_data_sets(document(attribute).as_bytes(), &BTreeMap::new()).unwrap();
+        let expected = format!(
+            "DICOM PS3.18 2026e Annex F: {} violation{}: {}",
+            violations.len(),
+            if violations.len() == 1 { "" } else { "s" },
+            violations.join("; ")
+        );
+        assert_eq!(summary.as_deref(), Some(expected.as_str()), "{attribute}");
+        let tag = u32::from_str_radix(&attribute[1..9], 16).unwrap();
+        let element = objects[0]
+            .get(Tag((tag >> 16) as u16, tag as u16))
+            .expect("the Attribute is read");
+        assert_eq!(
+            element.to_multi_str().unwrap().as_ref(),
+            read.as_slice(),
+            "{attribute}"
+        );
+    }
+    // F.1 and F.2.3: a String Value of either kind follows its VR's format;
+    // the IOD value checks word the reason.
+    for (attribute, vr, value) in [
+        (r#""00080060":{"vr":"CS","Value":["sm"]}"#, "CS", "sm"),
+        (r#""00200013":{"vr":"IS","Value":["1.5"]}"#, "IS", "1.5"),
+    ] {
+        let (_, summary) =
+            super::read_json_data_sets(document(attribute).as_bytes(), &BTreeMap::new()).unwrap();
+        let summary = summary.expect("a violation");
+        let begins = format!(
+            "DICOM PS3.18 2026e Annex F: 1 violation: /0/{}/Value/0: {vr} Value \"{value}\": ",
+            &attribute[1..9]
+        );
+        assert!(summary.starts_with(&begins), "{summary}");
+        assert!(
+            summary.ends_with("; a Value follows the Definition, Character Repertoire and Length of Value of its VR (PS3.5 2026e 6.2, PS3.18 2026e F.1 and F.2.3)"),
+            "{summary}"
+        );
+    }
+}
+
+/// PS3.18 8.7.3.3.1: a fetched Bulk Data Value is Little Endian words of its
+/// VR, a trailing partial word left out, and text as it stands.
+#[test]
+fn fetched_bulk_data_is_read_by_value_representation() {
+    use dicom_core::value::PrimitiveValue;
+    use dicom_core::Tag;
+    let cases: Vec<(&str, &str, Vec<u8>, PrimitiveValue)> = vec![
+        (
+            "00280010",
+            "US",
+            vec![0x01, 0x02, 0xFF, 0xFF, 0x09],
+            PrimitiveValue::U16([0x0201, 0xFFFF].into_iter().collect()),
+        ),
+        (
+            "00280106",
+            "SS",
+            vec![0xFE, 0xFF, 0x01],
+            PrimitiveValue::I16([-2].into_iter().collect()),
+        ),
+        (
+            "00480006",
+            "UL",
+            vec![0x04, 0x03, 0x02, 0x01, 0x09, 0x09],
+            PrimitiveValue::U32([0x0102_0304].into_iter().collect()),
+        ),
+        (
+            "00186020",
+            "SL",
+            vec![0xFF, 0xFF, 0xFF, 0xFF, 0x00],
+            PrimitiveValue::I32([-1].into_iter().collect()),
+        ),
+        (
+            "00480001",
+            "FL",
+            1.5f32
+                .to_le_bytes()
+                .into_iter()
+                .chain([0x01, 0x02, 0x03])
+                .collect(),
+            PrimitiveValue::F32([1.5].into_iter().collect()),
+        ),
+        (
+            "0040A161",
+            "FD",
+            (-2.25f64)
+                .to_le_bytes()
+                .into_iter()
+                .chain([0x01; 7])
+                .collect(),
+            PrimitiveValue::F64([-2.25].into_iter().collect()),
+        ),
+        (
+            "00720082",
+            "SV",
+            (-3i64).to_le_bytes().to_vec(),
+            PrimitiveValue::I64([-3].into_iter().collect()),
+        ),
+        (
+            "00720083",
+            "UV",
+            u64::MAX.to_le_bytes().into_iter().chain([0x00]).collect(),
+            PrimitiveValue::U64([u64::MAX].into_iter().collect()),
+        ),
+        (
+            "00281052",
+            "DS",
+            b"1.5\\ 2 ".to_vec(),
+            PrimitiveValue::Strs(["1.5".to_string(), "2".to_string()].into_iter().collect()),
+        ),
+        (
+            "00204000",
+            "LT",
+            b"two\\words \0".to_vec(),
+            PrimitiveValue::Strs(["two\\words".to_string()].into_iter().collect()),
+        ),
+        (
+            "00282000",
+            "OW",
+            vec![0x01, 0x02, 0x03, 0x04],
+            PrimitiveValue::U16([0x0201, 0x0403].into_iter().collect()),
+        ),
+    ];
+    let mut sorted: Vec<&(&str, &str, Vec<u8>, PrimitiveValue)> = cases.iter().collect();
+    sorted.sort_by_key(|(tag, ..)| *tag);
+    let members: Vec<String> = sorted
+        .iter()
+        .map(|(tag, vr, ..)| format!(r#""{tag}":{{"vr":"{vr}","BulkDataURI":"bulk/{tag}"}}"#))
+        .collect();
+    let fetched: BTreeMap<String, Vec<u8>> = cases
+        .iter()
+        .map(|(tag, _, bytes, _)| (format!("bulk/{tag}"), bytes.clone()))
+        .collect();
+    let (objects, summary) =
+        super::read_json_data_sets(document(&members.join(",")).as_bytes(), &fetched).unwrap();
+    assert_eq!(summary, None);
+    for (tag, vr, _, expected) in &cases {
+        let number = u32::from_str_radix(tag, 16).unwrap();
+        let element = objects[0]
+            .get(Tag((number >> 16) as u16, number as u16))
+            .unwrap_or_else(|| panic!("{tag} is read"));
+        assert_eq!(element.value().primitive(), Some(expected), "{tag} {vr}");
+    }
 }
 
 /// A minimal Data Set of SOP Class `class`, SOP Instance
@@ -726,5 +901,95 @@ fn json_messages_withhold_identifying_values() {
                 check.message
             );
         }
+    }
+}
+
+/// The Value of a Content Item whose Concept Table E.3.4-1 removes is
+/// withheld whichever of Code Value (00080100), Long Code Value (00080119)
+/// and URN Code Value (00080120) carries the Concept Name's identifier.
+#[test]
+fn json_messages_withhold_a_removed_content_item_in_any_code_value_attribute() {
+    for (identifier, vr) in [("00080100", "SH"), ("00080119", "UC"), ("00080120", "UR")] {
+        // The Concept Name's Attributes, in ascending order (F.2.2).
+        let mut concept = [
+            (identifier, vr, "121033"),
+            ("00080102", "SH", "DCM"),
+            ("00080104", "LO", "Subject Age"),
+        ];
+        concept.sort();
+        let concept = concept
+            .map(|(name, vr, value)| format!(r#""{name}":{{"vr":"{vr}","Value":["{value}"]}}"#))
+            .join(",");
+        let content = format!(
+            r#""0040A730":{{"vr":"SQ","Value":[{{"0040A040":{{"vr":"CS","Value":["NUM"]}},"0040A043":{{"vr":"SQ","Value":[{{{concept}}}]}},"0040A300":{{"vr":"SQ","Value":[{{"0040A161":{{"vr":"FD","Value":[8675309e999]}}}}]}}}}]}}"#
+        );
+        let text = document(&format!("{SOP},{content}"));
+        let checks = checks_of(
+            &text,
+            Source::Metadata,
+            &DicomJsonOptions::default(),
+            &BTreeMap::new(),
+        );
+        let model = check(&checks, JSON_MODEL);
+        let expected = "/0040A161/Value/0: FD Value (value withheld: identifying; 11 characters) is outside the range of an IEEE 754 binary64";
+        assert!(
+            model.message.contains(expected),
+            "{identifier} lacks {expected:?}: {}",
+            model.message
+        );
+        for check in &checks {
+            assert!(
+                !check.message.contains("8675309"),
+                "{identifier}: the Value in {}: {}",
+                check.name,
+                check.message
+            );
+        }
+    }
+}
+
+/// F.2.2 and F.2.3: a property name and an AT Value are eight hexadecimal
+/// digits, neither shorter, longer, signed nor of other characters; a
+/// lowercase property name is still read, a lowercase AT Value is not.
+#[test]
+fn tags_are_read_from_eight_hexadecimal_digits_only() {
+    let not_a_name = |name: &str| {
+        format!(
+            "DICOM PS3.18 2026e Annex F: 1 violation: /0/{name}: property name {name:?} is not the eight character uppercase hexadecimal representation of a Tag (PS3.18 2026e F.2.2)"
+        )
+    };
+    let not_a_value = |value: &str| {
+        format!(
+            "DICOM PS3.18 2026e Annex F: 1 violation: /0/00209165/Value/0: AT Value {value:?} is not the eight character uppercase hexadecimal representation of a Tag (PS3.18 2026e F.2.3)"
+        )
+    };
+    let name = |name: &str| format!(r#""{name}":{{"vr":"UI","Value":["1"]}}"#);
+    let value = |value: &str| format!(r#""00209165":{{"vr":"AT","Value":["{value}"]}}"#);
+    for (members, expected) in [
+        (name("0008001"), not_a_name("0008001")),
+        (name("000800160"), not_a_name("000800160")),
+        (name("0008001G"), not_a_name("0008001G")),
+        (name("+0080016"), not_a_name("+0080016")),
+        (
+            name("0008001a"),
+            "DICOM PS3.18 2026e Annex F: 1 violation: /0/0008001a: property name 0008001a uses lowercase hexadecimal; Tags are uppercase (PS3.18 2026e F.2.2)".to_string(),
+        ),
+        (
+            value("0020000D"),
+            "DICOM PS3.18 2026e Annex F: conformant".to_string(),
+        ),
+        (value("0020000d"), not_a_value("0020000d")),
+        (value("0020000"), not_a_value("0020000")),
+        (value("00200000D"), not_a_value("00200000D")),
+        (value("0020000G"), not_a_value("0020000G")),
+        (value("+020000D"), not_a_value("+020000D")),
+    ] {
+        let checks = checks_of(
+            &document(&members),
+            Source::Metadata,
+            &DicomJsonOptions::default(),
+            &BTreeMap::new(),
+        );
+        assert_eq!(check(&checks, JSON_MODEL).message, expected, "{members}");
     }
 }

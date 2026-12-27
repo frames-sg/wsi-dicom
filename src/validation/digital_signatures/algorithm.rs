@@ -30,7 +30,6 @@ macro_rules! mac_algorithms {
                 }
             }
 
-            /// A hasher to feed incrementally.
             pub(super) fn hasher(self) -> Box<dyn DynDigest> {
                 match self {
                     $(Self::$algorithm => Box::new(<$digest>::new()),)+

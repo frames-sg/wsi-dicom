@@ -31,6 +31,34 @@ fn public_api_compiles_through_owned_types_and_prelude() {
 }
 
 #[test]
+fn shared_application_rejects_level_zero_annotations_before_reading_any_input() {
+    use wsi_dicom::{
+        run_export_workflow, AnnotationTarget, ColorManagement, ExportOptions,
+        ExportWorkflowRequest, ExportWorkflowStage, MetadataInput, QuPathAnnotationOptions,
+    };
+
+    let mut request = ExportWorkflowRequest::new(
+        "missing-source.svs",
+        "missing-output",
+        ExportOptions::default(),
+        ColorManagement::SourceOrSrgb,
+        MetadataInput::ResearchPlaceholder,
+    );
+    request.level_filter = Some(2);
+    request.annotations = Some(QuPathAnnotationOptions::new(
+        "missing.geojson",
+        "missing-mapping.json",
+        vec![AnnotationTarget::Ann],
+    ));
+
+    let error = run_export_workflow(request).expect_err("level 2 has no level-zero pixels");
+    assert_eq!(error.stage(), ExportWorkflowStage::Annotations);
+    assert!(error
+        .to_string()
+        .contains("level-zero QuPath coordinates require exporting level 0"));
+}
+
+#[test]
 fn shared_application_metadata_input_enforces_one_source() {
     use wsi_dicom::{ExportWorkflowStage, MetadataInput};
 

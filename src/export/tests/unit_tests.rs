@@ -767,7 +767,7 @@ fn jpeg_baseline_fallback_frame_clips_edge_frames() {
     let frame = jpeg_baseline_fallback_frame(
         2,
         1,
-        FrameRectGrid {
+        FrameGrid {
             matrix_columns: 10,
             matrix_rows: 7,
             frame_columns: 4,
@@ -819,4 +819,114 @@ fn lossless_j2k_planned_frame_exposes_shared_output_rect() {
     let planned = test_lossless_j2k_planned_frame(2);
 
     assert_eq!(planned.rect(), OutputFrameRect::new(8, 0, 4, 4));
+}
+
+fn writer_failure_for_test() -> Error {
+    Error::DicomWrite {
+        path: PathBuf::from("level-0.dcm"),
+        message: "disk full".into(),
+    }
+}
+
+fn writer_panic_for_test() -> Error {
+    Error::DicomWrite {
+        path: PathBuf::from("out"),
+        message: "DICOM writer thread panicked".into(),
+    }
+}
+
+#[test]
+fn a_failed_instance_write_ends_preparation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let prepared = AtomicUsize::new(0);
+    let error = super::super::jobs::prepare_and_write_instances(
+        0..1000_usize,
+        |job| {
+            prepared.fetch_add(1, Ordering::SeqCst);
+            Ok(job)
+        },
+        |_| Err::<usize, _>(writer_failure_for_test()),
+        writer_panic_for_test,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("disk full"), "{error}");
+    // The writer fails on the first instance and takes no other. One more
+    // can wait in the channel and one more be in preparation.
+    assert!(
+        prepared.load(Ordering::SeqCst) <= 3,
+        "{} instances were prepared after the writer failed",
+        prepared.load(Ordering::SeqCst)
+    );
+}
+
+#[test]
+fn instance_preparation_errors_outrank_write_errors() {
+    let prepare_error = || Error::Encode {
+        message: "encode failed".into(),
+    };
+
+    // The second instance fails to prepare while the first fails to write.
+    let error = super::super::jobs::prepare_and_write_instances(
+        0..2_usize,
+        |job| {
+            if job == 0 {
+                Ok(job)
+            } else {
+                Err(prepare_error())
+            }
+        },
+        |_| Err::<usize, _>(writer_failure_for_test()),
+        writer_panic_for_test,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("encode failed"), "{error}");
+
+    // A preparation error is reported when every write succeeds, too.
+    let error = super::super::jobs::prepare_and_write_instances(
+        0..3_usize,
+        |job| {
+            if job < 2 {
+                Ok(job)
+            } else {
+                Err(prepare_error())
+            }
+        },
+        Ok::<usize, Error>,
+        writer_panic_for_test,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("encode failed"), "{error}");
+}
+
+#[test]
+fn prepared_instances_are_written_in_order() {
+    let written = super::super::jobs::prepare_and_write_instances(
+        0..64_usize,
+        Ok::<usize, Error>,
+        |instance| Ok(instance * 2),
+        writer_panic_for_test,
+    )
+    .unwrap();
+
+    assert_eq!(written, (0..64).map(|job| job * 2).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_stopped_instance_writer_reports_its_own_error() {
+    // With three instances the writer has always failed by the third send.
+    let error = super::super::jobs::prepare_and_write_instances(
+        0..3_usize,
+        Ok::<usize, Error>,
+        |_| Err::<usize, _>(writer_failure_for_test()),
+        writer_panic_for_test,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        writer_failure_for_test().to_string(),
+        "the writer's own error must reach the caller"
+    );
 }

@@ -13,9 +13,9 @@ mod sustain_runner;
 fn parsed_max_level_ms(args: &[&str]) -> Option<u64> {
     let cli = Cli::try_parse_from(args).unwrap();
     match cli.command {
-        Command::Coverage { max_level_ms, .. }
-        | Command::CoverageCorpus { max_level_ms, .. }
-        | Command::Sustain { max_level_ms, .. } => max_level_ms,
+        Command::Coverage { sampling, .. }
+        | Command::CoverageCorpus { sampling, .. }
+        | Command::Sustain { sampling, .. } => sampling.max_level_ms,
         _ => panic!("expected coverage, coverage-corpus, or sustain command"),
     }
 }

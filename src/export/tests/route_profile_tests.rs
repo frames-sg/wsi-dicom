@@ -711,3 +711,126 @@ fn profile_dicom_route_corpus_coverage_resolves_source_aware_transfer_syntax_per
         .iter()
         .any(|report| report.transfer_syntax_uid == TransferSyntax::Htj2kLosslessRpcl.uid()));
 }
+
+#[test]
+fn profile_jpeg_baseline_passthrough_stops_at_the_frame_budget_and_matches_export() {
+    let temporary_directory = tempfile::tempdir().unwrap();
+    let source = temporary_directory.path().join("source.svs");
+    let tiles = [[160, 20, 40], [20, 160, 40], [40, 20, 160], [160, 160, 40]]
+        .map(|rgb| encode_test_jpeg(8, 8, rgb));
+    write_tiled_jpeg_tiff(&source, 16, 16, 8, 8, &tiles);
+    let options = ExportOptions {
+        tile_size: 8,
+        transfer_syntax: TransferSyntax::JpegBaseline8Bit,
+        encode_backend: EncodeBackendPreference::CpuOnly,
+        codec_validation: CodecValidation::Disabled,
+        source_device_decode: false,
+        ..ExportOptions::default()
+    };
+    let profile = |max_frames| {
+        profile_dicom_routes(RouteProfileRequest {
+            source_path: source.clone(),
+            options: options.clone(),
+            source_aware_transfer_syntax: false,
+            level: 0,
+            max_frames,
+        })
+        .unwrap()
+    };
+
+    // The budget ends inside the second row of frames.
+    let bounded = profile(3);
+    assert_eq!(bounded.available_frames, 4);
+    assert_eq!(bounded.metrics.routes.total_frames, 3);
+    assert_eq!(bounded.metrics.routes.jpeg_passthrough_frames, 3);
+    assert_eq!(bounded.metrics.routes.jpeg_decode_fallback_frames, 0);
+    assert_eq!(bounded.metrics.routes.cpu_input_frames, 0);
+
+    let export = export_dicom(ExportRequest {
+        source_path: source.clone(),
+        output_dir: temporary_directory.path().join("out"),
+        options: options.clone(),
+        color_management: ColorManagement::SourceOrSrgb,
+        metadata: MetadataSource::ResearchPlaceholder,
+        level_filter: Some(0),
+    })
+    .unwrap();
+    assert_eq!(export.metrics.routes.jpeg_passthrough_frames, 4);
+    assert_eq!(profile(4).metrics.routes, export.metrics.routes);
+}
+
+#[test]
+fn coverage_profiles_reject_zero_frame_and_level_limits_by_name() {
+    let unsupported_reason = |error: Error| match error {
+        Error::Unsupported { reason } => reason,
+        other => panic!("unexpected error: {other}"),
+    };
+    for (limit, zero) in [
+        ("max_frames_per_level > 0", (0, None)),
+        ("max_levels > 0 when provided", (1, Some(0))),
+    ] {
+        let mut source = route_coverage_request_for_test(PathBuf::from("source.dcm"));
+        (source.max_frames_per_level, source.max_levels) = zero;
+        assert_eq!(
+            unsupported_reason(profile_dicom_route_coverage(source).unwrap_err()),
+            format!("route coverage profiling requires {limit}")
+        );
+
+        let mut corpus = route_coverage_request_for_test(PathBuf::from("slides"));
+        corpus.target = RouteCoverageTarget::Corpus(PathBuf::from("slides"));
+        (corpus.max_frames_per_level, corpus.max_levels) = zero;
+        assert_eq!(
+            unsupported_reason(profile_dicom_route_corpus_coverage(corpus).unwrap_err()),
+            format!("corpus route coverage profiling requires {limit}")
+        );
+    }
+}
+
+#[test]
+fn route_profiles_reject_transfer_syntaxes_without_a_profiled_route() {
+    const SUPPORTED: &str =
+        "currently supports JPEG Baseline, JPEG 2000, and HTJ2K transfer syntaxes";
+    let temporary_directory = tempfile::tempdir().unwrap();
+    let source = temporary_directory.path().join("source.dcm");
+    write_source_dicom(&source);
+    let options = ExportOptions {
+        tile_size: 2,
+        transfer_syntax: TransferSyntax::JpegLosslessSv1,
+        encode_backend: EncodeBackendPreference::CpuOnly,
+        codec_validation: CodecValidation::Disabled,
+        source_device_decode: false,
+        ..ExportOptions::default()
+    };
+    let unsupported_reason = |error: Error| match error {
+        Error::Unsupported { reason } => reason,
+        other => panic!("unexpected error: {other}"),
+    };
+
+    let bounded = profile_dicom_routes(RouteProfileRequest {
+        source_path: source.clone(),
+        options: options.clone(),
+        source_aware_transfer_syntax: false,
+        level: 0,
+        max_frames: 1,
+    })
+    .unwrap_err();
+    assert_eq!(
+        unsupported_reason(bounded),
+        format!("bounded route profiling {SUPPORTED}")
+    );
+
+    let mut coverage = RouteCoverageRequest::new(source, options.clone());
+    coverage.source_aware_transfer_syntax = false;
+    assert_eq!(
+        unsupported_reason(profile_dicom_route_coverage(coverage).unwrap_err()),
+        format!("route coverage profiling {SUPPORTED}")
+    );
+
+    let mut corpus =
+        RouteCoverageRequest::new_corpus(temporary_directory.path().to_path_buf(), options);
+    corpus.source_aware_transfer_syntax = false;
+    assert_eq!(
+        unsupported_reason(profile_dicom_route_corpus_coverage(corpus).unwrap_err()),
+        format!("corpus route coverage profiling {SUPPORTED}")
+    );
+}

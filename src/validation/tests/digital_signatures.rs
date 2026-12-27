@@ -109,12 +109,12 @@ fn unsorted_or_excluded_data_elements_signed_fail_attribute_relations_alone() {
         (
             "unsorted",
             |signed| signed.reverse(),
-            "does not list its Tags in the order they appear in the Data Set (PS3.3 2026d C.12.1.1.3.1.1)",
+            "does not list its Tags in the order they appear in the Data Set (PS3.3 2026e C.12.1.1.3.1.1)",
         ),
         (
             "excluded",
             |signed| signed.insert(0, tags::TRANSFER_SYNTAX_UID),
-            "lists TransferSyntaxUID (0002,0010), but a Tag with a group below 0008 shall not be signed (PS3.3 2026d C.12.1.1.3.1.1)",
+            "lists TransferSyntaxUID (0002,0010), but a Tag with a group below 0008 shall not be signed (PS3.3 2026e C.12.1.1.3.1.1)",
         ),
     ];
     for (name, edit, expected) in cases {

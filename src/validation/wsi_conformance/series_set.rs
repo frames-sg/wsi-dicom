@@ -3,6 +3,7 @@
 //! C.7.6.16.2.5.1, C.7.6.17.2, C.7.6.22.1.2, C.8.20.2.2, C.8.32.2.1 and
 //! C.12.3; PS3.5 9), gathered from the objects of every pathology-slide IOD.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -12,8 +13,8 @@ use sha2::{Digest, Sha256};
 
 use super::super::ValidationCheck;
 use super::corpus::advised_check;
-use super::rule_check;
 use super::wsi_image::{functional_group_items, integer, is_code, sequence, string, tag_values};
+use super::{rule_check, PARAMETRIC_MAP, SEGMENTATION};
 use crate::validation::disclosure::{difference, shown};
 use crate::validation::iod::{dicom_edition, EDITION};
 
@@ -168,7 +169,7 @@ impl SeriesFacts {
             .filter(|reference| {
                 sequence(reference, tags::PURPOSE_OF_REFERENCE_CODE_SEQUENCE)
                     .iter()
-                    .any(|code| is_code(code, LOCALIZER))
+                    .any(|code| is_code(code, LOCALIZER.0, LOCALIZER.1))
             })
             .filter_map(|reference| string(reference, tags::REFERENCED_SOP_INSTANCE_UID))
             .collect();
@@ -356,6 +357,27 @@ pub(super) fn run_series_set_check(
     Some((check, advisories))
 }
 
+/// Holds each object to what the first object of the same `key` says: records
+/// `value` with `path` when `key` has none, and otherwise gives the first
+/// one's value and path when `value` is unlike it.
+fn first_unlike<'seen, 'a, K: Ord, V: PartialEq>(
+    seen: &'seen mut BTreeMap<K, (V, &'a Path)>,
+    key: K,
+    value: V,
+    path: &'a Path,
+) -> Option<&'seen (V, &'a Path)> {
+    match seen.entry(key) {
+        Entry::Vacant(entry) => {
+            entry.insert((value, path));
+            None
+        }
+        Entry::Occupied(entry) => {
+            let first = entry.into_mut();
+            (first.0 != value).then_some(&*first)
+        }
+    }
+}
+
 /// C.7.4.1.1.1: each Series has a single Frame of Reference UID, and the
 /// images sharing a slide-related one (C.8.12.2.1) are of the same slide.
 fn frames_of_reference(facts: &[&SeriesFacts], violations: &mut Vec<String>) {
@@ -364,8 +386,10 @@ fn frames_of_reference(facts: &[&SeriesFacts], violations: &mut Vec<String>) {
         let (Some(frame), Some(container)) = (&object.frame_of_reference, &object.container) else {
             continue;
         };
-        match slides.get(frame.as_str()) {
-            Some((existing, path)) if existing != container => violations.push(format!(
+        if let Some((existing, path)) =
+            first_unlike(&mut slides, frame, container.as_str(), &object.path)
+        {
+            violations.push(format!(
                 "Frame of Reference UID {} is shared by images of slides {} ({}) and {} ({}){}; images sharing a slide-related Frame of Reference are spatially related to one slide (PS3.3 {EDITION} C.7.4.1.1.1 and C.8.12.2.1)",
                 shown(tags::FRAME_OF_REFERENCE_UID, frame),
                 shown(tags::CONTAINER_IDENTIFIER, existing),
@@ -373,11 +397,7 @@ fn frames_of_reference(facts: &[&SeriesFacts], violations: &mut Vec<String>) {
                 shown(tags::CONTAINER_IDENTIFIER, container),
                 object.path.display(),
                 difference(tags::CONTAINER_IDENTIFIER, existing, container)
-            )),
-            Some(_) => {}
-            None => {
-                slides.insert(frame, (container, &object.path));
-            }
+            ));
         }
     }
     let mut series = BTreeMap::<&str, (&str, &Path)>::new();
@@ -385,19 +405,16 @@ fn frames_of_reference(facts: &[&SeriesFacts], violations: &mut Vec<String>) {
         let (Some(uid), Some(frame)) = (&object.series, &object.frame_of_reference) else {
             continue;
         };
-        match series.get(uid.as_str()) {
-            Some((existing, path)) if existing != frame => violations.push(format!(
+        if let Some((existing, path)) = first_unlike(&mut series, uid, frame.as_str(), &object.path)
+        {
+            violations.push(format!(
                 "Series {} has Frame of Reference UIDs {} ({}) and {} ({}); each Series has a single one (PS3.3 {EDITION} C.7.4.1.1.1)",
                 shown(tags::SERIES_INSTANCE_UID, uid),
                 shown(tags::FRAME_OF_REFERENCE_UID, existing),
                 path.display(),
                 shown(tags::FRAME_OF_REFERENCE_UID, frame),
                 object.path.display()
-            )),
-            Some(_) => {}
-            None => {
-                series.insert(uid, (frame, &object.path));
-            }
+            ));
         }
     }
 }
@@ -409,19 +426,15 @@ fn uid_roles(facts: &[&SeriesFacts], violations: &mut Vec<String>) {
     let mut reported = BTreeSet::new();
     for object in facts {
         for (role, tag, uid) in &object.uids {
-            match roles.get(uid.as_str()) {
-                Some((existing, path)) if existing != role && reported.insert(uid.as_str()) => {
-                    violations.push(format!(
-                        "UID {} is both a {existing} ({}) and a {role} ({}); UIDs identify one entity (PS3.5 {EDITION} 9)",
-                        shown(*tag, uid),
-                        path.display(),
-                        object.path.display()
-                    ));
-                }
-                Some(_) => {}
-                None => {
-                    roles.insert(uid, (role, &object.path));
-                }
+            if let Some((existing, path)) = first_unlike(&mut roles, uid, *role, &object.path)
+                .filter(|_| reported.insert(uid.as_str()))
+            {
+                violations.push(format!(
+                    "UID {} is both a {existing} ({}) and a {role} ({}); UIDs identify one entity (PS3.5 {EDITION} 9)",
+                    shown(*tag, uid),
+                    path.display(),
+                    object.path.display()
+                ));
             }
         }
     }
@@ -638,17 +651,13 @@ fn dimension_organizations(facts: &[&SeriesFacts], violations: &mut Vec<String>)
             mine.entry(uid).or_default().insert(pointers);
         }
         for (uid, pointers) in mine {
-            match seen.get(uid) {
-                Some((existing, path)) if existing != &pointers => violations.push(format!(
+            if let Some((_, path)) = first_unlike(&mut seen, uid, pointers, &object.path) {
+                violations.push(format!(
                     "Dimension Organization UID {} indexes different Attributes in {} and {}; shared indices shall have the same meaning (PS3.3 {EDITION} C.7.6.17.2)",
                     shown(tags::DIMENSION_ORGANIZATION_UID, uid),
                     path.display(),
                     object.path.display()
-                )),
-                Some(_) => {}
-                None => {
-                    seen.insert(uid, (pointers, &object.path));
-                }
+                ));
             }
         }
     }
@@ -690,8 +699,13 @@ fn specimen_identifiers(facts: &[&SeriesFacts], violations: &mut Vec<String>) {
             continue;
         };
         for (identifier, uid) in &object.specimens {
-            match specimens.get(&(study.as_str(), identifier)) {
-                Some((existing, path)) if existing != uid => violations.push(format!(
+            if let Some((existing, path)) = first_unlike(
+                &mut specimens,
+                (study.as_str(), identifier),
+                uid.as_str(),
+                &object.path,
+            ) {
+                violations.push(format!(
                     "Specimen Identifier {} names Specimen UIDs {} ({}) and {} ({}) in Study {} (PS3.3 {EDITION} C.7.6.22.1.2)",
                     shown(tags::SPECIMEN_IDENTIFIER, &identifier.0),
                     shown(tags::SPECIMEN_UID, existing),
@@ -699,11 +713,7 @@ fn specimen_identifiers(facts: &[&SeriesFacts], violations: &mut Vec<String>) {
                     shown(tags::SPECIMEN_UID, uid),
                     object.path.display(),
                     shown(tags::STUDY_INSTANCE_UID, study)
-                )),
-                Some(_) => {}
-                None => {
-                    specimens.insert((study, identifier), (uid, &object.path));
-                }
+                ));
             }
         }
     }
@@ -755,17 +765,14 @@ fn arrangements(facts: &[&SeriesFacts], violations: &mut Vec<String>) {
             continue;
         };
         let key = (arrangement.group.as_str(), &arrangement.members);
-        match seen.get(&key) {
-            Some((positions, path)) if *positions != &arrangement.positions => violations.push(format!(
+        if let Some((_, path)) = first_unlike(&mut seen, key, &arrangement.positions, &object.path)
+        {
+            violations.push(format!(
                 "Patient ID {} names a group arranged differently in {} and {}; a different arrangement of the same organisms uses a different Patient ID (PS3.3 {EDITION} C.7.1.4.1.1.1)",
                 shown(tags::PATIENT_ID, &arrangement.group),
                 path.display(),
                 object.path.display()
-            )),
-            Some(_) => {}
-            None => {
-                seen.insert(key, (&arrangement.positions, &object.path));
-            }
+            ));
         }
     }
 }
@@ -818,17 +825,13 @@ fn lossy_versions(facts: &[SeriesFacts], violations: &mut Vec<String>) {
         let (Some(uid), Some(lossy)) = (&object.sop_instance, &object.lossy) else {
             continue;
         };
-        match seen.get(uid.as_str()) {
-            Some((existing, path)) if *existing != lossy.as_str() => violations.push(format!(
+        if let Some((existing, path)) = first_unlike(&mut seen, uid, lossy.as_str(), &object.path) {
+            violations.push(format!(
                 "SOP Instance {} has Lossy Image Compression (0028,2110) {existing} in {} and {lossy} in {}; once 01 it is not reset, and a lossy compressed version of an image is a new SOP Instance (PS3.3 {EDITION} C.7.6.1.1.5)",
                 shown(tags::SOP_INSTANCE_UID, uid),
                 path.display(),
                 object.path.display()
-            )),
-            Some(_) => {}
-            None => {
-                seen.insert(uid, (lossy, &object.path));
-            }
+            ));
         }
     }
 }
@@ -866,8 +869,8 @@ fn lossy_sources(
             |value| shown(tags::LOSSY_IMAGE_COMPRESSION, value).to_string(),
         );
         let derived = match object.iod {
-            "A.51" => Some(("Segmentation", "C.8.20.2.2")),
-            "A.75" => Some(("Parametric Map", "C.8.32.2.1")),
+            SEGMENTATION => Some(("Segmentation", "C.8.20.2.2")),
+            PARAMETRIC_MAP => Some(("Parametric Map", "C.8.32.2.1")),
             _ => None,
         };
         match derived {

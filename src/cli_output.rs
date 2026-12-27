@@ -22,11 +22,3 @@ where
     println!("{}", cli_output_line(json, value, summary)?);
     Ok(())
 }
-
-pub(crate) fn print_json_line<T: serde::Serialize>(value: &T) -> Result<(), Error> {
-    let json = serde_json::to_string(value).map_err(|source| Error::JsonSerialize {
-        message: source.to_string(),
-    })?;
-    println!("{json}");
-    Ok(())
-}

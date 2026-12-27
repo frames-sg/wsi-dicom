@@ -8,7 +8,9 @@
 //! when such a tile may be copied as an output frame and when its frame takes
 //! the decode route instead.
 
-use wsi_rs::{Compression, RawCompressedTile, Slide, TileLocation, TileRequest, WsiError};
+use wsi_rs::{
+    Compression, RawCompressedTile, Slide, TileLayout, TileLocation, TileRequest, WsiError,
+};
 
 use super::frame_region::FrameExtent;
 use crate::error::Error;
@@ -18,6 +20,24 @@ use crate::lossy::{uncompressed_pixel_bytes, LossyCompressionByteCounts, JPEG_BA
 /// tile starts and continues, as in "TIFF JPEG tile is 32x16, smaller than its
 /// 32x32 tile". wsi-rs reports it only as message text.
 const WSI_RS_UNDERSIZED_JPEG_REASON: (&str, &str) = ("TIFF JPEG tile is ", ", smaller than its ");
+
+/// Size of the tiles the level's raw reads address, or `None` when its tiles
+/// form no regular grid.
+pub(crate) fn native_tile_size(level: &wsi_rs::Level) -> Option<(u32, u32)> {
+    match level.tile_layout {
+        TileLayout::Regular {
+            tile_width,
+            tile_height,
+            ..
+        }
+        | TileLayout::WholeLevel {
+            virtual_tile_width: tile_width,
+            virtual_tile_height: tile_height,
+            ..
+        } if tile_width > 0 && tile_height > 0 => Some((tile_width, tile_height)),
+        _ => None,
+    }
+}
 
 /// Whether `raw`'s encoded image, copied unchanged, is a correct `frame`.
 ///

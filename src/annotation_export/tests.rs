@@ -79,6 +79,21 @@ fn combined_export_creates_verified_ann_and_seg_for_the_new_wsi() {
 }
 
 #[test]
+fn storage_sop_class_uids_are_the_standard_ones() {
+    assert_eq!(
+        crate::VL_WSI_SOP_CLASS_UID,
+        "1.2.840.10008.5.1.4.1.1.77.1.6"
+    );
+    for (target, sop_class_uid) in [
+        (AnnotationTarget::Ann, "1.2.840.10008.5.1.4.1.1.91.1"),
+        (AnnotationTarget::Seg, "1.2.840.10008.5.1.4.1.1.66.4"),
+        (AnnotationTarget::Sr, "1.2.840.10008.5.1.4.1.1.88.34"),
+    ] {
+        assert_eq!(target.sop_class_uid(), sop_class_uid);
+    }
+}
+
+#[test]
 fn annotation_source_selection_rejects_ambiguous_level_zero_planes() {
     let report = ExportReport {
         instances: vec![InstanceReport::default(), InstanceReport::default()],

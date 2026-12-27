@@ -9,89 +9,37 @@
 use dicom_dictionary_std::{tags, uids};
 use dicom_object::DefaultDicomObject;
 
-use super::fields::optional_string;
+use super::fields::{optional_string, optional_u64};
 use crate::validation::iod::EDITION;
 
 /// What one Transfer Syntax admits in a VL WSI image.
 struct Permitted {
-    photometric: &'static [&'static str],
+    photometric: Vec<&'static str>,
     /// Bits Allocated 8, Bits Stored 8, High Bit 7 only.
     eight_bit: bool,
     /// The PS3.5 statement of the syntax's table.
     citation: &'static str,
 }
 
-const MONOCHROME_OR_RGB: &[&str] = &["MONOCHROME2", "RGB"];
+/// The Photometric Interpretations of a VL WSI image (PS3.3 C.8.12.4.1.5).
+const WSI_PHOTOMETRIC: [&str; 5] = ["MONOCHROME2", "RGB", "YBR_FULL_422", "YBR_ICT", "YBR_RCT"];
 
 fn permitted(uid: &str) -> Permitted {
-    let (photometric, eight_bit, citation): (&[&str], bool, &str) = match uid {
-        uids::JPEG_BASELINE8_BIT => (
-            &["MONOCHROME2", "YBR_FULL_422", "RGB"],
-            true,
-            "8.2.1 Table 8.2.1-1",
-        ),
-        // Table 8.2.1-1 lists JPEG Extended for monochrome images only.
-        uids::JPEG_EXTENDED12_BIT => (&["MONOCHROME2"], true, "8.2.1 Table 8.2.1-1"),
-        uids::JPEG_LOSSLESS | uids::JPEG_LOSSLESS_SV1 => {
-            (MONOCHROME_OR_RGB, false, "8.2.1 Table 8.2.1-2")
-        }
-        uids::RLE_LOSSLESS => (MONOCHROME_OR_RGB, false, "8.2.2 Table 8.2.2-1"),
-        uids::JPEGLS_LOSSLESS | uids::JPEGLS_NEAR_LOSSLESS => {
-            (MONOCHROME_OR_RGB, false, "8.2.3 Table 8.2.3-1")
-        }
-        uids::JPEG2000_LOSSLESS => (
-            &["MONOCHROME2", "YBR_RCT", "RGB"],
-            false,
-            "8.2.4 Table 8.2.4-1",
-        ),
-        uids::JPEG2000 => (
-            &["MONOCHROME2", "YBR_RCT", "YBR_ICT", "RGB"],
-            false,
-            "8.2.4 Table 8.2.4-1",
-        ),
-        // Table 8.2.4-1 lists the Part 1 syntaxes only, but 8.2.4 makes a Part
-        // 1 reversible (irreversible) color transformation YBR_RCT (YBR_ICT)
-        // in any JPEG 2000 syntax, and C.8.12.4.1.5 admits YBR_RCT or RGB for
-        // every reversible one and YBR_ICT or RGB for every irreversible one.
-        uids::JPEG2000MC_LOSSLESS => (&["MONOCHROME2", "YBR_RCT", "RGB"], false, "8.2.4"),
-        uids::JPEG2000MC => (
-            &["MONOCHROME2", "YBR_RCT", "YBR_ICT", "RGB"],
-            false,
-            "8.2.4",
-        ),
-        uids::HTJ2K_LOSSLESS | uids::HTJ2K_LOSSLESS_RPCL => (
-            &["MONOCHROME2", "YBR_RCT", "RGB"],
-            false,
-            "8.2.14 Table 8.2.14-1",
-        ),
-        uids::HTJ2K => (
-            &["MONOCHROME2", "YBR_RCT", "YBR_ICT", "RGB"],
-            false,
-            "8.2.14 Table 8.2.14-1",
-        ),
-        uids::JPEGXL_LOSSLESS | uids::JPEGXL => (
-            &["MONOCHROME2", "YBR_RCT", "RGB"],
-            false,
-            "8.2.15 Table 8.2.15-1",
-        ),
-        uids::JPEGXLJPEG_RECOMPRESSION => (
-            &["MONOCHROME2", "YBR_FULL_422", "RGB"],
-            true,
-            "8.2.15 Table 8.2.15-1",
-        ),
-        uids::JPIP_REFERENCED | uids::JPIP_REFERENCED_DEFLATE => {
-            (&["MONOCHROME2", "YBR_ICT", "YBR_RCT"], false, "A.6")
-        }
-        uids::JPIPHTJ2K_REFERENCED | uids::JPIPHTJ2K_REFERENCED_DEFLATE => {
-            (&["MONOCHROME2", "YBR_ICT", "YBR_RCT"], false, "A.11")
-        }
-        // Native, Encapsulated Uncompressed and Deflated Image Frame syntaxes
-        // have no color transformation (PS3.5 8.2, 8.2.16).
-        _ => (MONOCHROME_OR_RGB, false, "8.2"),
-    };
+    // Native, Encapsulated Uncompressed and Deflated Image Frame syntaxes
+    // have no color transformation (PS3.5 8.2, 8.2.16).
+    let (standard, citation) =
+        standard_photometric(uid).unwrap_or((&["MONOCHROME2", "RGB"], "8.2"));
     Permitted {
-        photometric,
-        eight_bit,
+        photometric: standard
+            .iter()
+            .copied()
+            .filter(|value| WSI_PHOTOMETRIC.contains(value))
+            .collect(),
+        // JPEG Extended also has a 16-bit form, which VL WSI excludes.
+        eight_bit: matches!(
+            uid,
+            uids::JPEG_BASELINE8_BIT | uids::JPEG_EXTENDED12_BIT | uids::JPEGXLJPEG_RECOMPRESSION
+        ),
         citation,
     }
 }
@@ -129,6 +77,7 @@ pub(super) fn standard_photometric(uid: &str) -> Option<(&'static [&'static str]
             &["MONOCHROME1", "MONOCHROME2", "YBR_FULL_422", "RGB"],
             "8.2.1 Table 8.2.1-1",
         ),
+        // Table 8.2.1-1 lists JPEG Extended for monochrome images only.
         uids::JPEG_EXTENDED12_BIT => (&["MONOCHROME1", "MONOCHROME2"], "8.2.1 Table 8.2.1-1"),
         uids::JPEG_LOSSLESS | uids::JPEG_LOSSLESS_SV1 => (LOSSLESS, "8.2.1 Table 8.2.1-2"),
         uids::RLE_LOSSLESS => (LOSSLESS, "8.2.2 Table 8.2.2-1"),
@@ -512,11 +461,7 @@ pub(super) fn motion_departures(
     uid: &str,
 ) -> Option<(&'static str, Vec<String>)> {
     let motion = motion(uid)?;
-    let integer = |tag| {
-        object
-            .get(tag)
-            .and_then(|element| element.to_int::<u64>().ok())
-    };
+    let integer = |tag| optional_u64(object, tag);
     let shown = |value: Option<u64>| value.map_or_else(|| "absent".to_string(), |v| v.to_string());
     let mut departures = Vec::new();
     let photometric = optional_string(object, tags::PHOTOMETRIC_INTERPRETATION)

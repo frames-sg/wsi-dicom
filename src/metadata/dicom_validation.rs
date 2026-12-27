@@ -142,7 +142,7 @@ fn validate_optional_vr(
     let Some(value) = value else {
         return Ok(());
     };
-    if value.contains('\\') || value.chars().any(is_disallowed_text_control) {
+    if !is_scalar_text(value) {
         return Err(Error::Metadata {
             reason: format!(
                 "{field} contains a delimiter or control character not allowed in scalar DICOM {vr}"
@@ -279,7 +279,7 @@ fn non_empty_issuer_value<'a>(
     let Some(value) = value else {
         return Ok(None);
     };
-    if value.is_empty() || value.contains('\\') || value.chars().any(is_disallowed_text_control) {
+    if value.is_empty() || !is_scalar_text(value) {
         return Err(Error::Metadata {
             reason: format!("{field} must be a non-empty scalar DICOM UT value"),
         });
@@ -299,8 +299,10 @@ fn validate_optional_ui(field: &str, value: Option<&str>) -> Result<(), Error> {
     Ok(())
 }
 
-fn is_disallowed_text_control(ch: char) -> bool {
-    ch.is_control()
+/// Whether `value` is one Value of a text VR: no backslash, which would
+/// delimit Values, and no control character.
+fn is_scalar_text(value: &str) -> bool {
+    !value.contains('\\') && !value.chars().any(char::is_control)
 }
 
 #[cfg(test)]

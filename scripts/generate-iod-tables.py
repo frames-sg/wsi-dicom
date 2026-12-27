@@ -30,16 +30,16 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
-EDITION = "2026d"
+EDITION = "2026e"
 SOURCES = {
-    "part03.xml": "3ae695b956ba57c490933a49220b515aeaedb5ece86f05c4bf7e94ee0fbcc6ef",
-    "part04.xml": "25a5549ff75b37ec9f096d441ec71cff017db72721999a7b5e4eb72334b901a6",
-    "part05.xml": "05183ea889f097cba51a938bf961a62f308bc6044a12f24d71282f08469de835",
-    "part06.xml": "fa9f0f8d67eba692dcf95cfeae0a8f4e071beeb7844215a860bc4b9d5dfaad25",
-    "part10.xml": "4e08e2ef3ad0b57d79cf6903c0076c56b670ef2172afa2f6c42da0792ff645d5",
-    "part15.xml": "1eb2a9724822476b3f1f3de23d15ae655a4c7f6e9d32bf16f2d9ef76d7d8437c",
-    "part16.xml": "293912fbc2acefe5d53dffa449070db488134da29aaa452e31d610d403888899",
-    "part18.xml": "f68ef10579a9caad8ce41d5905f6418daf5ef8a353d66ad9e97c23e82a941d8f",
+    "part03.xml": "7aaaaab92b9038802a02297c16b0db259c3bc04d1470424c8b398063698c4866",
+    "part04.xml": "f878f8031d7001dd17ee57e06ce878e130ad3925074d7edb65d512b79041a940",
+    "part05.xml": "a9e2cf3b49a208b0960bfc28590ceacaa0b3066439c83e18ca7143d989674483",
+    "part06.xml": "d0cad1e17e0ba90c56245cc353854be65139ebc2a27761544077d4c3024b5fb3",
+    "part10.xml": "1f5ecfd9d953fc2f61bb0b2c06b8d0a3f7e40c6473b41d95139fdf54ebee052f",
+    "part15.xml": "b748cd75a4d8dd3a637d8383a68f9f17ce18f13b3fa232a82a9b923afef7b0a7",
+    "part16.xml": "45b902865063ed86cdfbb23490ffb2eb18a3cadeda7b62a2aa1287b3f7e145f4",
+    "part18.xml": "5e389cd99a453f91e93410ce7488a08131e53e290ba07878e9a0f32cfa7d78f2",
 }
 # NEMA serves the newest edition only under current/ until the next one is
 # published; the pinned digests decide which download is the edition.
@@ -2311,7 +2311,7 @@ def parse_image_storage(part06):
     found = []
     for row in table.find(part06.q("tbody")).iter(part06.q("tr")):
         text = [part06.render(cell) for cell in cells(part06, row)]
-        if len(text) >= 4 and text[3] == "SOP Class" and "Image Storage" in text[1]:
+        if len(text) >= 4 and text[3] == "Image Storage SOP Class":
             found.append(text[0])
     if not found:
         raise GenerationError("table_A-1 lists no Image Storage SOP Class")

@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 use super::mock::{MockRequest, MockResponse};
 use super::origin::{jp2, named_profile, with_icc, Break, Slide};
 
-/// The rendered Frames of `list`, negotiated and parameterized.
 pub(super) fn rendered(
     slide: &Slide,
     breaks: &BTreeSet<Break>,
@@ -216,7 +215,6 @@ fn jpeg(
     MockResponse::new(200, content_type, jpeg)
 }
 
-/// A PNG signature and IHDR chunk: what the rendered check reads.
 fn png(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
     bytes.extend_from_slice(b"IHDR");

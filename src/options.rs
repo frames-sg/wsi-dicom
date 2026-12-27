@@ -193,7 +193,6 @@ impl AssociatedImageKind {
     /// Every associated image kind.
     pub const ALL: [Self; 3] = [Self::Label, Self::Overview, Self::Thumbnail];
 
-    /// The kind of a wsi-rs associated image, by the name wsi-rs gives it.
     pub(crate) fn from_source_name(name: &str) -> Option<Self> {
         match name {
             "label" => Some(Self::Label),
@@ -396,7 +395,6 @@ impl TransferSyntax {
         self == Self::Jpeg2000
     }
 
-    /// Whether encoding into this transfer syntax is mathematically lossless.
     pub(crate) fn is_lossless(self) -> bool {
         matches!(
             self,

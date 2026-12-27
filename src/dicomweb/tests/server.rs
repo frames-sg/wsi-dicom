@@ -3,39 +3,17 @@
 //! response fails the check that holds the server to the requirement.
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
-use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::mock::{MockRequest, MockResponse, MockServer};
-use super::origin::{respond, Break, Slide, BASE};
+use super::origin::{multipart, respond, Break, Slide, BASE, J2K_LOSSLESS};
 use crate::dicomweb::{
     check_with_validator, DicomWebOptions, DicomWebReport, DicomWebStatus, DicomWebTransaction,
 };
-use crate::validation::{validate_dicom_path_with_runner, CommandOutcome, ValidationCommandRunner};
+use crate::test_support::NoExternalTools;
+use crate::validation::validate_dicom_path_with_runner;
 use crate::ValidationStatus;
-
-/// A runner that finds no external validator, so a retrieved Instance gets
-/// the intrinsic checks only.
-struct NoTools;
-
-impl ValidationCommandRunner for NoTools {
-    fn find_command(&self, _name: &str) -> Option<PathBuf> {
-        None
-    }
-
-    fn run(
-        &self,
-        _program: &Path,
-        _args: &[OsString],
-        _timeout: Duration,
-        _max_output_bytes: usize,
-    ) -> Result<CommandOutcome, io::Error> {
-        Err(io::Error::other("no external validator in these tests"))
-    }
-}
 
 pub(super) struct Run {
     pub(super) report: DicomWebReport,
@@ -65,18 +43,30 @@ impl Run {
     }
 }
 
-/// Runs the checks against a mock server holding `slide`, broken by `breaks`.
 pub(super) fn run(
     slide: Arc<Slide>,
     breaks: &[Break],
     configure: impl FnOnce(&mut DicomWebOptions),
 ) -> Run {
-    let breaks: Arc<BTreeSet<Break>> = Arc::new(breaks.iter().copied().collect());
+    let breaks: BTreeSet<Break> = breaks.iter().copied().collect();
+    run_against(
+        slide,
+        move |slide, request| respond(slide, &breaks, request),
+        configure,
+    )
+}
+
+/// Runs the checks against a mock server that answers each request for
+/// `slide` with `answer`.
+fn run_against(
+    slide: Arc<Slide>,
+    answer: impl Fn(&Slide, &MockRequest) -> MockResponse + Send + Sync + 'static,
+    configure: impl FnOnce(&mut DicomWebOptions),
+) -> Run {
     slide.reset();
     let server = {
         let slide = Arc::clone(&slide);
-        let breaks = Arc::clone(&breaks);
-        MockServer::start(move |request| respond(&slide, &breaks, request))
+        MockServer::start(move |request| answer(&slide, request))
     };
     let mut options = DicomWebOptions {
         base_url: server.url(BASE),
@@ -85,7 +75,7 @@ pub(super) fn run(
     };
     configure(&mut options);
     let report = check_with_validator(&options, &|path, validation| {
-        validate_dicom_path_with_runner(path, validation, &NoTools)
+        validate_dicom_path_with_runner(path, validation, &NoExternalTools)
     })
     .unwrap();
     Run {
@@ -99,8 +89,6 @@ pub(super) fn slide() -> (tempfile::TempDir, Arc<Slide>) {
     let slide = Arc::new(Slide::export(root.path()));
     (root, slide)
 }
-
-// --- the tests ------------------------------------------------------------
 
 #[test]
 fn a_conforming_origin_server_passes_every_required_check() {
@@ -635,5 +623,339 @@ fn skipped_transactions_send_no_request() {
     assert_eq!(
         run.status("dicomweb-retrieve-instance"),
         DicomWebStatus::NotRun
+    );
+}
+
+/// The reason of a check left out names the `--skip` value that leaves its
+/// transaction out.
+#[test]
+fn a_skipped_check_names_the_skip_value_of_its_transaction() {
+    use clap::ValueEnum;
+
+    for transaction in DicomWebTransaction::value_variants() {
+        let value = transaction.to_possible_value().unwrap();
+        assert_eq!(transaction.flag(), value.get_name());
+    }
+    let (_root, slide) = slide();
+    let run = run(Arc::clone(&slide), &[], |options| {
+        options.skip = DicomWebTransaction::value_variants().to_vec();
+    });
+    for (check, value) in [
+        ("dicomweb-capabilities", "capabilities"),
+        ("dicomweb-search-studies", "search"),
+        ("dicomweb-retrieve-metadata", "metadata"),
+        ("dicomweb-retrieve-frames", "frames"),
+        ("dicomweb-retrieve-bulkdata", "bulkdata"),
+        ("dicomweb-retrieve-rendered", "rendered"),
+        ("dicomweb-retrieve-thumbnail", "thumbnail"),
+        ("dicomweb-retrieve-instance", "instance"),
+    ] {
+        assert_eq!(
+            run.check(check).message,
+            format!("skipped by request (--skip {value})"),
+            "{check}"
+        );
+    }
+}
+
+/// The mock origin server as one that holds the slide's Pixel Data in
+/// Transfer Syntax `held` and in no other form: it names `held` as the
+/// Available Transfer Syntax UID, serves the Frames in the Bulk Data media
+/// type of `held` to every request that accepts it, and answers 406 to a
+/// request for the Frames or the Instance in another form. The Frames keep
+/// their JPEG 2000 bytes; only the checks of the selection are read.
+fn holding(slide: &Slide, held: &str, request: &MockRequest) -> MockResponse {
+    let conforming = || respond(slide, &BTreeSet::new(), request);
+    let media = crate::dicomweb::media::media_type_of(held).expect("a Table 8.7.3-5 syntax");
+    let not_acceptable = || {
+        MockResponse::new(
+            406,
+            "text/html",
+            format!("<html><body>406 Not Acceptable: available {media}</body></html>"),
+        )
+    };
+    let accept = request.header("accept").unwrap_or_default();
+    let path = request.path().strip_prefix(BASE).unwrap_or_default();
+    let segments: Vec<&str> = path.split('/').skip(1).collect();
+    match segments.as_slice() {
+        ["studies", _, "series", _, "instances", _, "frames", list] => {
+            let numbers: Vec<usize> = list.split(',').filter_map(|n| n.parse().ok()).collect();
+            if numbers.iter().any(|number| *number > slide.frames.len()) {
+                return conforming();
+            }
+            if !accept.contains(&format!("type=\"{media}\"")) {
+                return not_acceptable();
+            }
+            let host = request.header("host").unwrap_or("127.0.0.1");
+            let frames = request.path().trim_end_matches(list);
+            let parts = numbers
+                .iter()
+                .map(|number| {
+                    (
+                        format!("{media}; transfer-syntax={held}"),
+                        Some(format!("http://{host}{frames}{number}")),
+                        slide.frames[number - 1].clone(),
+                    )
+                })
+                .collect();
+            multipart(media, parts, false)
+        }
+        ["studies", _, "series", _, "instances", _] if !accept.contains("transfer-syntax=*") => {
+            not_acceptable()
+        }
+        _ => {
+            let mut response = conforming();
+            let json = response
+                .headers
+                .iter()
+                .any(|(name, value)| name == "Content-Type" && value == "application/dicom+json");
+            if json {
+                let body = String::from_utf8(response.body).expect("JSON is UTF-8");
+                response.body = body.replace(J2K_LOSSLESS, held).into_bytes();
+            }
+            response
+        }
+    }
+}
+
+/// PS3.18 8.7.3.1, 8.7.3.3 and 8.7.3.4 waive the uncompressed Default when
+/// the origin server "has only access to the pixel data in lossy compressed
+/// form": a 406 to a request for uncompressed Frames or for the Instance in
+/// Explicit VR Little Endian is then no failure. That holds for every
+/// Transfer Syntax of Table 8.7.3-5 whose Pixel Data is or may be lossy
+/// compressed, not only for those this crate exports, and for no lossless
+/// one.
+#[test]
+fn a_406_for_uncompressed_pixel_data_is_tolerated_for_every_lossy_transfer_syntax_and_no_other() {
+    use dicom_dictionary_std::uids;
+
+    // Always lossy, then lossy or lossless as the codestream shows. JPEG
+    // Baseline, JPEG 2000 and HTJ2K are the syntaxes the exporter writes.
+    const LOSSY: [&str; 3] = [
+        uids::JPEG_BASELINE8_BIT,
+        uids::JPEG_EXTENDED12_BIT,
+        uids::JPEGXLJPEG_RECOMPRESSION,
+    ];
+    const CODESTREAM_DECIDES: [&str; 5] = [
+        uids::JPEGLS_NEAR_LOSSLESS,
+        uids::JPEG2000,
+        uids::JPEG2000MC,
+        uids::HTJ2K,
+        uids::JPEGXL,
+    ];
+    let (_root, slide) = slide();
+    let mut unexpected = Vec::new();
+    let image_syntaxes: Vec<&str> = crate::dicomweb::media::BULK_MEDIA_TYPES
+        .iter()
+        .filter(|row| row.essence != "application/octet-stream")
+        .flat_map(|row| row.syntaxes.iter().copied())
+        .collect();
+    for held in LOSSY.iter().chain(&CODESTREAM_DECIDES) {
+        assert!(image_syntaxes.contains(held), "{held} is not served");
+    }
+    for held in image_syntaxes {
+        let tolerated = LOSSY.contains(&held) || CODESTREAM_DECIDES.contains(&held);
+        let run = run_against(
+            Arc::clone(&slide),
+            move |slide, request| holding(slide, held, request),
+            |_| {},
+        );
+        let native = run.check("dicomweb-retrieve-frames");
+        assert_eq!(
+            native.status,
+            DicomWebStatus::Passed,
+            "{held}: {}",
+            native.message
+        );
+        for (name, note) in [
+            (
+                "dicomweb-retrieve-frames-uncompressed",
+                format!("406: the origin server holds the Pixel Data lossy compressed ({held})"),
+            ),
+            (
+                "dicomweb-transfer-syntaxes",
+                "answered 406: the Pixel Data is held lossy compressed (8.7.3.4)".to_string(),
+            ),
+        ] {
+            let check = run.check(name);
+            let expected = if tolerated {
+                check.status == DicomWebStatus::Passed && check.message.contains(&note)
+            } else {
+                check.status == DicomWebStatus::Failed
+                    && check.message.contains("answered 406")
+                    && check.message.contains("200 is required")
+            };
+            if !expected {
+                unexpected.push(format!(
+                    "{held} (406 {}) {name} {:?}: {}",
+                    if tolerated {
+                        "tolerated"
+                    } else {
+                        "not tolerated"
+                    },
+                    check.status,
+                    check.message
+                ));
+            }
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+/// The mock origin server with its Series listed otherwise: the Instance
+/// search and the Series Metadata name an annotation Instance first and the
+/// slide, as a VL Whole Slide Microscopy Instance of one Frame, after it.
+fn slide_listed_last(slide: &Slide, request: &MockRequest) -> MockResponse {
+    use serde_json::{json, Value};
+
+    let mut response = respond(slide, &BTreeSet::new(), request);
+    let series = format!("/series/{}/", slide.series);
+    let lists_instances = request.path().contains(&series)
+        && (request.path().ends_with("/instances") || request.path().ends_with("/metadata"))
+        && !request.path().contains("/instances/");
+    let Ok(Value::Array(mut objects)) = serde_json::from_slice(&response.body) else {
+        return response;
+    };
+    if !lists_instances || response.status != 200 {
+        return response;
+    }
+    let class = |object: &Value| object["00080016"]["Value"][0].as_str().map(str::to_string);
+    let is_slide = |object: &Value| class(object).as_deref() == Some(slide.class.as_str());
+    for object in objects.iter_mut().filter(|object| is_slide(object)) {
+        if !object["00280008"].is_null() {
+            object["00280008"]["Value"] = json!([1]);
+        }
+    }
+    if objects.iter().all(is_slide) && !objects.is_empty() {
+        let uid = |value: &str| json!({"vr": "UI", "Value": [value]});
+        objects.push(json!({
+            "00080016": uid("1.2.840.10008.5.1.4.1.1.91.1"),
+            "00080018": uid(&format!("{}.9", slide.instance)),
+            "0020000D": uid(&slide.study),
+            "0020000E": uid(&slide.series),
+        }));
+    }
+    objects.sort_by_key(is_slide);
+    response.body = serde_json::to_vec(&objects).expect("JSON");
+    response
+}
+
+/// Search and Retrieve choose the Instance to target alike. A Series that
+/// lists another Instance before its only slide, a single-Frame VL Whole
+/// Slide Microscopy Instance, has that slide targeted whether the Instance
+/// search chooses it or, with Search skipped, the Series Metadata does.
+#[test]
+fn the_slide_is_targeted_alike_whether_search_or_series_metadata_chooses_it() {
+    let (_root, slide) = slide();
+    let annotation = format!("/instances/{}.9", slide.instance);
+    let image = format!("/instances/{}/", slide.instance);
+    for skip in [vec![], vec![DicomWebTransaction::Search]] {
+        let run = run_against(Arc::clone(&slide), slide_listed_last, |options| {
+            options.series = Some(slide.series.clone());
+            options.skip = skip.clone();
+        });
+        let requests = |instance: &str| {
+            run.requests
+                .iter()
+                .filter(|request| request.path().contains(instance))
+                .count()
+        };
+        assert_eq!(
+            (requests(&annotation), requests(&image) > 0),
+            (0, true),
+            "skip {skip:?}: requests for the annotation Instance, and whether any for the slide"
+        );
+        assert_eq!(
+            run.report.instance,
+            Some(crate::validation::disclosure::withheld(&slide.instance).to_string()),
+            "skip {skip:?}"
+        );
+    }
+}
+
+/// The order of that choice: the VL Whole Slide Microscopy Instance with the
+/// fewest Frames beyond one, else any such Instance, else the first.
+#[test]
+fn the_default_instance_is_the_smallest_multiframe_slide_then_any_slide_then_the_first() {
+    use dicom_core::{DataElement, PrimitiveValue, VR};
+    use dicom_dictionary_std::tags;
+    use dicom_object::InMemDicomObject;
+
+    const ANNOTATION: &str = "1.2.840.10008.5.1.4.1.1.91.1";
+    let instance = |uid: &str, class: &str, frames: Option<&str>| {
+        let mut object = InMemDicomObject::new_empty();
+        object.put(DataElement::new(
+            tags::SOP_CLASS_UID,
+            VR::UI,
+            PrimitiveValue::from(class),
+        ));
+        object.put(DataElement::new(
+            tags::SOP_INSTANCE_UID,
+            VR::UI,
+            PrimitiveValue::from(uid),
+        ));
+        if let Some(frames) = frames {
+            object.put(DataElement::new(
+                tags::NUMBER_OF_FRAMES,
+                VR::IS,
+                PrimitiveValue::from(frames),
+            ));
+        }
+        object
+    };
+    let slide =
+        |uid: &str, frames: Option<&str>| instance(uid, crate::VL_WSI_SOP_CLASS_UID, frames);
+    let other = |uid: &str| instance(uid, ANNOTATION, None);
+    for (objects, expected) in [
+        (
+            vec![
+                other("1.1"),
+                slide("1.2", Some("1")),
+                slide("1.3", Some("8")),
+                slide("1.4", Some("4")),
+            ],
+            Some("1.4"),
+        ),
+        (
+            vec![other("2.1"), slide("2.2", None), slide("2.3", Some("1"))],
+            Some("2.2"),
+        ),
+        (vec![other("3.1"), other("3.2")], Some("3.1")),
+        (Vec::new(), None),
+    ] {
+        let chosen = crate::dicomweb::search::default_instance(&objects)
+            .and_then(|object| crate::dicomweb::response::text(object, tags::SOP_INSTANCE_UID));
+        assert_eq!(chosen.as_deref(), expected);
+    }
+}
+
+/// A CA bundle is read whole up to its 4 MiB limit and refused beyond it,
+/// before anything in it is parsed.
+#[test]
+fn a_ca_file_is_read_up_to_its_size_limit_and_refused_beyond_it() {
+    use crate::dicomweb::transport::Transport;
+
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("ca.pem");
+    let refusal = |bytes: Option<usize>| {
+        if let Some(bytes) = bytes {
+            std::fs::write(&path, vec![b' '; bytes]).expect("CA file");
+        }
+        match Transport::new(1, Some(&path)) {
+            Err(crate::Error::InvalidOptions { reason }) => reason,
+            Err(other) => panic!("unexpected error: {other}"),
+            Ok(_) => panic!("a CA file without a certificate was accepted"),
+        }
+    };
+    let shown = path.display();
+    assert!(refusal(None).starts_with(&format!("cannot read CA file {shown}: ")));
+    assert_eq!(
+        refusal(Some(LIMIT)),
+        format!("CA file {shown} holds no certificate")
+    );
+    assert_eq!(
+        refusal(Some(LIMIT + 1)),
+        format!("CA file {shown} exceeds 4194304 bytes")
     );
 }

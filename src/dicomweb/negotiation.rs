@@ -5,8 +5,9 @@
 //! Frames.
 
 use super::client::{Exchange, Request};
+use super::media::{JSON, XML, XML_ACCEPT};
 use super::report::Verdict;
-use super::response::{expect_media_type, expect_multipart, expect_status, sec};
+use super::response::{expect_media_type, expect_status, sec};
 use super::{DicomWebTransaction, Session, Target};
 
 const ACCEPT_NAME: &str = "dicomweb-accept-negotiation";
@@ -15,23 +16,13 @@ const ACCEPT_SECTIONS: &str =
 const CHARSET_NAME: &str = "dicomweb-character-sets";
 const CHARSET_SECTIONS: &str =
     "8.3.3.2, 8.8, 8.8.1, 10.1.2 Table 10.1.2-1, 10.1.3, 10.4.1.3 Table 10.4.1-6, 10.4.4 and 10.6.1.3 Table 10.6.1-6";
-const JSON: &str = "application/dicom+json";
-const XML: &str = "application/dicom+xml";
-const XML_ACCEPT: &str = "multipart/related; type=\"application/dicom+xml\"";
 const UNSUPPORTED_TYPE: &str = "application/x-wsidicom-unsupported";
 const UNSUPPORTED_CHARSET: &str = "x-wsidicom-unsupported";
 
 pub(super) fn run(session: &mut Session<'_>, target: &Target) {
-    let reason = if session.skipped(DicomWebTransaction::Metadata) {
-        Some("skipped by request (--skip metadata)")
-    } else if target.instance_path().is_none() {
-        Some("no Instance to target")
-    } else {
-        None
-    };
-    if let Some(reason) = reason {
-        session.not_run(ACCEPT_NAME, ACCEPT_SECTIONS, reason);
-        session.not_run(CHARSET_NAME, CHARSET_SECTIONS, reason);
+    if let Some(reason) = session.unavailable(target, DicomWebTransaction::Metadata) {
+        session.not_run(ACCEPT_NAME, ACCEPT_SECTIONS, &reason);
+        session.not_run(CHARSET_NAME, CHARSET_SECTIONS, &reason);
         return;
     }
     accept(session, target);
@@ -63,10 +54,18 @@ fn probe(session: &mut Session<'_>, verdict: &mut Verdict, probe: &Probe<'_>) {
     let Some(exchange) = session.send(verdict, &request) else {
         return;
     };
-    held_to(verdict, &exchange, &probe.expect, probe.reference);
+    held_to(session, verdict, &exchange, &probe.expect, probe.reference);
 }
 
-fn held_to(verdict: &mut Verdict, exchange: &Exchange, expect: &Expect, reference: &str) {
+/// Holds a response to what its request must bring; the parts of a
+/// multipart one are audited as those of every Retrieve response are.
+fn held_to(
+    session: &mut Session<'_>,
+    verdict: &mut Verdict,
+    exchange: &Exchange,
+    expect: &Expect,
+    reference: &str,
+) {
     match expect {
         Expect::Status(status) => {
             expect_status(verdict, exchange, &[*status], reference);
@@ -78,7 +77,7 @@ fn held_to(verdict: &mut Verdict, exchange: &Exchange, expect: &Expect, referenc
         }
         Expect::Multipart(root) => {
             if expect_status(verdict, exchange, &[200], reference) {
-                expect_multipart(verdict, exchange, Some(root), reference);
+                session.retrieved_parts(verdict, exchange, Some(root), reference);
             }
         }
     }
@@ -161,8 +160,7 @@ fn accept(session: &mut Session<'_>, target: &Target) {
 /// 10.4.3-1 answer the same request 406 when no wildcard matches the
 /// Default, so either is accepted.
 fn unsupported_only(session: &mut Session<'_>, verdict: &mut Verdict, metadata: &str) {
-    let url = session.url(metadata, None);
-    let Some(exchange) = session.send(verdict, &Request::get(url, UNSUPPORTED_TYPE)) else {
+    let Some(exchange) = session.get(verdict, metadata, None, UNSUPPORTED_TYPE) else {
         return;
     };
     if exchange.status == 406 {
@@ -173,6 +171,7 @@ fn unsupported_only(session: &mut Session<'_>, verdict: &mut Verdict, metadata: 
         return;
     }
     held_to(
+        session,
         verdict,
         &exchange,
         &Expect::Single(JSON),

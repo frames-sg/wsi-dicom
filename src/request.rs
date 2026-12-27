@@ -241,34 +241,33 @@ pub struct RouteCoverageRequest {
     pub max_depth: usize,
 }
 
+/// Source files a corpus walk considers unless the request says otherwise.
+const DEFAULT_CORPUS_MAX_SOURCES: usize = 100_000;
+/// Directory depth a corpus walk descends unless the request says otherwise.
+const DEFAULT_CORPUS_MAX_DEPTH: usize = 64;
+
 impl RouteCoverageRequest {
     /// Build a route coverage request that samples one frame per level.
     pub fn new(source_path: PathBuf, options: ExportOptions) -> Self {
-        Self {
-            target: RouteCoverageTarget::Source(source_path),
-            options,
-            source_aware_transfer_syntax: true,
-            max_frames_per_level: 1,
-            max_levels: None,
-            max_level_elapsed: None,
-            progress: None,
-            max_sources: 100_000,
-            max_depth: 64,
-        }
+        Self::for_target(RouteCoverageTarget::Source(source_path), options)
     }
 
     /// Build a corpus coverage request that samples one frame per level.
     pub fn new_corpus(source_root: PathBuf, options: ExportOptions) -> Self {
+        Self::for_target(RouteCoverageTarget::Corpus(source_root), options)
+    }
+
+    fn for_target(target: RouteCoverageTarget, options: ExportOptions) -> Self {
         Self {
-            target: RouteCoverageTarget::Corpus(source_root),
+            target,
             options,
             source_aware_transfer_syntax: true,
             max_frames_per_level: 1,
             max_levels: None,
             max_level_elapsed: None,
             progress: None,
-            max_sources: 100_000,
-            max_depth: 64,
+            max_sources: DEFAULT_CORPUS_MAX_SOURCES,
+            max_depth: DEFAULT_CORPUS_MAX_DEPTH,
         }
     }
 }
@@ -319,8 +318,8 @@ impl From<SlideRouteCoverageRequest> for RouteCoverageRequest {
             max_levels: request.max_levels,
             max_level_elapsed: request.max_level_elapsed,
             progress: request.progress,
-            max_sources: 100_000,
-            max_depth: 64,
+            max_sources: DEFAULT_CORPUS_MAX_SOURCES,
+            max_depth: DEFAULT_CORPUS_MAX_DEPTH,
         }
     }
 }
@@ -361,8 +360,8 @@ impl CorpusRouteCoverageRequest {
             max_levels: None,
             max_level_elapsed: None,
             progress: None,
-            max_sources: 100_000,
-            max_depth: 64,
+            max_sources: DEFAULT_CORPUS_MAX_SOURCES,
+            max_depth: DEFAULT_CORPUS_MAX_DEPTH,
         }
     }
 }

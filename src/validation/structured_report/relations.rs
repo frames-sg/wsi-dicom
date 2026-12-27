@@ -46,8 +46,6 @@ const RELATIONSHIP_TYPES: [&str; 7] = [
     "SELECTED FROM",
     "HAS CONCEPT MOD",
 ];
-const SELECTED_FROM: &str = "SELECTED FROM";
-
 /// Holds the tree to the IOD's Content Constraints.
 pub(super) fn check(tree: &Tree<'_>, constraints: &DocumentConstraints, findings: &mut Findings) {
     root(tree, findings);
@@ -286,21 +284,10 @@ pub(super) fn check_selected_from(tree: &Tree<'_>, findings: &mut Findings) {
     }
 }
 
-/// The resolved Targets of the SELECTED FROM relationships of `index`, with
-/// the Value Type of each.
-fn selected<'t>(tree: &'t Tree<'_>, index: usize) -> impl Iterator<Item = (usize, &'t str)> + 't {
-    tree.children(index)
-        .filter(|child| tree.nodes[*child].relationship() == Some(SELECTED_FROM))
-        .filter_map(|child| {
-            let target = tree.target(child)?;
-            Some((target, tree.nodes[target].value_type()?))
-        })
-}
-
 fn spatial_sources(tree: &Tree<'_>, index: usize, findings: &mut Findings) {
     let at = tree.at(index);
     let mut images = 0;
-    for (target, value_type) in selected(tree, index) {
+    for (target, value_type) in tree.selected_from(index) {
         if value_type != "IMAGE" {
             continue;
         }
@@ -341,7 +328,8 @@ fn spatial_sources(tree: &Tree<'_>, index: usize, findings: &mut Findings) {
 
 fn temporal_sources(tree: &Tree<'_>, index: usize, findings: &mut Findings) {
     let at = tree.at(index);
-    let targets: Vec<(usize, &str)> = selected(tree, index)
+    let targets: Vec<(usize, &str)> = tree
+        .selected_from(index)
         .filter(|(_, value_type)| {
             matches!(*value_type, "SCOORD" | "SCOORD3D" | "IMAGE" | "WAVEFORM")
         })

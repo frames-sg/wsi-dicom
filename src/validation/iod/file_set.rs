@@ -80,9 +80,8 @@ impl DirectoryRecord {
         let Some(table) = self.keys else {
             return Vec::new();
         };
-        let mut rows = Vec::new();
-        flatten(table.nodes, table, &mut rows);
-        rows.iter()
+        flatten(table.nodes, table)
+            .iter()
             .map(|row| RecordKey {
                 tag: row.attribute.tag,
                 name: row.attribute.name,

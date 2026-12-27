@@ -118,7 +118,18 @@ fn conformant_relations_pass() {
 
 #[test]
 fn attribute_relations_fail_their_violations() {
-    let cases: [(&str, Edit, &str); 28] = [
+    let cases: [(&str, Edit, &str); 29] = [
+        (
+            "zero-concatenation-frames",
+            |object| {
+                object.put(DataElement::new(
+                    Tag(0x0020, 0x9168),
+                    VR::UL,
+                    PrimitiveValue::from(0_u32),
+                ));
+            },
+            "Total Number of Frames in Concatenation (0020,9168) shall be greater than zero",
+        ),
         (
             "selector-private",
             |object| {
@@ -277,7 +288,7 @@ fn attribute_relations_fail_their_violations() {
                     ])],
                 ));
             },
-            "(PS3.3 2026d Table C.12-1)",
+            "(PS3.3 2026e Table C.12-1)",
         ),
         (
             "calibration-pairs",
@@ -394,7 +405,7 @@ fn attribute_relations_fail_their_violations() {
                     )])],
                 ));
             },
-            "only a single Value shall be present",
+            "zero or one Values shall be present",
         ),
         (
             "content-item-numeric",
@@ -524,17 +535,23 @@ fn source_instances_are_not_images() {
     let path = edited_wsi(tmp.path(), "source-instance", |object| {
         object.put(sq(
             tags::SOURCE_INSTANCE_SEQUENCE,
-            vec![item(vec![text(
-                tags::REFERENCED_SOP_CLASS_UID,
-                VR::UI,
+            [
                 "1.2.840.10008.5.1.4.1.1.77.1.6",
-            )])],
+                "1.2.840.10008.5.1.4.1.1.66.4",
+                "1.2.840.10008.5.1.4.1.1.30",
+            ]
+            .into_iter()
+            .map(|uid| item(vec![text(tags::REFERENCED_SOP_CLASS_UID, VR::UI, uid)]))
+            .collect(),
         ));
     });
     let (status, message) = rule_result(&path, RELATIONS);
     assert_eq!(status, ValidationStatus::Failed, "{message}");
-    assert!(
-        message.contains("images are referenced by Source Image Sequence (0008,2112)"),
+    assert_eq!(
+        message
+            .matches("images are referenced by Source Image Sequence (0008,2112)")
+            .count(),
+        3,
         "{message}"
     );
 }

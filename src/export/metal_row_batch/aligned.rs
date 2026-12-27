@@ -2,368 +2,134 @@ use std::time::{Duration, Instant};
 
 use wsi_rs::{Slide, TileRequest};
 
-use super::super::jpeg_baseline::JpegBaselineFrameLocation;
-use super::super::metal_input::{
-    empty_metal_tile_run, metal_j2k_encode_batch_count, MetalEncodedTileRun, MetalInputTileReader,
-    MetalInputTileRunRequest, PendingMetalEncodedTileRun,
-};
-use super::super::metal_route::output_tile_maps_to_wsi_rs_tile;
-use super::{
-    empty_pending_metal_tile_run, encode_metal_tile_entries, split_metal_tile_entries,
-    MetalTileEntry, MetalTileGridBatchRequest,
-};
+use super::super::metal_input::{MetalInputTileReader, PendingMetalEncodedTileRun};
+use super::MetalTileGridBatchRequest;
 use crate::encode::DicomJ2kEncoder;
-use crate::error::Error;
-use crate::options::EncodeBackendPreference;
+use crate::error::{allocation_error, Error};
 use crate::tile::pixel_profile_from_wsi_device_format;
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
-struct MetalAlignedGridRead {
-    tile_count: usize,
-    tile_entries: Option<Vec<MetalTileEntry>>,
-    input_decode_duration: Duration,
+/// Error text naming a batch as one row run or as a multi-row grid.
+pub(super) struct AlignedBatchMessages {
+    request_alloc_reason: &'static str,
+    decode_subject: &'static str,
+    geometry_subject: &'static str,
+    pub(super) missing_encode_message: &'static str,
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
-fn aligned_tile_row_requests(
-    location: JpegBaselineFrameLocation,
-    row: u64,
-    start_col: u64,
-    tile_count: usize,
+pub(super) const ALIGNED_ROW_MESSAGES: AlignedBatchMessages = AlignedBatchMessages {
+    request_alloc_reason: "Metal aligned row request batch exceeds available memory",
+    decode_subject: "Metal input tile batch",
+    geometry_subject: "Metal input tile",
+    missing_encode_message:
+        "requested JPEG 2000 Metal tile encode did not dispatch all required stages",
+};
+
+pub(super) const ALIGNED_GRID_MESSAGES: AlignedBatchMessages = AlignedBatchMessages {
+    request_alloc_reason: "Metal aligned grid request batch exceeds available memory",
+    decode_subject: "Metal input tile grid",
+    geometry_subject: "Metal input tile grid",
+    missing_encode_message:
+        "requested JPEG 2000 Metal tile grid encode did not dispatch all required stages",
+};
+
+/// Requests for the source tiles at the batch's grid positions, row-major.
+fn aligned_tile_requests(
+    batch: MetalTileGridBatchRequest,
+    messages: &AlignedBatchMessages,
 ) -> Result<Vec<TileRequest>, Error> {
-    let row_i64 = i64::try_from(row).map_err(|_| Error::Unsupported {
+    let tile_count = batch.tile_count("Metal aligned tile grid batch size overflow")?;
+    let start_row = i64::try_from(batch.start_row).map_err(|_| Error::Unsupported {
         reason: "tile row exceeds i64".into(),
     })?;
-    let start_col_i64 = i64::try_from(start_col).map_err(|_| Error::Unsupported {
+    let start_col = i64::try_from(batch.start_col).map_err(|_| Error::Unsupported {
         reason: "tile column exceeds i64".into(),
     })?;
-    let mut requests = Vec::new();
-    requests
-        .try_reserve_exact(tile_count)
-        .map_err(|_| Error::Unsupported {
-            reason: "Metal aligned row request batch exceeds available memory".into(),
-        })?;
-    for offset in 0..tile_count {
-        let col = start_col_i64
-            .checked_add(i64::try_from(offset).map_err(|_| Error::Unsupported {
-                reason: "tile batch offset exceeds i64".into(),
-            })?)
-            .ok_or_else(|| Error::Unsupported {
-                reason: "tile column overflow".into(),
-            })?;
-        requests.push(location.tile_request(col, row_i64));
-    }
-    Ok(requests)
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
-fn aligned_tile_grid_requests(
-    location: JpegBaselineFrameLocation,
-    start_row: u64,
-    tiles_across: usize,
-    row_count: usize,
-) -> Result<Vec<TileRequest>, Error> {
-    let tile_count = tiles_across
-        .checked_mul(row_count)
-        .ok_or_else(|| Error::Unsupported {
-            reason: "Metal aligned tile grid batch size overflow".into(),
-        })?;
-    let start_row_i64 = i64::try_from(start_row).map_err(|_| Error::Unsupported {
-        reason: "tile row exceeds i64".into(),
-    })?;
-    let mut requests = Vec::new();
-    requests
-        .try_reserve_exact(tile_count)
-        .map_err(|_| Error::Unsupported {
-            reason: "Metal aligned grid request batch exceeds available memory".into(),
-        })?;
-    for row_offset in 0..row_count {
-        let row_i64 = start_row_i64
-            .checked_add(i64::try_from(row_offset).map_err(|_| Error::Unsupported {
-                reason: "tile row batch offset exceeds i64".into(),
-            })?)
-            .ok_or_else(|| Error::Unsupported {
-                reason: "tile row overflow".into(),
-            })?;
-        for col in 0..tiles_across {
-            let col = i64::try_from(col).map_err(|_| Error::Unsupported {
-                reason: "tile column exceeds i64".into(),
-            })?;
-            requests.push(location.tile_request(col, row_i64));
-        }
-    }
-    Ok(requests)
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
-fn read_aligned_tile_grid_entries(
-    slide: &Slide,
-    metal_input: &mut MetalInputTileReader,
-    request: MetalTileGridBatchRequest,
-) -> Result<MetalAlignedGridRead, Error> {
-    let MetalTileGridBatchRequest {
-        location,
-        start_row,
-        tiles_across,
-        row_count,
-        matrix_columns,
-        matrix_rows,
-        tile_size,
-    } = request;
-    let requests = aligned_tile_grid_requests(location, start_row, tiles_across, row_count)?;
-    let tile_count = requests.len();
-
-    let input_decode_started = Instant::now();
-    let pixels = match metal_input.read_source_tiles(slide, &requests) {
-        Ok(pixels) => pixels,
-        Err(err) => {
-            return Err(Error::SlideRead {
-                message: format!("Metal input tile grid decode failed: {err}"),
-            });
-        }
-    };
-    let input_decode_duration = input_decode_started.elapsed();
-
-    if pixels.len() != tile_count {
-        return Err(Error::SlideRead {
-            message: format!(
-                "Metal input tile grid returned {} tile(s), expected {tile_count}",
-                pixels.len()
-            ),
-        });
-    }
-
-    let mut tile_entries = Vec::new();
-    tile_entries
-        .try_reserve_exact(tile_count)
-        .map_err(|_| Error::Unsupported {
-            reason: "Metal aligned grid tile batch exceeds available memory".into(),
-        })?;
-    for (idx, tile) in pixels.into_iter().enumerate() {
-        let row_offset = idx / tiles_across;
-        let col = idx % tiles_across;
-        let x = u64::try_from(col)
+    let position = |start: i64, offset: usize, overflow_reason: &'static str| {
+        i64::try_from(offset)
             .ok()
-            .and_then(|col| col.checked_mul(u64::from(tile_size)))
+            .and_then(|offset| start.checked_add(offset))
             .ok_or_else(|| Error::Unsupported {
-                reason: "tile x offset overflow".into(),
-            })?;
-        let y = start_row
-            .checked_add(u64::try_from(row_offset).map_err(|_| Error::Unsupported {
-                reason: "tile row batch offset exceeds u64".into(),
-            })?)
-            .and_then(|row| row.checked_mul(u64::from(tile_size)))
-            .ok_or_else(|| Error::Unsupported {
-                reason: "tile y offset overflow".into(),
-            })?;
-        let width = (matrix_columns - x).min(u64::from(tile_size)) as u32;
-        let height = (matrix_rows - y).min(u64::from(tile_size)) as u32;
-
-        if tile.width != width || tile.height != height {
-            return Err(Error::Unsupported {
-                reason: format!(
-                    "Metal input tile grid geometry changed: expected {}x{}, got {}x{}",
-                    width, height, tile.width, tile.height
-                ),
-            });
+                reason: overflow_reason.into(),
+            })
+    };
+    let mut requests = Vec::new();
+    requests
+        .try_reserve_exact(tile_count)
+        .map_err(allocation_error(messages.request_alloc_reason))?;
+    for row_offset in 0..batch.row_count {
+        let row = position(start_row, row_offset, "tile row overflow")?;
+        for col_offset in 0..batch.tiles_across {
+            let col = position(start_col, col_offset, "tile column overflow")?;
+            requests.push(batch.location.tile_request(col, row));
         }
-
-        let profile = pixel_profile_from_wsi_device_format(tile.format)?;
-        tile_entries.push(Some((tile, profile)));
     }
-
-    Ok(MetalAlignedGridRead {
-        tile_count,
-        tile_entries: Some(tile_entries),
-        input_decode_duration,
-    })
+    Ok(requests)
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
-pub(in crate::export) fn try_encode_metal_aligned_tile_run(
+/// Decodes the batch's source tiles on the device, each of which is one
+/// output tile, and submits them for encoding.
+pub(super) fn submit_metal_aligned_tiles(
     slide: &Slide,
     metal_input: &mut MetalInputTileReader,
     j2k_encoder: &mut DicomJ2kEncoder,
-    request: MetalInputTileRunRequest<'_>,
-) -> Result<MetalEncodedTileRun, Error> {
-    let MetalInputTileRunRequest {
-        level,
-        location,
-        row,
-        start_col,
-        tile_count,
-        matrix_columns,
-        matrix_rows,
-        tile_size,
-    } = request;
-    if !output_tile_maps_to_wsi_rs_tile(level, tile_size) {
-        if metal_input.preference == EncodeBackendPreference::RequireDevice {
-            return Err(Error::Unsupported {
-                reason:
-                    "requested Metal input tile decode requires the DICOM tile grid to align with wsi-rs source tiles"
-                        .into(),
-            });
-        }
-        return Ok(empty_metal_tile_run(tile_count));
-    }
-
-    let requests = aligned_tile_row_requests(location, row, start_col, tile_count)?;
+    batch: MetalTileGridBatchRequest,
+    messages: &AlignedBatchMessages,
+) -> Result<PendingMetalEncodedTileRun, Error> {
+    let requests = aligned_tile_requests(batch, messages)?;
 
     let input_decode_started = Instant::now();
-    let pixels = match metal_input.read_source_tiles(slide, &requests) {
-        Ok(pixels) => pixels,
-        Err(err) => {
-            return Err(Error::SlideRead {
-                message: format!("Metal input tile batch decode failed: {err}"),
-            });
-        }
-    };
+    let tiles = metal_input
+        .read_source_tiles(slide, &requests)
+        .map_err(|err| Error::SlideRead {
+            message: format!("{} decode failed: {err}", messages.decode_subject),
+        })?;
     let input_decode_duration = input_decode_started.elapsed();
 
-    if pixels.len() != tile_count {
+    if tiles.len() != requests.len() {
         return Err(Error::SlideRead {
             message: format!(
-                "Metal input tile batch returned {} tile(s), expected {}",
-                pixels.len(),
-                tile_count
+                "{} returned {} tile(s), expected {}",
+                messages.decode_subject,
+                tiles.len(),
+                requests.len()
             ),
         });
     }
 
-    let mut tile_entries = Vec::new();
-    tile_entries
-        .try_reserve_exact(tile_count)
-        .map_err(|_| Error::Unsupported {
-            reason: "Metal aligned row tile batch exceeds available memory".into(),
-        })?;
-    for (offset, tile) in pixels.into_iter().enumerate() {
-        let col = start_col
-            .checked_add(u64::try_from(offset).map_err(|_| Error::Unsupported {
-                reason: "tile batch offset exceeds u64".into(),
-            })?)
-            .ok_or_else(|| Error::Unsupported {
-                reason: "tile column overflow".into(),
-            })?;
-        let x = col
-            .checked_mul(u64::from(tile_size))
-            .ok_or_else(|| Error::Unsupported {
-                reason: "tile x offset overflow".into(),
-            })?;
-        let y = row
-            .checked_mul(u64::from(tile_size))
-            .ok_or_else(|| Error::Unsupported {
-                reason: "tile y offset overflow".into(),
-            })?;
-        let width = (matrix_columns - x).min(u64::from(tile_size)) as u32;
-        let height = (matrix_rows - y).min(u64::from(tile_size)) as u32;
-
-        if tile.width != width || tile.height != height {
+    let mut tile_profiles = Vec::new();
+    tile_profiles
+        .try_reserve_exact(tiles.len())
+        .map_err(allocation_error(
+            "Metal tile profile batch exceeds available memory",
+        ))?;
+    for (index, tile) in tiles.iter().enumerate() {
+        let expected = batch.tile_rect(index)?;
+        if tile.width != expected.width || tile.height != expected.height {
             return Err(Error::Unsupported {
                 reason: format!(
-                    "Metal input tile geometry changed: expected {}x{}, got {}x{}",
-                    width, height, tile.width, tile.height
+                    "{} geometry changed: expected {}x{}, got {}x{}",
+                    messages.geometry_subject,
+                    expected.width,
+                    expected.height,
+                    tile.width,
+                    tile.height
                 ),
             });
         }
-
-        let profile = pixel_profile_from_wsi_device_format(tile.format)?;
-        tile_entries.push(Some((tile, profile)));
+        tile_profiles.push(Some(pixel_profile_from_wsi_device_format(tile.format)?));
     }
 
-    let encoded_entries = encode_metal_tile_entries(
-        j2k_encoder,
-        tile_entries,
-        tile_size,
-        tile_size,
-        "requested JPEG 2000 Metal tile encode did not dispatch all required stages",
-    )?;
-
-    Ok(MetalEncodedTileRun {
-        used_gpu_input: true,
-        tiles: encoded_entries.tiles,
-        input_decode_duration,
-        compose_duration: Duration::ZERO,
-        input_decode_batches: 1,
-        compose_batches: 0,
-        encode_batches: encoded_entries.encode_batches,
-        gpu_encode_stats: encoded_entries.gpu_encode_stats,
-        row_batch_rows: 1,
-        row_batch_target_tiles: metal_input.row_batch_target_tiles,
-    })
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
-pub(super) fn try_encode_metal_aligned_tile_grid_run(
-    slide: &Slide,
-    metal_input: &mut MetalInputTileReader,
-    j2k_encoder: &mut DicomJ2kEncoder,
-    request: MetalTileGridBatchRequest,
-) -> Result<MetalEncodedTileRun, Error> {
-    let tile_size = request.tile_size;
-    let row_count = request.row_count;
-    let read = read_aligned_tile_grid_entries(slide, metal_input, request)?;
-    let Some(tile_entries) = read.tile_entries else {
-        return Ok(empty_metal_tile_run(read.tile_count));
-    };
-
-    let encoded_entries = encode_metal_tile_entries(
-        j2k_encoder,
-        tile_entries,
-        tile_size,
-        tile_size,
-        "requested JPEG 2000 Metal tile grid encode did not dispatch all required stages",
-    )?;
-
-    Ok(MetalEncodedTileRun {
-        used_gpu_input: true,
-        tiles: encoded_entries.tiles,
-        input_decode_duration: read.input_decode_duration,
-        compose_duration: Duration::ZERO,
-        input_decode_batches: 1,
-        compose_batches: 0,
-        encode_batches: encoded_entries.encode_batches,
-        gpu_encode_stats: encoded_entries.gpu_encode_stats,
-        row_batch_rows: row_count,
-        row_batch_target_tiles: metal_input.row_batch_target_tiles,
-    })
-}
-
-#[cfg(all(feature = "metal", target_os = "macos"))]
-pub(super) fn try_submit_metal_aligned_tile_grid_run(
-    slide: &Slide,
-    metal_input: &mut MetalInputTileReader,
-    j2k_encoder: &mut DicomJ2kEncoder,
-    request: MetalTileGridBatchRequest,
-) -> Result<PendingMetalEncodedTileRun, Error> {
-    let tile_size = request.tile_size;
-    let row_count = request.row_count;
-    let read = read_aligned_tile_grid_entries(slide, metal_input, request)?;
-    let Some(tile_entries) = read.tile_entries else {
-        return empty_pending_metal_tile_run(
-            j2k_encoder,
-            read.tile_count,
-            tile_size,
-            tile_size,
-            row_count,
-            metal_input,
-        );
-    };
-
-    let (batch_tiles, tile_profiles) = split_metal_tile_entries(tile_entries)?;
-    let encode_batches = metal_j2k_encode_batch_count(&batch_tiles, tile_size, tile_size);
-    let submission = j2k_encoder.submit_metal_tiles_owned(batch_tiles, tile_size, tile_size)?;
-
+    let submission =
+        j2k_encoder.submit_metal_tiles_owned(tiles, batch.tile_size, batch.tile_size)?;
     Ok(PendingMetalEncodedTileRun {
         tile_profiles,
         submission,
-        input_decode_duration: read.input_decode_duration,
+        input_decode_duration,
         compose_duration: Duration::ZERO,
         input_decode_batches: 1,
         compose_batches: 0,
-        encode_batches,
-        row_batch_rows: row_count,
+        row_batch_rows: batch.row_count,
         row_batch_target_tiles: metal_input.row_batch_target_tiles,
-        missing_encode_message:
-            "requested JPEG 2000 Metal tile grid encode did not dispatch all required stages",
+        missing_encode_message: messages.missing_encode_message,
     })
 }

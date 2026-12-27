@@ -111,27 +111,17 @@ impl<'a> DirectJpegPassthroughFrameWriter<'a> {
         self.chunk_frames.clear();
         self.chunk_start = idx;
         let first = match self.pending_frame.take() {
-            Some((pending_index, frame)) if pending_index == idx => Ok(frame),
-            Some((pending_index, _)) => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "buffered direct JPEG frame index {pending_index} does not match requested {idx}"
-                ),
-            )),
-            None => read_direct_jpeg_passthrough_frame(
-                self.slide,
-                self.location,
-                self.geometry,
-                self.expected_profile,
-                self.grid_frame(idx),
-            ),
-        };
-        let first = match first {
-            Ok(frame) => frame,
-            Err(error) => {
+            Some((pending_index, frame)) if pending_index == idx => frame,
+            Some((pending_index, _)) => {
                 self.became_ineligible = true;
-                return Err(error);
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "buffered direct JPEG frame index {pending_index} does not match requested {idx}"
+                    ),
+                ));
             }
+            None => self.read_frame(idx)?,
         };
         let mut buffered_bytes = first.len();
         let remaining_frames = self.frame_count - idx;
@@ -142,19 +132,7 @@ impl<'a> DirectJpegPassthroughFrameWriter<'a> {
             && frames.len() < self.chunk_frame_limit
             && buffered_bytes < self.chunk_byte_budget
         {
-            let frame = match read_direct_jpeg_passthrough_frame(
-                self.slide,
-                self.location,
-                self.geometry,
-                self.expected_profile,
-                self.grid_frame(next_index),
-            ) {
-                Ok(frame) => frame,
-                Err(error) => {
-                    self.became_ineligible = true;
-                    return Err(error);
-                }
-            };
+            let frame = self.read_frame(next_index)?;
             let next_bytes = buffered_bytes.saturating_add(frame.len());
             if next_bytes > self.chunk_byte_budget {
                 self.pending_frame = Some((next_index, frame));
@@ -166,6 +144,19 @@ impl<'a> DirectJpegPassthroughFrameWriter<'a> {
         }
         self.chunk_frames = frames;
         Ok(())
+    }
+
+    /// Read output frame `idx` from the source, noting a frame that can no
+    /// longer be copied so the caller can fall back.
+    fn read_frame(&mut self, idx: usize) -> io::Result<Vec<u8>> {
+        read_direct_jpeg_passthrough_frame(
+            self.slide,
+            self.location,
+            self.geometry,
+            self.expected_profile,
+            self.grid_frame(idx),
+        )
+        .inspect_err(|_| self.became_ineligible = true)
     }
 
     fn grid_frame(&self, idx: usize) -> usize {

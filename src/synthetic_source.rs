@@ -4,26 +4,20 @@ use dicom_core::{DataElement, PrimitiveValue, VR};
 use dicom_dictionary_std::{tags, uids};
 use dicom_object::InMemDicomObject;
 
+use crate::error::allocation_error;
+use crate::tile::checked_sample_count;
 use crate::Error;
 
 pub(crate) fn deterministic_rgb_pixels(width: u32, height: u32) -> Result<Vec<u8>, Error> {
-    let byte_len = usize::try_from(width)
-        .ok()
-        .and_then(|width| {
-            usize::try_from(height)
-                .ok()
-                .and_then(|height| width.checked_mul(height))
-        })
-        .and_then(|pixels| pixels.checked_mul(3))
-        .ok_or_else(|| Error::Unsupported {
-            reason: "synthetic RGB source dimensions overflow platform limits".into(),
-        })?;
+    let byte_len = checked_sample_count(width, height, 3).ok_or_else(|| Error::Unsupported {
+        reason: "synthetic RGB source dimensions overflow platform limits".into(),
+    })?;
     let mut pixels = Vec::new();
     pixels
         .try_reserve_exact(byte_len)
-        .map_err(|_| Error::Unsupported {
-            reason: "synthetic RGB source exceeds available memory".into(),
-        })?;
+        .map_err(allocation_error(
+            "synthetic RGB source exceeds available memory",
+        ))?;
     for y in 0..height {
         for x in 0..width {
             pixels.push((x.wrapping_mul(37).wrapping_add(y.wrapping_mul(11))) as u8);
@@ -48,15 +42,8 @@ pub(crate) fn write_rgb_source_dicom(
     let columns = u16::try_from(width).map_err(|_| Error::Unsupported {
         reason: "RGB source width exceeds DICOM Columns range".into(),
     })?;
-    let expected_len = usize::try_from(width)
-        .ok()
-        .and_then(|width| {
-            usize::try_from(height)
-                .ok()
-                .and_then(|height| width.checked_mul(height))
-        })
-        .and_then(|pixels| pixels.checked_mul(3))
-        .ok_or_else(|| Error::Unsupported {
+    let expected_len =
+        checked_sample_count(width, height, 3).ok_or_else(|| Error::Unsupported {
             reason: "RGB source dimensions overflow platform limits".into(),
         })?;
     if pixels.len() != expected_len {
@@ -69,97 +56,42 @@ pub(crate) fn write_rgb_source_dicom(
         });
     }
 
+    let elements = [
+        (
+            tags::SOP_CLASS_UID,
+            VR::UI,
+            PrimitiveValue::from(uids::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE),
+        ),
+        (tags::SOP_INSTANCE_UID, VR::UI, sop_instance_uid.into()),
+        (
+            tags::SERIES_INSTANCE_UID,
+            VR::UI,
+            series_instance_uid.into(),
+        ),
+        (
+            tags::IMAGE_TYPE,
+            VR::CS,
+            "ORIGINAL\\PRIMARY\\VOLUME\\NONE".into(),
+        ),
+        (tags::ROWS, VR::US, rows.into()),
+        (tags::COLUMNS, VR::US, columns.into()),
+        (tags::TOTAL_PIXEL_MATRIX_ROWS, VR::UL, height.into()),
+        (tags::TOTAL_PIXEL_MATRIX_COLUMNS, VR::UL, width.into()),
+        (tags::PIXEL_SPACING, VR::DS, "0.0005\\0.0005".into()),
+        (tags::NUMBER_OF_FRAMES, VR::IS, 1u32.into()),
+        (tags::SAMPLES_PER_PIXEL, VR::US, 3u16.into()),
+        (tags::PHOTOMETRIC_INTERPRETATION, VR::CS, "RGB".into()),
+        (tags::PLANAR_CONFIGURATION, VR::US, 0u16.into()),
+        (tags::BITS_ALLOCATED, VR::US, 8u16.into()),
+        (tags::BITS_STORED, VR::US, 8u16.into()),
+        (tags::HIGH_BIT, VR::US, 7u16.into()),
+        (tags::PIXEL_REPRESENTATION, VR::US, 0u16.into()),
+        (tags::PIXEL_DATA, VR::OB, pixels.into()),
+    ];
     let mut object = InMemDicomObject::new_empty();
-    object.put(DataElement::new(
-        tags::SOP_CLASS_UID,
-        VR::UI,
-        uids::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE,
-    ));
-    object.put(DataElement::new(
-        tags::SOP_INSTANCE_UID,
-        VR::UI,
-        sop_instance_uid,
-    ));
-    object.put(DataElement::new(
-        tags::SERIES_INSTANCE_UID,
-        VR::UI,
-        series_instance_uid,
-    ));
-    object.put(DataElement::new(
-        tags::IMAGE_TYPE,
-        VR::CS,
-        "ORIGINAL\\PRIMARY\\VOLUME\\NONE",
-    ));
-    object.put(DataElement::new(
-        tags::ROWS,
-        VR::US,
-        PrimitiveValue::from(rows),
-    ));
-    object.put(DataElement::new(
-        tags::COLUMNS,
-        VR::US,
-        PrimitiveValue::from(columns),
-    ));
-    object.put(DataElement::new(
-        tags::TOTAL_PIXEL_MATRIX_ROWS,
-        VR::UL,
-        PrimitiveValue::from(height),
-    ));
-    object.put(DataElement::new(
-        tags::TOTAL_PIXEL_MATRIX_COLUMNS,
-        VR::UL,
-        PrimitiveValue::from(width),
-    ));
-    object.put(DataElement::new(
-        tags::PIXEL_SPACING,
-        VR::DS,
-        "0.0005\\0.0005",
-    ));
-    object.put(DataElement::new(
-        tags::NUMBER_OF_FRAMES,
-        VR::IS,
-        PrimitiveValue::from(1u32),
-    ));
-    object.put(DataElement::new(
-        tags::SAMPLES_PER_PIXEL,
-        VR::US,
-        PrimitiveValue::from(3u16),
-    ));
-    object.put(DataElement::new(
-        tags::PHOTOMETRIC_INTERPRETATION,
-        VR::CS,
-        "RGB",
-    ));
-    object.put(DataElement::new(
-        tags::PLANAR_CONFIGURATION,
-        VR::US,
-        PrimitiveValue::from(0u16),
-    ));
-    object.put(DataElement::new(
-        tags::BITS_ALLOCATED,
-        VR::US,
-        PrimitiveValue::from(8u16),
-    ));
-    object.put(DataElement::new(
-        tags::BITS_STORED,
-        VR::US,
-        PrimitiveValue::from(8u16),
-    ));
-    object.put(DataElement::new(
-        tags::HIGH_BIT,
-        VR::US,
-        PrimitiveValue::from(7u16),
-    ));
-    object.put(DataElement::new(
-        tags::PIXEL_REPRESENTATION,
-        VR::US,
-        PrimitiveValue::from(0u16),
-    ));
-    object.put(DataElement::new(
-        tags::PIXEL_DATA,
-        VR::OB,
-        PrimitiveValue::from(pixels),
-    ));
+    for (tag, vr, value) in elements {
+        object.put(DataElement::new(tag, vr, value));
+    }
     object
         .with_meta(crate::instance_context::vl_wsi_file_meta(
             sop_instance_uid,

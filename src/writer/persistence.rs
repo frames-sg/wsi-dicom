@@ -2,6 +2,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+use crate::error::io_error;
 use crate::Error;
 
 pub(super) struct PendingDicomOutput {
@@ -18,10 +19,7 @@ impl PendingDicomOutput {
             .prefix(".wsi-dicom-output-")
             .suffix(".tmp")
             .tempfile_in(parent)
-            .map_err(|source| Error::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
+            .map_err(io_error(parent))?;
         Ok(Self {
             final_path: final_path.to_path_buf(),
             temp_file,
@@ -34,26 +32,23 @@ impl PendingDicomOutput {
     }
 
     pub(super) fn reopen(&self) -> Result<File, Error> {
-        self.temp_file.reopen().map_err(|source| Error::Io {
-            path: self.temp_file.path().to_path_buf(),
-            source,
-        })
+        self.temp_file
+            .reopen()
+            .map_err(io_error(self.temp_file.path()))
     }
 
     pub(super) fn persist(self) -> Result<(), Error> {
         if self.overwrite {
             reject_symlink_output_path(&self.final_path)?;
         }
-        let final_path = self.final_path.clone();
         let result = if self.overwrite {
-            self.temp_file.persist(&final_path)
+            self.temp_file.persist(&self.final_path)
         } else {
-            self.temp_file.persist_noclobber(&final_path)
+            self.temp_file.persist_noclobber(&self.final_path)
         };
-        result.map(|_| ()).map_err(|error| Error::Io {
-            path: final_path,
-            source: error.error,
-        })
+        result
+            .map(|_| ())
+            .map_err(|error| io_error(&self.final_path)(error.error))
     }
 }
 
@@ -63,63 +58,62 @@ fn output_parent_dir(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-fn validate_final_output_path(path: &Path, overwrite: bool) -> Result<(), Error> {
+/// What is at `path` itself, a symlink not followed; `None` when nothing is.
+fn existing_file_type(path: &Path) -> Result<Option<fs::FileType>, Error> {
     match fs::symlink_metadata(path) {
-        Ok(_) if !overwrite => Err(Error::Io {
-            path: path.to_path_buf(),
-            source: io::Error::new(io::ErrorKind::AlreadyExists, "output path already exists"),
-        }),
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(Error::Io {
-            path: path.to_path_buf(),
-            source: io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "refusing to overwrite symlink output path",
-            ),
-        }),
-        Ok(metadata) if !metadata.file_type().is_file() => Err(Error::Io {
-            path: path.to_path_buf(),
-            source: io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "refusing to overwrite non-file output path",
-            ),
-        }),
-        Ok(_) => Ok(()),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(Error::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
+        Ok(metadata) => Ok(Some(metadata.file_type())),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(io_error(path)(source)),
     }
 }
 
-fn reject_symlink_output_path(path: &Path) -> Result<(), Error> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(Error::Io {
-            path: path.to_path_buf(),
-            source: io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "refusing to overwrite symlink output path",
-            ),
-        }),
-        Ok(_) => Ok(()),
-        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(Error::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
+fn validate_final_output_path(path: &Path, overwrite: bool) -> Result<(), Error> {
+    let Some(file_type) = existing_file_type(path)? else {
+        return Ok(());
+    };
+    if !overwrite {
+        return Err(refusal(
+            path,
+            io::ErrorKind::AlreadyExists,
+            "output path already exists",
+        ));
     }
+    if file_type.is_symlink() {
+        return Err(symlink_refusal(path));
+    }
+    if !file_type.is_file() {
+        return Err(refusal(
+            path,
+            io::ErrorKind::InvalidInput,
+            "refusing to overwrite non-file output path",
+        ));
+    }
+    Ok(())
+}
+
+fn reject_symlink_output_path(path: &Path) -> Result<(), Error> {
+    match existing_file_type(path)? {
+        Some(file_type) if file_type.is_symlink() => Err(symlink_refusal(path)),
+        _ => Ok(()),
+    }
+}
+
+fn symlink_refusal(path: &Path) -> Error {
+    refusal(
+        path,
+        io::ErrorKind::InvalidInput,
+        "refusing to overwrite symlink output path",
+    )
+}
+
+fn refusal(path: &Path, kind: io::ErrorKind, reason: &'static str) -> Error {
+    io_error(path)(io::Error::new(kind, reason))
 }
 
 pub(super) fn flush_and_sync_dicom_writer(
     file: &mut BufWriter<File>,
     path: &Path,
 ) -> Result<(), Error> {
-    file.flush().map_err(|source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    file.get_ref().sync_all().map_err(|source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+    file.flush().map_err(io_error(path))?;
+    file.get_ref().sync_all().map_err(io_error(path))
 }

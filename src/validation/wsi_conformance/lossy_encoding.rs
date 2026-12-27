@@ -9,6 +9,8 @@ use dicom_dictionary_std::{tags, uids};
 use dicom_object::DefaultDicomObject;
 
 use crate::lossy::method_for_lossy_transfer_syntax;
+use crate::validation::codestream::{j2k_main_header_wavelet, jpeg_ls_first_scan_near};
+use crate::validation::iod::unpadded;
 
 /// How the encoded Frames bear on the lossy compression history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +30,7 @@ pub(super) enum Lossiness {
 const JPEG_LS: &str = "ISO_14495_1";
 
 pub(super) fn lossiness(object: &DefaultDicomObject) -> Lossiness {
-    let syntax = object.meta().transfer_syntax.trim_end_matches(['\0', ' ']);
+    let syntax = unpadded(&object.meta().transfer_syntax);
     match syntax {
         uids::JPEG_BASELINE8_BIT | uids::JPEG_EXTENDED12_BIT => Lossiness::Lossy {
             method: method_for_lossy_transfer_syntax(uids::JPEG_BASELINE8_BIT),
@@ -97,71 +99,34 @@ fn any_frame(object: &DefaultDicomObject, test: fn(&[u8]) -> bool) -> bool {
 }
 
 /// A JPEG 2000 main header whose COD transformation is 0, the 9-7
-/// irreversible filter (ISO/IEC 15444-1 A.6.1 Table A.20).
+/// irreversible filter (ISO/IEC 15444-1 A.6.1 Table A.20), read as the
+/// codestream check reads it: a main header that check finds malformed
+/// before or in the COD is no evidence.
 fn irreversible_wavelet(bytes: &[u8]) -> bool {
-    if !bytes.starts_with(&[0xFF, 0x4F]) {
-        return false;
-    }
-    let mut at = 2usize;
-    loop {
-        let Some(segment) = bytes.get(at..at + 4) else {
-            return false;
-        };
-        match u16::from_be_bytes([segment[0], segment[1]]) {
-            // SOT ends the main header.
-            0xFF90 => return false,
-            // COD: Lcod, Scod, SGcod (4 bytes), then SPcod's levels, code-block
-            // width, height and style before the transformation.
-            0xFF52 => return bytes.get(at + 13) == Some(&0),
-            _ => {}
-        }
-        let length = usize::from(u16::from_be_bytes([segment[2], segment[3]]));
-        if length < 2 {
-            return false;
-        }
-        at += 2 + length;
-    }
+    j2k_main_header_wavelet(bytes) == Some(0)
 }
 
 /// A JPEG-LS stream whose first scan has NEAR greater than 0 (ISO/IEC
-/// 14495-1 C.2.3).
+/// 14495-1 C.2.3), its header read as the codestream check reads it: a
+/// header that check finds malformed before or in the scan header is no
+/// evidence.
 fn near_lossless_scan(bytes: &[u8]) -> bool {
-    if !bytes.starts_with(&[0xFF, 0xD8]) {
-        return false;
-    }
-    let mut at = 2usize;
-    loop {
-        let Some(segment) = bytes.get(at..at + 4) else {
-            return false;
-        };
-        if segment[0] != 0xFF {
-            return false;
-        }
-        if segment[1] == 0xDA {
-            // SOS: Ls, Ns, Ns component selector and mapping table pairs, NEAR.
-            let Some(components) = bytes.get(at + 4).copied() else {
-                return false;
-            };
-            return bytes
-                .get(at + 5 + 2 * usize::from(components))
-                .is_some_and(|near| *near > 0);
-        }
-        let length = usize::from(u16::from_be_bytes([segment[2], segment[3]]));
-        if length < 2 {
-            return false;
-        }
-        at += 2 + length;
-    }
+    jpeg_ls_first_scan_near(bytes).is_some_and(|near| near > 0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{irreversible_wavelet, near_lossless_scan};
 
-    /// SOC, a minimal SIZ-less main header with a COD whose transformation
-    /// is `transform`, then SOT.
+    /// SOC, the SIZ of one 16x16 8-bit component, a COD whose transformation
+    /// is `transform`, then SOT: the codestream check reads no main header
+    /// without its SIZ.
     fn j2k(transform: u8) -> Vec<u8> {
-        let mut bytes = vec![0xFF, 0x4F];
+        let mut bytes = vec![0xFF, 0x4F, 0xFF, 0x51, 0x00, 0x29, 0x00, 0x00];
+        for value in [16u32, 16, 0, 0, 16, 16, 0, 0] {
+            bytes.extend_from_slice(&value.to_be_bytes());
+        }
+        bytes.extend_from_slice(&[0x00, 0x01, 0x07, 0x01, 0x01]);
         bytes.extend_from_slice(&[0xFF, 0x52, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x01, 0x00]);
         bytes.extend_from_slice(&[0x05, 0x04, 0x04, 0x00, transform]);
         bytes.extend_from_slice(&[0xFF, 0x90, 0x00, 0x0A]);

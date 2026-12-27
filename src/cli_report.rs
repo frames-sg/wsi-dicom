@@ -164,7 +164,7 @@ pub(crate) fn format_profile_summary_with_memory(
 ) -> String {
     let metrics = report.metrics;
     format!(
-        "profiled {} level={} transfer_syntax={} requested_frames={} available_frames={} sampled_frames_pct={:.4} frames total={} {} final_byte_ms={:.3} {} elapsed_ms={:.3} rss_mb={}",
+        "profiled {} level={} transfer_syntax={} requested_frames={} available_frames={} sampled_frames_pct={:.4} frames total={} {}",
         report.source_path.display(),
         report.level,
         report.transfer_syntax_uid,
@@ -172,11 +172,7 @@ pub(crate) fn format_profile_summary_with_memory(
         report.available_frames,
         frame_percent(metrics.routes.total_frames, report.available_frames),
         metrics.routes.total_frames,
-        format_route_metric_fields(metrics),
-        micros_to_ms(metrics.timings.write_micros),
-        format_processing_timing_fields(metrics),
-        micros_to_ms(report.elapsed_micros),
-        format_rss_mb(rss_bytes),
+        format_run_fields(metrics, report.elapsed_micros, rss_bytes),
     )
 }
 
@@ -190,7 +186,7 @@ pub(crate) fn format_coverage_summary_with_memory(
 ) -> String {
     let metrics = report.metrics;
     format!(
-        "covered {} levels={} transfer_syntax={} requested_frames_per_level={} available_frames={} sampled_frames_pct={:.4} complete_frame_coverage={} frames total={} {} final_byte_ms={:.3} {} elapsed_ms={:.3} rss_mb={}",
+        "covered {} levels={} transfer_syntax={} requested_frames_per_level={} available_frames={} sampled_frames_pct={:.4} complete_frame_coverage={} frames total={} {}",
         report.source_path.display(),
         report.levels.len(),
         report.transfer_syntax_uid,
@@ -199,11 +195,7 @@ pub(crate) fn format_coverage_summary_with_memory(
         frame_percent(metrics.routes.total_frames, report.available_frames),
         report.complete_frame_coverage,
         metrics.routes.total_frames,
-        format_route_metric_fields(metrics),
-        micros_to_ms(metrics.timings.write_micros),
-        format_processing_timing_fields(metrics),
-        micros_to_ms(report.elapsed_micros),
-        format_rss_mb(rss_bytes),
+        format_run_fields(metrics, report.elapsed_micros, rss_bytes),
     )
 }
 
@@ -223,7 +215,7 @@ pub(crate) fn format_corpus_coverage_summary_with_memory(
         report.transfer_syntax_uids.join(",")
     };
     format!(
-        "covered_corpus {} sources_considered={} sources_profiled={} failures={} common_transfer_syntax={} transfer_syntaxes={} requested_frames_per_level={} available_frames={} sampled_frames_pct={:.4} complete_frame_coverage={} frames total={} {} final_byte_ms={:.3} {} elapsed_ms={:.3} rss_mb={}",
+        "covered_corpus {} sources_considered={} sources_profiled={} failures={} common_transfer_syntax={} transfer_syntaxes={} requested_frames_per_level={} available_frames={} sampled_frames_pct={:.4} complete_frame_coverage={} frames total={} {}",
         report.source_root.display(),
         report.sources_considered,
         report.reports.len(),
@@ -235,11 +227,7 @@ pub(crate) fn format_corpus_coverage_summary_with_memory(
         frame_percent(metrics.routes.total_frames, report.available_frames),
         report.complete_frame_coverage,
         metrics.routes.total_frames,
-        format_route_metric_fields(metrics),
-        micros_to_ms(metrics.timings.write_micros),
-        format_processing_timing_fields(metrics),
-        micros_to_ms(report.elapsed_micros),
-        format_rss_mb(rss_bytes),
+        format_run_fields(metrics, report.elapsed_micros, rss_bytes),
     )
 }
 
@@ -253,33 +241,16 @@ pub(crate) fn format_sustain_export_iteration_summary(
     memory_pressure: Option<&str>,
 ) -> String {
     let metrics = report.metrics;
-    let elapsed_seconds = elapsed_micros as f64 / 1_000_000.0;
-    let frames_per_sec = if elapsed_seconds > 0.0 {
-        metrics.routes.total_frames as f64 / elapsed_seconds
-    } else {
-        0.0
-    };
-    let thermal_state = thermal_state
-        .map(escape_summary_value)
-        .unwrap_or_else(|| "unknown".into());
-    let memory_pressure = memory_pressure
-        .map(escape_summary_value)
-        .unwrap_or_else(|| "unknown".into());
     format!(
-        "sustain_iteration={}/{} mode=convert output={} instances={} frames={} frames_per_sec={:.2} {} final_byte_ms={:.3} {} elapsed_ms={:.3} rss_mb={} thermal=\"{}\" memory_pressure=\"{}\"",
+        "sustain_iteration={}/{} mode=convert output={} instances={} frames={} frames_per_sec={:.2} {} {}",
         iteration,
         iterations,
         report.output_dir.display(),
         report.instances.len(),
         metrics.routes.total_frames,
-        frames_per_sec,
-        format_route_metric_fields(metrics),
-        micros_to_ms(metrics.timings.write_micros),
-        format_processing_timing_fields(metrics),
-        micros_to_ms(elapsed_micros),
-        format_rss_mb(rss_bytes),
-        thermal_state,
-        memory_pressure,
+        frames_per_second(metrics.routes.total_frames, elapsed_micros),
+        format_run_fields(metrics, elapsed_micros, rss_bytes),
+        format_host_state_fields(thermal_state, memory_pressure),
     )
 }
 
@@ -292,20 +263,8 @@ pub(crate) fn format_sustain_iteration_summary(
     memory_pressure: Option<&str>,
 ) -> String {
     let metrics = report.metrics;
-    let elapsed_seconds = report.elapsed_micros as f64 / 1_000_000.0;
-    let frames_per_sec = if elapsed_seconds > 0.0 {
-        metrics.routes.total_frames as f64 / elapsed_seconds
-    } else {
-        0.0
-    };
-    let thermal_state = thermal_state
-        .map(escape_summary_value)
-        .unwrap_or_else(|| "unknown".into());
-    let memory_pressure = memory_pressure
-        .map(escape_summary_value)
-        .unwrap_or_else(|| "unknown".into());
     format!(
-        "sustain_iteration={}/{} source={} transfer_syntax={} frames={} available_frames={} sampled_frames_pct={:.4} complete_frame_coverage={} frames_per_sec={:.2} {} final_byte_ms={:.3} {} elapsed_ms={:.3} rss_mb={} thermal=\"{}\" memory_pressure=\"{}\"",
+        "sustain_iteration={}/{} source={} transfer_syntax={} frames={} available_frames={} sampled_frames_pct={:.4} complete_frame_coverage={} frames_per_sec={:.2} {} {}",
         iteration,
         iterations,
         report.source_path.display(),
@@ -314,15 +273,47 @@ pub(crate) fn format_sustain_iteration_summary(
         report.available_frames,
         frame_percent(metrics.routes.total_frames, report.available_frames),
         report.complete_frame_coverage,
-        frames_per_sec,
+        frames_per_second(metrics.routes.total_frames, report.elapsed_micros),
+        format_run_fields(metrics, report.elapsed_micros, rss_bytes),
+        format_host_state_fields(thermal_state, memory_pressure),
+    )
+}
+
+/// The fields every profiling and sustain line ends its measurements with:
+/// route counters, write and stage timings, wall time and resident memory.
+fn format_run_fields(
+    metrics: ExportMetrics,
+    elapsed_micros: u128,
+    rss_bytes: Option<u64>,
+) -> String {
+    format!(
+        "{} final_byte_ms={:.3} {} elapsed_ms={:.3} rss_mb={}",
         format_route_metric_fields(metrics),
         micros_to_ms(metrics.timings.write_micros),
         format_processing_timing_fields(metrics),
-        micros_to_ms(report.elapsed_micros),
+        micros_to_ms(elapsed_micros),
         format_rss_mb(rss_bytes),
-        thermal_state,
-        memory_pressure,
     )
+}
+
+/// Thermal state and memory pressure of the host, `unknown` where it reports
+/// none.
+fn format_host_state_fields(thermal_state: Option<&str>, memory_pressure: Option<&str>) -> String {
+    let shown = |value: Option<&str>| value.map_or_else(|| "unknown".into(), escape_summary_value);
+    format!(
+        "thermal=\"{}\" memory_pressure=\"{}\"",
+        shown(thermal_state),
+        shown(memory_pressure),
+    )
+}
+
+fn frames_per_second(frames: u64, elapsed_micros: u128) -> f64 {
+    let elapsed_seconds = elapsed_micros as f64 / 1_000_000.0;
+    if elapsed_seconds > 0.0 {
+        frames as f64 / elapsed_seconds
+    } else {
+        0.0
+    }
 }
 
 fn frame_percent(frames: u64, total: u64) -> f64 {

@@ -11,44 +11,24 @@ pub(super) struct CommandCheckRequest<'a> {
     pub(super) max_output_bytes: usize,
 }
 
-pub(super) struct SetLevelCommandCheckRequest<'a> {
-    pub(super) prefix_args: Vec<OsString>,
-    pub(super) check_name: &'a str,
-    pub(super) command_name: &'a str,
-    pub(super) required: bool,
-    pub(super) error_line_is_failure: bool,
-    pub(super) timeout: Duration,
-    pub(super) max_output_bytes: usize,
-    pub(super) chunk_size: usize,
-}
-
+/// Runs `request` once per `chunk_size` of `files`: its arguments, then the
+/// files of the chunk.
 pub(super) fn run_set_level_command_checks(
     runner: &impl ValidationCommandRunner,
     files: &[PathBuf],
-    request: SetLevelCommandCheckRequest<'_>,
+    chunk_size: usize,
+    request: CommandCheckRequest<'_>,
 ) -> Vec<ValidationCheck> {
-    let chunk_size = request.chunk_size.max(1);
     files
-        .chunks(chunk_size)
+        .chunks(chunk_size.max(1))
         .map(|chunk| {
-            run_named_command_check(
-                runner,
-                CommandCheckRequest {
-                    check_name: request.check_name,
-                    command_name: request.command_name,
-                    args: request
-                        .prefix_args
-                        .iter()
-                        .cloned()
-                        .chain(chunk.iter().map(|file| file.as_os_str().to_os_string()))
-                        .collect(),
-                    path: None,
-                    required: request.required,
-                    error_line_is_failure: request.error_line_is_failure,
-                    timeout: request.timeout,
-                    max_output_bytes: request.max_output_bytes,
-                },
-            )
+            let args = request
+                .args
+                .iter()
+                .cloned()
+                .chain(chunk.iter().map(|file| file.as_os_str().to_os_string()))
+                .collect();
+            run_named_command_check(runner, CommandCheckRequest { args, ..request })
         })
         .collect()
 }
@@ -144,10 +124,9 @@ pub(super) fn run_named_command_check(
     check
 }
 
+/// Whole seconds as "5s", anything else in milliseconds.
 pub(super) fn format_timeout(timeout: Duration) -> String {
-    if timeout.as_millis() > 0 && timeout.as_millis() < 1000 {
-        format!("{}ms", timeout.as_millis())
-    } else if timeout.subsec_millis() == 0 {
+    if timeout.subsec_millis() == 0 {
         format!("{}s", timeout.as_secs())
     } else {
         format!("{}ms", timeout.as_millis())

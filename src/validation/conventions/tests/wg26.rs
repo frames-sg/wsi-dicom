@@ -8,6 +8,7 @@ use dicom_dictionary_std::{tags, uids};
 use super::fixture::{self, code, item, sq, text, Image};
 use super::*;
 use crate::validation::conventions::specimen::SPECIMEN_PROCESSING;
+use crate::validation::conventions::wg26 as profile;
 
 const P: &[ConventionProfile] = &[ConventionProfile::Wg26];
 
@@ -108,6 +109,10 @@ fn layers_at_different_depths_fail_the_single_z_plane_check() {
         &[],
     );
     assert!(failure_message(&report, "convention-wg26-single-z-plane").contains("2.5"));
+    assert_eq!(
+        finding(&report, &profile::SINGLE_Z_PLANE),
+        "the VOLUME and THUMBNAIL images have different Total Pixel Matrix Origin Z Offsets (2.5, absent), so the Series holds more than one Z-plane"
+    );
 }
 
 #[test]
@@ -252,7 +257,6 @@ fn text_entries_do_not_describe_fixation_embedding_or_staining() {
             let mut steps = specimen
                 .take(tags::SPECIMEN_PREPARATION_SEQUENCE)
                 .expect("preparation");
-            // The fixation step names its fixative in text.
             steps.items_mut().expect("items")[1] = fixture::step(
                 code("SCT", SPECIMEN_PROCESSING.1, "Specimen processing"),
                 vec![fixture::content(
@@ -274,6 +278,38 @@ fn text_entries_do_not_describe_fixation_embedding_or_staining() {
     assert!(
         failure_message(&report, "convention-wg26-specimen-preparation")
             .contains("no coded fixation")
+    );
+}
+
+#[test]
+fn staining_recorded_as_generic_processing_is_not_a_coded_stain() {
+    let scan = Scan::conformant(41).edit(VOLUME_1, |object| {
+        edit_specimen(object, |specimen| {
+            let mut steps = specimen
+                .take(tags::SPECIMEN_PREPARATION_SEQUENCE)
+                .expect("preparation");
+            for step in [3, 4] {
+                steps.items_mut().expect("items")[step] = fixture::step(
+                    code("SCT", SPECIMEN_PROCESSING.1, "Specimen processing"),
+                    vec![fixture::coded(
+                        code("SCT", "424361007", "Using substance"),
+                        code("SCT", "12710003", "Hematoxylin stain"),
+                    )],
+                );
+            }
+            specimen.put(steps);
+        });
+    });
+    let report = assert_outcome(
+        "wg26-generic-staining",
+        &scan,
+        P,
+        &["convention-wg26-specimen-preparation"],
+        &[],
+    );
+    assert_eq!(
+        finding(&report, &profile::SPECIMEN_PREPARATION),
+        "Specimen Description Sequence item 1 (Specimen Identifier (value withheld: identifying; 10 characters)) has no staining step (Processing type (127790008, SCT, \"Staining\")) with a coded (424361007, SCT, \"Using substance\") Content Item"
     );
 }
 
@@ -459,6 +495,24 @@ fn the_icc_profile_belongs_in_the_single_optical_path() {
     );
 }
 
+/// The profiles hold an object as the SOP Class it is validated as: an
+/// annotation whose Data Set lost its SOP Class UID is still the annotation
+/// its File Meta Information names.
+#[test]
+fn an_object_is_held_as_the_sop_class_it_is_validated_as() {
+    let undeclared = Scan::conformant(42).edit(ANNOTATION, |object| {
+        object.put(text(tags::ANNOTATION_COORDINATE_TYPE, VR::CS, "3D"));
+        object.remove_element(tags::SOP_CLASS_UID);
+    });
+    assert_outcome(
+        "wg26-undeclared-annotation",
+        &undeclared,
+        P,
+        &["convention-wg26-sp2025-annotation-coordinate-type"],
+        &[],
+    );
+}
+
 #[test]
 fn annotations_are_two_dimensional_and_share_the_patient() {
     let three_d = Scan::conformant(36).edit(ANNOTATION, |object| {
@@ -487,6 +541,13 @@ fn annotations_are_two_dimensional_and_share_the_patient() {
         "{message}"
     );
     assert!(!message.contains("SOMEONE-ELSE"), "{message}");
+    assert_eq!(
+        finding(&report, &profile::ANNOTATION_IDENTITY),
+        format!(
+            "Patient ID is (value withheld: identifying; 12 characters), but the referenced image {} has (value withheld: identifying; 7 characters), first differing at character 1",
+            shown_path(&report, VOLUME_1)
+        )
+    );
     let other_study = Scan::conformant(38).edit(ANNOTATION, |object| {
         object.put(text(
             tags::STUDY_INSTANCE_UID,

@@ -1,15 +1,18 @@
+use std::cell::LazyCell;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use j2k_jpeg::{EncodedJpeg, JpegBackend, JpegSamples, JpegSubsampling};
 use wsi_rs::{
-    Compression, EncodedTilePhotometricInterpretation, RawCompressedTile, Slide, TileLayout,
-    TileRequest, WsiError,
+    Compression, EncodedTilePhotometricInterpretation, RawCompressedTile, Slide, TileCodecKind,
+    TileLayout, TileRequest, WsiError,
 };
 
 use crate::error::Error;
 use crate::tile::PixelProfile;
+use crate::writer::FrameGrid;
 
-use super::frame_region::{FrameExtent, FrameLocation, OutputFrameRect};
+use super::frame_region::{decoded_frame_bytes, FrameExtent, FrameLocation, OutputFrameRect};
 use super::raw_tile::raw_tile_copies_as_frame;
 use super::route_plan::{
     FrameRouteDecision, FrameRouteSource, RouteExecutionContext, RoutePlanner,
@@ -32,6 +35,16 @@ pub(crate) struct JpegBaselineFrameGeometry {
 }
 
 impl JpegBaselineFrameGeometry {
+    /// The frames as a grid over the Total Pixel Matrix.
+    pub(crate) fn frame_grid(&self) -> FrameGrid {
+        FrameGrid {
+            frame_columns: self.frame_columns,
+            frame_rows: self.frame_rows,
+            matrix_columns: self.matrix_columns,
+            matrix_rows: self.matrix_rows,
+        }
+    }
+
     /// The frame at grid position (`col`, `row`).
     pub(crate) fn frame_extent(&self, col: u64, row: u64) -> FrameExtent {
         FrameExtent::at(
@@ -107,6 +120,20 @@ pub(super) struct JpegBaselineMetalEncodedRun {
     pub(super) encode_duration: Duration,
     pub(super) input_decode_batches: u64,
     pub(super) encode_batches: u64,
+}
+
+impl JpegBaselineMetalEncodedRun {
+    /// A run in which Metal encoded none of `tile_count` frames, after
+    /// spending `input_decode_duration` decoding their input.
+    pub(super) fn empty(tile_count: usize, input_decode_duration: Duration) -> Self {
+        Self {
+            frames: (0..tile_count).map(|_| None).collect(),
+            input_decode_duration,
+            encode_duration: Duration::ZERO,
+            input_decode_batches: u64::from(input_decode_duration > Duration::ZERO),
+            encode_batches: 0,
+        }
+    }
 }
 
 pub(super) fn jpeg_baseline_frame_geometry(
@@ -229,6 +256,13 @@ fn jpeg_baseline_native_regular_passthrough_geometry(
             reason: "JPEG Baseline Regular export requires nonzero tile geometry".into(),
         });
     }
+    // The fallback already uses this exact native grid, independent of codec.
+    if (tile_width == fallback_tile_size && tile_height == fallback_tile_size)
+        || tiles_across == 0
+        || tiles_down == 0
+    {
+        return Ok(None);
+    }
     if !native_jpeg_frame_geometry_is_viewer_friendly(tile_width, tile_height, fallback_tile_size) {
         return Ok(None);
     }
@@ -241,10 +275,20 @@ fn jpeg_baseline_native_regular_passthrough_geometry(
         matrix_columns: level.dimensions.0,
         matrix_rows: level.dimensions.1,
     };
-    let allow_raw_rgb_passthrough =
-        raw_rgb_passthrough_has_no_geometry_fallback(slide, level, location, geometry);
+    let allow_raw_rgb_passthrough = LazyCell::new(|| {
+        raw_rgb_passthrough_has_no_geometry_fallback(slide, level, location, geometry)
+    });
     for (col, row) in native_regular_probe_tile_coords(tiles_across, tiles_down) {
-        let raw = match read_raw_source_tile(slide, &location.tile_request(col, row)) {
+        let request = location.tile_request(col, row);
+        // An unclassified tile may still contain JPEG. A known JPEG 2000
+        // tile cannot establish JPEG Baseline passthrough geometry.
+        if matches!(
+            slide.tile_codec_kind(&request),
+            TileCodecKind::Jp2k | TileCodecKind::Htj2k
+        ) {
+            continue;
+        }
+        let raw = match read_raw_source_tile(slide, &request) {
             Ok(raw) => raw,
             Err(_) => continue,
         };
@@ -255,7 +299,7 @@ fn jpeg_baseline_native_regular_passthrough_geometry(
         let Ok(profile) = pixel_profile_from_raw_jpeg_tile(&raw) else {
             continue;
         };
-        if raw_jpeg_profile_can_passthrough(profile, allow_raw_rgb_passthrough) {
+        if raw_jpeg_profile_can_passthrough(profile, *allow_raw_rgb_passthrough) {
             return Ok(Some(geometry));
         }
     }
@@ -263,26 +307,15 @@ fn jpeg_baseline_native_regular_passthrough_geometry(
     Ok(None)
 }
 
-fn native_regular_probe_tile_coords(tiles_across: u64, tiles_down: u64) -> Vec<(i64, i64)> {
-    fn push_unique(coords: &mut Vec<(i64, i64)>, col: u64, row: u64) {
-        let (Ok(col), Ok(row)) = (i64::try_from(col), i64::try_from(row)) else {
-            return;
-        };
-        if !coords.contains(&(col, row)) {
-            coords.push((col, row));
-        }
-    }
-
-    if tiles_across == 0 || tiles_down == 0 {
-        return Vec::new();
-    }
-
-    let mut coords = Vec::new();
+fn native_regular_probe_tile_coords(
+    tiles_across: u64,
+    tiles_down: u64,
+) -> impl Iterator<Item = (i64, i64)> {
     let last_col = tiles_across - 1;
     let last_row = tiles_down - 1;
     let mid_col = tiles_across / 2;
     let mid_row = tiles_down / 2;
-    for (col, row) in [
+    let landmarks = [
         (0, 0),
         (mid_col, mid_row),
         (last_col, last_row),
@@ -292,24 +325,22 @@ fn native_regular_probe_tile_coords(tiles_across: u64, tiles_down: u64) -> Vec<(
         (mid_col, last_row),
         (last_col, 0),
         (0, last_row),
-    ] {
-        push_unique(&mut coords, col, row);
-    }
-
-    let grid_steps = 8_u64;
-    for row_step in 0..grid_steps {
-        let row = last_row.saturating_mul(row_step) / (grid_steps - 1);
-        for col_step in 0..grid_steps {
-            let col = last_col.saturating_mul(col_step) / (grid_steps - 1);
-            push_unique(&mut coords, col, row);
-        }
-    }
-
-    for idx in 0..tiles_across.saturating_mul(tiles_down).min(4096) {
-        push_unique(&mut coords, idx % tiles_across, idx / tiles_across);
-    }
-
-    coords
+    ];
+    const GRID_STEPS: u64 = 8;
+    let grid = (0..GRID_STEPS).flat_map(move |row_step| {
+        let row = last_row.saturating_mul(row_step) / (GRID_STEPS - 1);
+        (0..GRID_STEPS)
+            .map(move |col_step| (last_col.saturating_mul(col_step) / (GRID_STEPS - 1), row))
+    });
+    let prefix = (0..tiles_across.saturating_mul(tiles_down).min(4096))
+        .map(move |idx| (idx % tiles_across, idx / tiles_across));
+    let mut seen = HashSet::new();
+    landmarks
+        .into_iter()
+        .chain(grid)
+        .chain(prefix)
+        .filter(move |coord| seen.insert(*coord))
+        .filter_map(|(col, row)| Some((i64::try_from(col).ok()?, i64::try_from(row).ok()?)))
 }
 
 fn native_jpeg_frame_geometry_is_viewer_friendly(
@@ -625,8 +656,7 @@ pub(super) fn blank_jpeg_baseline_frame(
         bits_allocated: 8,
         photometric_interpretation: "YBR_FULL_422",
     };
-    let uncompressed_bytes =
-        jpeg_baseline_fallback_uncompressed_bytes(frame_columns, frame_rows, profile)?;
+    let uncompressed_bytes = decoded_frame_bytes(frame_columns, frame_rows, profile)?;
     Ok(JpegBaselinePlannedFrame::Blank {
         profile,
         uncompressed_bytes,
@@ -791,19 +821,6 @@ pub(super) fn jpeg_baseline_output_profile(
             reason: format!("JPEG Baseline supports 1 or 3 components, got {components}"),
         }),
     }
-}
-
-pub(super) fn jpeg_baseline_fallback_uncompressed_bytes(
-    frame_columns: u32,
-    frame_rows: u32,
-    profile: PixelProfile,
-) -> Result<u64, Error> {
-    crate::lossy::uncompressed_pixel_bytes(
-        u64::from(frame_columns),
-        u64::from(frame_rows),
-        u64::from(profile.components),
-        profile.bits_allocated,
-    )
 }
 
 pub(super) fn encode_jpeg_baseline_cpu_fragment(

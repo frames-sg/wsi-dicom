@@ -558,3 +558,65 @@ fn unreadable_file_meta_and_private_syntaxes_skip_the_check() {
         private.message
     );
 }
+
+#[test]
+fn each_transfer_syntax_is_classified_as_annex_a_encodes_it() {
+    use super::super::{defines_data_set_encoding, explicit_little_endian};
+
+    // Native Pixel Data, or none: Explicit VR Little Endian, Deflated, and
+    // the four JPIP Referenced syntaxes.
+    for uid in [
+        EXPLICIT_LE,
+        DEFLATED,
+        "1.2.840.10008.1.2.4.94",
+        "1.2.840.10008.1.2.4.95",
+        "1.2.840.10008.1.2.4.204",
+        "1.2.840.10008.1.2.4.205",
+    ] {
+        assert_eq!(explicit_little_endian(uid), Ok(false), "{uid}");
+    }
+    // Encapsulated Pixel Data: the 1.2.840.10008.1.2.4 arc, registered or
+    // not, and the encapsulated syntaxes outside it.
+    for uid in [
+        JPEG_BASELINE,
+        "1.2.840.10008.1.2.4.70",
+        "1.2.840.10008.1.2.4.80",
+        "1.2.840.10008.1.2.4.90",
+        "1.2.840.10008.1.2.4.100",
+        "1.2.840.10008.1.2.4.107",
+        "1.2.840.10008.1.2.4.110",
+        "1.2.840.10008.1.2.4.201",
+        "1.2.840.10008.1.2.4.999",
+        "1.2.840.10008.1.2.1.98",
+        "1.2.840.10008.1.2.5",
+        "1.2.840.10008.1.2.8.1",
+    ] {
+        assert_eq!(explicit_little_endian(uid), Ok(true), "{uid}");
+    }
+    assert_eq!(
+        explicit_little_endian(IMPLICIT_LE),
+        Err("an Implicit VR Transfer Syntax")
+    );
+    assert_eq!(
+        explicit_little_endian(EXPLICIT_BE),
+        Err("a Big Endian Transfer Syntax")
+    );
+    assert!(defines_data_set_encoding(IMPLICIT_LE));
+    assert!(defines_data_set_encoding(EXPLICIT_BE));
+    // Private syntaxes, the SMPTE ST 2110 syntaxes, which encode no Data
+    // Set, and a UID that is not one.
+    for uid in [
+        "1.2.3.4",
+        "1.2.840.10008.1.2.7.1",
+        "1.2.840.10008.1.2.4",
+        "1.2.840.10008.1.2.6.1",
+        "",
+    ] {
+        assert!(!defines_data_set_encoding(uid), "{uid}");
+        assert_eq!(
+            explicit_little_endian(uid),
+            Err("not a Transfer Syntax whose Data Set encoding PS3.5 Annex A defines"),
+            "{uid}"
+        );
+    }
+}

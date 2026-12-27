@@ -16,7 +16,6 @@ pub(super) use types::{MetalComposeTileRequest, PackedMetalStrips};
 type MetalCommandQueue = Retained<ProtocolObject<dyn MTLCommandQueue>>;
 type MetalComputePipeline = Retained<ProtocolObject<dyn MTLComputePipelineState>>;
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(super) struct MetalStripComposer {
     pub(super) device: crate::metal_interop::MetalDevice,
     pub(super) queue: MetalCommandQueue,
@@ -25,7 +24,6 @@ pub(super) struct MetalStripComposer {
     pub(super) pipeline_u64: OnceLock<Result<MetalComputePipeline, String>>,
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(super) fn metal_profile_stages_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -36,7 +34,6 @@ pub(super) fn metal_profile_stages_enabled() -> bool {
     })
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 impl MetalStripComposer {
     pub(super) fn new(device: crate::metal_interop::MetalDevice) -> Result<Self, Error> {
         let loader = j2k_metal_support::MetalPipelineLoader::new(&device, WSI_COMPOSE_STRIPS_METAL)
@@ -82,8 +79,7 @@ impl MetalStripComposer {
     }
 }
 
-#[cfg(all(feature = "metal", target_os = "macos"))]
 pub(super) const WSI_COMPOSE_STRIPS_METAL: &str = include_str!("metal_compose/compose.metal");
 
-#[cfg(all(test, feature = "metal", target_os = "macos"))]
+#[cfg(test)]
 mod tests;

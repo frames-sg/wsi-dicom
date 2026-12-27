@@ -7,11 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use dicom_dictionary_std::tags;
 use dicom_object::{DefaultDicomObject, InMemDicomObject};
 
-use super::VL_WSI;
+use super::{BULK_ANNOTATIONS, VL_WSI};
 use crate::validation::disclosure::shown;
+use crate::validation::image_semantics::{FunctionalGroups, ItemPath};
 use crate::validation::iod::dicom_edition;
+pub(super) use crate::validation::iod::is_code;
+use crate::validation::iod::string_value;
 pub(super) use crate::validation::iod::{integer_value as integer, items as sequence, tag_values};
-use crate::validation::iod::{string_value, Coded};
 
 const CITATION: &str = concat!("PS3.3 ", dicom_edition!());
 /// Lossy Compression, CID 7203 Image Derivation.
@@ -48,7 +50,7 @@ pub(super) fn validate_wsi_image_rule(
 fn whole_slide_image(
     object: &DefaultDicomObject,
     image_type: Option<&[String]>,
-    groups: &[(String, &InMemDicomObject)],
+    groups: &[(ItemPath, &InMemDicomObject)],
     violations: &mut Vec<String>,
 ) {
     if let Some(values) = image_type {
@@ -86,10 +88,10 @@ fn whole_slide_image(
 fn slide_related(
     object: &InMemDicomObject,
     iod: &str,
-    groups: &[(String, &InMemDicomObject)],
+    groups: &[(ItemPath, &InMemDicomObject)],
 ) -> bool {
     match iod {
-        VL_WSI | "A.87" => true,
+        VL_WSI | BULK_ANNOTATIONS => true,
         _ => {
             object.element(tags::IMAGE_ORIENTATION_SLIDE).is_ok()
                 || object
@@ -183,7 +185,7 @@ fn tiles_overlap(object: &InMemDicomObject, violations: &mut Vec<String>) {
     if overlap != "NONE" {
         return;
     }
-    let shared = sequence(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE).first();
+    let groups = FunctionalGroups::of(object);
     let mut tiles = BTreeMap::<(i64, i64, i64, Option<String>), usize>::new();
     for (index, frame) in sequence(object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
         .iter()
@@ -201,13 +203,8 @@ fn tiles_overlap(object: &InMemDicomObject, violations: &mut Vec<String>) {
         // Z Offset in µm, compared to the nanometre.
         let depth = number(position, tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM)
             .map_or(0, |depth| (depth * 1000.0).round() as i64);
-        let path = sequence(frame, tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE)
-            .first()
-            .or_else(|| {
-                shared.and_then(|shared| {
-                    sequence(shared, tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE).first()
-                })
-            })
+        let path = groups
+            .macro_item(index, tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE)
             .and_then(|identification| string(identification, tags::OPTICAL_PATH_IDENTIFIER));
         if let Some(first) = tiles.insert((row, column, depth, path), index + 1) {
             violations.push(format!(
@@ -223,27 +220,19 @@ fn tiles_overlap(object: &InMemDicomObject, violations: &mut Vec<String>) {
 /// so the Specimen Description Sequence identifies it.
 fn specimen_references(
     object: &InMemDicomObject,
-    groups: &[(String, &InMemDicomObject)],
+    groups: &[(ItemPath, &InMemDicomObject)],
     violations: &mut Vec<String>,
 ) {
     let described: BTreeSet<String> = sequence(object, tags::SPECIMEN_DESCRIPTION_SEQUENCE)
         .iter()
         .filter_map(|specimen| string(specimen, tags::SPECIMEN_UID))
         .collect();
-    let mut undescribed = 0;
-    let mut first = None;
-    for (path, item) in groups {
-        for reference in sequence(item, tags::SPECIMEN_REFERENCE_SEQUENCE) {
-            let Some(uid) = string(reference, tags::SPECIMEN_UID) else {
-                continue;
-            };
-            if !described.contains(&uid) {
-                undescribed += 1;
-                first.get_or_insert_with(|| (path.clone(), uid));
-            }
-        }
-    }
-    if let Some((path, uid)) = first {
+    if let Some((undescribed, path, uid)) = unknown_references(
+        groups,
+        tags::SPECIMEN_REFERENCE_SEQUENCE,
+        tags::SPECIMEN_UID,
+        &described,
+    ) {
         violations.push(format!(
             "{path}Specimen Reference Sequence (0048,0110) > Specimen UID {} is not in the Specimen Description Sequence (0040,0560), which identifies each specimen imaged in the Pixel Data ({undescribed} reference(s); {CITATION} C.8.12.6.3 and C.7.6.22)",
             shown(tags::SPECIMEN_UID, &uid)
@@ -251,12 +240,31 @@ fn specimen_references(
     }
 }
 
+/// The Values of `tag` in the Items of the Functional Group `macro_sequence`
+/// that `known` does not hold: how many, and the first with its path.
+fn unknown_references(
+    groups: &[(ItemPath, &InMemDicomObject)],
+    macro_sequence: dicom_core::Tag,
+    tag: dicom_core::Tag,
+    known: &BTreeSet<String>,
+) -> Option<(usize, ItemPath, String)> {
+    let mut unknown = groups.iter().flat_map(|(path, item)| {
+        sequence(item, macro_sequence)
+            .iter()
+            .filter_map(move |reference| string(reference, tag))
+            .filter(|value| !known.contains(value))
+            .map(move |value| (*path, value))
+    });
+    let (path, value) = unknown.next()?;
+    Some((1 + unknown.count(), path, value))
+}
+
 /// C.8.12.5-1 and C.8.12.6.2: Number of Optical Paths counts the Items,
 /// identifiers are unique, and every Frame's Optical Path Identification
 /// names one of them.
 fn optical_paths(
     object: &InMemDicomObject,
-    groups: &[(String, &InMemDicomObject)],
+    groups: &[(ItemPath, &InMemDicomObject)],
     violations: &mut Vec<String>,
 ) {
     let items = sequence(object, tags::OPTICAL_PATH_SEQUENCE).len();
@@ -282,20 +290,12 @@ fn optical_paths(
             }
         }
     }
-    let mut unresolved = 0;
-    let mut first = None;
-    for (path, item) in groups {
-        for identification in sequence(item, tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE) {
-            let Some(identifier) = string(identification, tags::OPTICAL_PATH_IDENTIFIER) else {
-                continue;
-            };
-            if !identifiers.contains(&identifier) {
-                unresolved += 1;
-                first.get_or_insert_with(|| (path.clone(), identifier));
-            }
-        }
-    }
-    if let Some((path, identifier)) = first {
+    if let Some((unresolved, path, identifier)) = unknown_references(
+        groups,
+        tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE,
+        tags::OPTICAL_PATH_IDENTIFIER,
+        &identifiers,
+    ) {
         violations.push(format!(
             "{path}Optical Path Identification Sequence > Optical Path Identifier {} names no Optical Path Sequence Item ({unresolved} Frame group(s); {CITATION} C.8.12.6.2)",
             shown(tags::OPTICAL_PATH_IDENTIFIER, &identifier)
@@ -308,7 +308,7 @@ fn optical_paths(
 fn lossy_derivation(
     object: &InMemDicomObject,
     image_type: Option<&[String]>,
-    groups: &[(String, &InMemDicomObject)],
+    groups: &[(ItemPath, &InMemDicomObject)],
     violations: &mut Vec<String>,
 ) {
     let own = string(object, tags::SOP_INSTANCE_UID);
@@ -324,7 +324,13 @@ fn lossy_derivation(
     for derivation in derivations {
         lossy |= sequence(derivation, tags::DERIVATION_CODE_SEQUENCE)
             .iter()
-            .any(|code| is_code(code, LOSSY_COMPRESSION_DERIVATION));
+            .any(|code| {
+                is_code(
+                    code,
+                    LOSSY_COMPRESSION_DERIVATION.0,
+                    LOSSY_COMPRESSION_DERIVATION.1,
+                )
+            });
         self_source |= sequence(derivation, tags::SOURCE_IMAGE_SEQUENCE)
             .iter()
             .any(|source| {
@@ -381,25 +387,14 @@ fn slide_positions(object: &InMemDicomObject, violations: &mut Vec<String>) {
         return;
     };
     let (row_direction, column_direction) = (&orientation[..2], &orientation[3..5]);
-    let shared = sequence(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE).first();
-    fn in_frame<'a>(
-        frame: &'a InMemDicomObject,
-        shared: Option<&'a InMemDicomObject>,
-        group: dicom_core::Tag,
-    ) -> Option<&'a InMemDicomObject> {
-        sequence(frame, group)
-            .first()
-            .or_else(|| shared.and_then(|shared| sequence(shared, group).first()))
-    }
+    let groups = FunctionalGroups::of(object);
     let mut misplaced = 0;
     let mut first = None;
-    for (index, frame) in sequence(object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
-        .iter()
-        .enumerate()
-    {
+    for index in 0..sequence(object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE).len() {
         let (Some(position), Some(spacing)) = (
-            in_frame(frame, shared, tags::PLANE_POSITION_SLIDE_SEQUENCE),
-            in_frame(frame, shared, tags::PIXEL_MEASURES_SEQUENCE)
+            groups.macro_item(index, tags::PLANE_POSITION_SLIDE_SEQUENCE),
+            groups
+                .macro_item(index, tags::PIXEL_MEASURES_SEQUENCE)
                 .and_then(|measures| numbers(measures, tags::PIXEL_SPACING))
                 .filter(|spacing| spacing.len() == 2 && spacing.iter().all(|value| *value > 0.0)),
         ) else {
@@ -454,7 +449,7 @@ fn slide_positions(object: &InMemDicomObject, violations: &mut Vec<String>) {
 /// so a one-row Frame does not make the image one row.
 fn pixel_measures(
     object: &InMemDicomObject,
-    groups: &[(String, &InMemDicomObject)],
+    groups: &[(ItemPath, &InMemDicomObject)],
     violations: &mut Vec<String>,
 ) {
     let extent = |total, frame| integer(object, total).or_else(|| integer(object, frame));
@@ -523,7 +518,7 @@ fn positive_spacing(
 /// position is a multiple of Columns plus one constant, and likewise rows.
 fn tiling(
     object: &InMemDicomObject,
-    groups: &[(String, &InMemDicomObject)],
+    groups: &[(ItemPath, &InMemDicomObject)],
     violations: &mut Vec<String>,
 ) {
     let (Some(rows), Some(columns)) = (integer(object, tags::ROWS), integer(object, tags::COLUMNS))
@@ -569,22 +564,19 @@ fn tiling(
     }
 }
 
-/// The Shared Item, then each Per-Frame Item, with its path.
+/// Each Shared Item, then each Per-Frame Item, with its path, which is
+/// formatted only when a message names it.
 pub(super) fn functional_group_items(
     object: &InMemDicomObject,
-) -> Vec<(String, &InMemDicomObject)> {
+) -> Vec<(ItemPath, &InMemDicomObject)> {
     let shared = sequence(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE)
         .iter()
-        .map(|item| ("Shared Functional Groups Sequence[1] > ".to_string(), item));
+        .enumerate()
+        .map(|(index, item)| (ItemPath::shared(index), item));
     let per_frame = sequence(object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
         .iter()
         .enumerate()
-        .map(|(index, item)| {
-            (
-                format!("Per-Frame Functional Groups Sequence[{}] > ", index + 1),
-                item,
-            )
-        });
+        .map(|(index, item)| (ItemPath::frame(index), item));
     shared.chain(per_frame).collect()
 }
 
@@ -610,10 +602,4 @@ fn numbers(object: &InMemDicomObject, tag: dicom_core::Tag) -> Option<Vec<f64>> 
 
 pub(super) fn number(object: &InMemDicomObject, tag: dicom_core::Tag) -> Option<f64> {
     numbers(object, tag)?.first().copied()
-}
-
-/// Whether a Code Sequence Item holds the coded entry (scheme, value) in
-/// any of its Code Value forms.
-pub(super) fn is_code(item: &InMemDicomObject, (scheme, value): (&str, &str)) -> bool {
-    Coded::of(item).is_some_and(|coded| coded.is(scheme, value))
 }

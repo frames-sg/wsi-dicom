@@ -13,11 +13,14 @@ use dicom_core::Tag;
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 
-use super::tree::Tree;
-use super::{Findings, CITATION, KEY_OBJECT_SELECTION, PS3_16};
+use super::tree::{with_accompanying, Tree};
+use super::{
+    listed_instances, study_instances, Findings, CITATION, CURRENT_EVIDENCE,
+    HIERARCHICAL_SEQUENCES, KEY_OBJECT_SELECTION, OTHER_EVIDENCE, PS3_16,
+};
 use crate::validation::disclosure::{shown, shown_all, shown_in};
 use crate::validation::iod::structured_report::DocumentConstraints;
-use crate::validation::iod::{items, string_value};
+use crate::validation::iod::{code_identifier, is_code, items, string_value};
 use crate::validation::transfer_syntaxes::smpte_st2110;
 
 /// Display URI (0040,E012), which the standard dictionary of dicom-rs 0.9
@@ -39,7 +42,7 @@ pub(super) fn check(
     findings: &mut Findings,
 ) {
     let referenced = References::of(tree, 0..tree.nodes.len());
-    let current = Evidence::of(root, tags::CURRENT_REQUESTED_PROCEDURE_EVIDENCE_SEQUENCE);
+    let current = Evidence::of(root, CURRENT_EVIDENCE);
     if constraints.iod == KEY_OBJECT_SELECTION {
         key_object_evidence(tree, &referenced, &current, findings);
         identical_studies(root, &current, findings);
@@ -47,7 +50,7 @@ pub(super) fn check(
     } else {
         verification(root, findings);
         attestors(root, findings);
-        let other = Evidence::of(root, tags::PERTINENT_OTHER_EVIDENCE_SEQUENCE);
+        let other = Evidence::of(root, OTHER_EVIDENCE);
         report_evidence(&referenced, &current, &other, findings);
         predecessors(root, findings);
     }
@@ -84,8 +87,7 @@ impl Person {
         let code = items(item, codes).first().and_then(|code| {
             Some((
                 string_value(code, tags::CODING_SCHEME_DESIGNATOR, 1)?,
-                string_value(code, tags::CODE_VALUE, 1)
-                    .or_else(|| string_value(code, tags::LONG_CODE_VALUE, 1))?,
+                code_identifier(code)?,
             ))
         });
         Self {
@@ -146,38 +148,21 @@ struct Reference {
 }
 
 /// The Instances Content Items reference, by SOP Instance UID: the IMAGE,
-/// WAVEFORM and COMPOSITE Items' Instances, and the presentation states and
-/// Real World Value Mappings an IMAGE Item references with its image
-/// (C.17.2.3: "not only the images and waveforms ..., but also all
-/// presentation states, Real World Value maps and other accompanying
-/// Composite Instances").
+/// WAVEFORM and COMPOSITE Items' Instances, and those that accompany an
+/// image (`with_accompanying`).
 struct References(BTreeMap<String, Reference>);
 
 impl References {
     fn of(tree: &Tree<'_>, nodes: impl Iterator<Item = usize>) -> Self {
         let mut found = BTreeMap::new();
         for index in nodes {
-            let node = &tree.nodes[index];
-            if node.is_by_reference()
-                || !matches!(node.value_type(), Some("IMAGE" | "WAVEFORM" | "COMPOSITE"))
-            {
-                continue;
-            }
-            for reference in items(node.object, tags::REFERENCED_SOP_SEQUENCE) {
-                let accompanying = [
-                    tags::REFERENCED_SOP_SEQUENCE,
-                    tags::REFERENCED_REAL_WORLD_VALUE_MAPPING_INSTANCE_SEQUENCE,
-                ]
-                .into_iter()
-                .flat_map(|tag| items(reference, tag));
-                for instance in std::iter::once(reference).chain(accompanying) {
-                    if let Some(uid) = string_value(instance, tags::REFERENCED_SOP_INSTANCE_UID, 1)
-                    {
-                        found.entry(uid).or_insert_with(|| Reference {
-                            class: string_value(instance, tags::REFERENCED_SOP_CLASS_UID, 1),
-                            node: index,
-                        });
-                    }
+            let references = tree.instance_references(index);
+            for instance in references.iter().flat_map(with_accompanying) {
+                if let Some(uid) = string_value(instance, tags::REFERENCED_SOP_INSTANCE_UID, 1) {
+                    found.entry(uid).or_insert_with(|| Reference {
+                        class: string_value(instance, tags::REFERENCED_SOP_CLASS_UID, 1),
+                        node: index,
+                    });
                 }
             }
         }
@@ -205,26 +190,19 @@ struct Evidence {
 }
 
 impl Evidence {
-    fn of(root: &InMemDicomObject, tag: Tag) -> Self {
-        let name = if tag == tags::CURRENT_REQUESTED_PROCEDURE_EVIDENCE_SEQUENCE {
-            "Current Requested Procedure Evidence Sequence (0040,A375)"
-        } else {
-            "Pertinent Other Evidence Sequence (0040,A385)"
-        };
+    fn of(root: &InMemDicomObject, (tag, name): (Tag, &'static str)) -> Self {
         let mut instances = BTreeMap::new();
         let mut studies = Vec::new();
         for (position, study) in items(root, tag).iter().enumerate() {
             let study_uid = string_value(study, tags::STUDY_INSTANCE_UID, 1);
             studies.extend(study_uid.clone());
-            for series in items(study, tags::REFERENCED_SERIES_SEQUENCE) {
-                for sop in items(series, tags::REFERENCED_SOP_SEQUENCE) {
-                    if let Some(uid) = string_value(sop, tags::REFERENCED_SOP_INSTANCE_UID, 1) {
-                        instances.entry(uid).or_insert_with(|| Listed {
-                            class: string_value(sop, tags::REFERENCED_SOP_CLASS_UID, 1),
-                            study: study_uid.clone(),
-                            item: position + 1,
-                        });
-                    }
+            for sop in study_instances(study) {
+                if let Some(uid) = string_value(sop, tags::REFERENCED_SOP_INSTANCE_UID, 1) {
+                    instances.entry(uid).or_insert_with(|| Listed {
+                        class: string_value(sop, tags::REFERENCED_SOP_CLASS_UID, 1),
+                        study: study_uid.clone(),
+                        item: position + 1,
+                    });
                 }
             }
         }
@@ -345,10 +323,7 @@ fn descendants(tree: &Tree<'_>, index: usize) -> Vec<usize> {
 fn concept_is(object: &InMemDicomObject, (scheme, value): (&str, &str)) -> bool {
     items(object, tags::CONCEPT_NAME_CODE_SEQUENCE)
         .first()
-        .is_some_and(|code| {
-            string_value(code, tags::CODING_SCHEME_DESIGNATOR, 1).as_deref() == Some(scheme)
-                && string_value(code, tags::CODE_VALUE, 1).as_deref() == Some(value)
-        })
+        .is_some_and(|code| is_code(code, scheme, value))
 }
 
 /// An Instance the tree references and an evidence Sequence lists is the
@@ -435,28 +410,16 @@ fn manifest_study(root: &InMemDicomObject, current: &Evidence, findings: &mut Fi
     }
 }
 
-/// The SOP Instances a Hierarchical SOP Instance Reference Macro Sequence
-/// references, with the Referenced SOP Class UID of each.
-fn hierarchical_instances(root: &InMemDicomObject, tag: Tag) -> Vec<(String, Option<String>)> {
-    items(root, tag)
-        .iter()
-        .flat_map(|study| items(study, tags::REFERENCED_SERIES_SEQUENCE))
-        .flat_map(|series| items(series, tags::REFERENCED_SOP_SEQUENCE))
-        .filter_map(|sop| {
-            Some((
-                string_value(sop, tags::REFERENCED_SOP_INSTANCE_UID, 1)?,
-                string_value(sop, tags::REFERENCED_SOP_CLASS_UID, 1),
-            ))
-        })
-        .collect()
-}
-
 /// Table C.17-2: Predecessor Documents "Shall refer to SR SOP Instances ...
 /// whose content has been wholly or partially included in this document",
 /// which is another document than this one.
 fn predecessors(root: &InMemDicomObject, findings: &mut Findings) {
     let own = string_value(root, tags::SOP_INSTANCE_UID, 1);
-    for (uid, class) in hierarchical_instances(root, tags::PREDECESSOR_DOCUMENTS_SEQUENCE) {
+    for sop in listed_instances(root, tags::PREDECESSOR_DOCUMENTS_SEQUENCE) {
+        let Some(uid) = string_value(sop, tags::REFERENCED_SOP_INSTANCE_UID, 1) else {
+            continue;
+        };
+        let class = string_value(sop, tags::REFERENCED_SOP_CLASS_UID, 1);
         if own.as_deref() == Some(uid.as_str()) {
             findings.push(|| {
                 format!(
@@ -482,9 +445,9 @@ fn own_duplicate(root: &InMemDicomObject, findings: &mut Findings) {
     let Some(own) = string_value(root, tags::SOP_INSTANCE_UID, 1) else {
         return;
     };
-    if hierarchical_instances(root, tags::IDENTICAL_DOCUMENTS_SEQUENCE)
-        .iter()
-        .any(|(uid, _)| *uid == own)
+    if listed_instances(root, tags::IDENTICAL_DOCUMENTS_SEQUENCE)
+        .filter_map(|sop| string_value(sop, tags::REFERENCED_SOP_INSTANCE_UID, 1))
+        .any(|uid| uid == own)
     {
         findings.push(|| {
             format!(
@@ -494,27 +457,6 @@ fn own_duplicate(root: &InMemDicomObject, findings: &mut Findings) {
         });
     }
 }
-
-/// The Hierarchical SOP Instance Reference Macro Sequences of the document
-/// IODs (Tables C.17-2 and C.17.6-2).
-const HIERARCHICAL_SEQUENCES: [(Tag, &str); 4] = [
-    (
-        tags::CURRENT_REQUESTED_PROCEDURE_EVIDENCE_SEQUENCE,
-        "Current Requested Procedure Evidence Sequence (0040,A375)",
-    ),
-    (
-        tags::PERTINENT_OTHER_EVIDENCE_SEQUENCE,
-        "Pertinent Other Evidence Sequence (0040,A385)",
-    ),
-    (
-        tags::IDENTICAL_DOCUMENTS_SEQUENCE,
-        "Identical Documents Sequence (0040,A525)",
-    ),
-    (
-        tags::PREDECESSOR_DOCUMENTS_SEQUENCE,
-        "Predecessor Documents Sequence (0040,A360)",
-    ),
-];
 
 /// Table C.17-3: Display URI "Shall include the fully specified scheme,
 /// authority, path, and query components in accordance with RFC 3986";
@@ -535,11 +477,9 @@ fn hierarchical_references(root: &InMemDicomObject, findings: &mut Findings) {
                     });
                 }
             }
-            for series in items(study, tags::REFERENCED_SERIES_SEQUENCE) {
-                for sop in items(series, tags::REFERENCED_SOP_SEQUENCE) {
-                    for mac in items(sop, tags::REFERENCED_SOP_INSTANCE_MAC_SEQUENCE) {
-                        mac_transfer_syntax(mac, &place, findings);
-                    }
+            for sop in study_instances(study) {
+                for mac in items(sop, tags::REFERENCED_SOP_INSTANCE_MAC_SEQUENCE) {
+                    mac_transfer_syntax(mac, &place, findings);
                 }
             }
         }

@@ -5,6 +5,7 @@ use wsi_rs::{
 
 use crate::calibration::{sha256_hex, ColorManagement, IccConflictPolicy, IccProfile};
 use crate::coordinate::InstanceCoordinate;
+use crate::error::allocation_error;
 use crate::icc::{
     synthetic_display_p3_icc_profile, synthetic_srgb_icc_profile, validate_dicom_icc_profile,
 };
@@ -166,11 +167,9 @@ pub(super) fn preflight_icc_profiles(
     jobs: &[DicomExportInstanceJob<'_>],
 ) -> Result<Vec<Option<String>>, Error> {
     let mut digests = Vec::new();
-    digests
-        .try_reserve(jobs.len())
-        .map_err(|_| Error::Unsupported {
-            reason: "ICC profile preflight exceeds available memory".into(),
-        })?;
+    digests.try_reserve(jobs.len()).map_err(allocation_error(
+        "ICC profile preflight exceeds available memory",
+    ))?;
     for job in jobs {
         let profile = preflight_pixel_profile(slide, job)?;
         let resolved =
@@ -323,7 +322,7 @@ fn sampled_jpeg_icc_profile(
     level: &wsi_rs::Level,
 ) -> Result<Option<Vec<u8>>, Error> {
     let mut profile = None;
-    for request in icc_probe_tile_requests(scene_idx, series_idx, level_idx, level) {
+    for request in icc_probe_tile_requests(scene_idx, series_idx, level_idx, level)? {
         let Ok(raw) = slide.read_raw_compressed_tile(&request) else {
             continue;
         };
@@ -353,64 +352,66 @@ fn icc_probe_tile_requests(
     series_idx: usize,
     level_idx: u32,
     level: &wsi_rs::Level,
-) -> Vec<TileRequest> {
+) -> Result<Vec<TileRequest>, Error> {
     let mut coords = Vec::new();
-    match &level.tile_layout {
+    let grid = match &level.tile_layout {
         TileLayout::Regular {
             tiles_across,
             tiles_down,
             ..
-        } => {
-            push_unique_coord(&mut coords, 0, 0);
-            push_unique_coord(
-                &mut coords,
-                tiles_across.saturating_sub(1) as i64,
-                tiles_down.saturating_sub(1) as i64,
-            );
-            push_unique_coord(
-                &mut coords,
-                (*tiles_across / 2) as i64,
-                (*tiles_down / 2) as i64,
-            );
-            fill_row_major_coords(&mut coords, *tiles_across, *tiles_down);
-        }
+        } => Some((*tiles_across, *tiles_down)),
         TileLayout::WholeLevel {
             width,
             height,
             virtual_tile_width,
             virtual_tile_height,
         } => {
-            let tiles_across = width.div_ceil(u64::from(*virtual_tile_width));
-            let tiles_down = height.div_ceil(u64::from(*virtual_tile_height));
-            push_unique_coord(&mut coords, 0, 0);
-            push_unique_coord(
-                &mut coords,
-                tiles_across.saturating_sub(1) as i64,
-                tiles_down.saturating_sub(1) as i64,
-            );
-            push_unique_coord(
-                &mut coords,
-                (tiles_across / 2) as i64,
-                (tiles_down / 2) as i64,
-            );
-            fill_row_major_coords(&mut coords, tiles_across, tiles_down);
+            // The sampler runs for every transfer syntax, so the refusal
+            // names the sampling and not one export route.
+            if *virtual_tile_width == 0 || *virtual_tile_height == 0 {
+                return Err(Error::Unsupported {
+                    reason:
+                        "ICC profile sampling requires nonzero WholeLevel virtual tile geometry"
+                            .into(),
+                });
+            }
+            Some((
+                width.div_ceil(u64::from(*virtual_tile_width)),
+                height.div_ceil(u64::from(*virtual_tile_height)),
+            ))
         }
         TileLayout::Irregular { tiles, .. } => {
             for coord in tiles.keys().take(JPEG_ICC_SAMPLE_TILE_LIMIT) {
                 push_unique_coord(&mut coords, coord.0, coord.1);
             }
+            None
         }
-        _ => {}
+        _ => None,
+    };
+    // First, last and middle tiles, then the first tiles in row-major order.
+    if let Some((tiles_across, tiles_down)) = grid {
+        push_unique_coord(&mut coords, 0, 0);
+        push_unique_coord(
+            &mut coords,
+            tiles_across.saturating_sub(1) as i64,
+            tiles_down.saturating_sub(1) as i64,
+        );
+        push_unique_coord(
+            &mut coords,
+            (tiles_across / 2) as i64,
+            (tiles_down / 2) as i64,
+        );
+        fill_row_major_coords(&mut coords, tiles_across, tiles_down);
     }
 
-    coords
+    Ok(coords
         .into_iter()
         .take(JPEG_ICC_SAMPLE_TILE_LIMIT)
         .map(|(col, row)| {
             TileRequest::new(scene_idx, series_idx, level_idx, col, row)
                 .with_plane(PlaneSelection::default())
         })
-        .collect()
+        .collect())
 }
 
 fn fill_row_major_coords(coords: &mut Vec<(i64, i64)>, tiles_across: u64, tiles_down: u64) {

@@ -1,6 +1,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::error::io_error;
 use crate::Error;
 
 use super::ValidationOptions;
@@ -24,10 +25,7 @@ pub(super) fn discover_dicom_files(
     input: &Path,
     options: &ValidationOptions,
 ) -> Result<Discovered, Error> {
-    let metadata = std::fs::symlink_metadata(input).map_err(|source| Error::Io {
-        path: input.to_path_buf(),
-        source,
-    })?;
+    let metadata = std::fs::symlink_metadata(input).map_err(io_error(input))?;
     let mut found = Discovered::default();
     if metadata.file_type().is_symlink() {
         return Err(Error::Validation {
@@ -46,12 +44,7 @@ pub(super) fn discover_dicom_files(
         });
     }
     if found.files.len() > options.max_files {
-        return Err(Error::Validation {
-            reason: format!(
-                "DICOM validation found more than max_files={} files",
-                options.max_files
-            ),
-        });
+        return Err(too_many_files(options));
     }
     if found.files.is_empty() {
         return Err(Error::Validation {
@@ -82,20 +75,11 @@ fn collect_dicom_files(
                 ),
             });
         }
-        let entries = std::fs::read_dir(&dir).map_err(|source| Error::Io {
-            path: dir.to_path_buf(),
-            source,
-        })?;
+        let entries = std::fs::read_dir(&dir).map_err(io_error(&dir))?;
         for entry in entries {
-            let entry = entry.map_err(|source| Error::Io {
-                path: dir.clone(),
-                source,
-            })?;
+            let entry = entry.map_err(io_error(&dir))?;
             let path = entry.path();
-            let file_type = entry.file_type().map_err(|source| Error::Io {
-                path: path.clone(),
-                source,
-            })?;
+            let file_type = entry.file_type().map_err(io_error(&path))?;
             if file_type.is_symlink() {
                 return Err(Error::Validation {
                     reason: format!("refusing to traverse symlink {}", path.display()),
@@ -110,17 +94,21 @@ fn collect_dicom_files(
             {
                 found.files.push(path);
                 if found.files.len() > options.max_files {
-                    return Err(Error::Validation {
-                        reason: format!(
-                            "DICOM validation found more than max_files={} files",
-                            options.max_files
-                        ),
-                    });
+                    return Err(too_many_files(options));
                 }
             }
         }
     }
     Ok(())
+}
+
+fn too_many_files(options: &ValidationOptions) -> Error {
+    Error::Validation {
+        reason: format!(
+            "DICOM validation found more than max_files={} files",
+            options.max_files
+        ),
+    }
 }
 
 fn has_dcm_extension(path: &Path) -> bool {
@@ -136,16 +124,10 @@ const PREFIX_END: usize = 132;
 /// File Preamble (PS3.10 7.1): a File-set's files have no extension, since a
 /// File ID component holds no "." (PS3.10 8.5). At most 132 bytes are read.
 fn has_part10_prefix(path: &Path) -> Result<bool, Error> {
-    let file = std::fs::File::open(path).map_err(|source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let file = std::fs::File::open(path).map_err(io_error(path))?;
     let mut prefix = Vec::with_capacity(PREFIX_END);
     file.take(PREFIX_END as u64)
         .read_to_end(&mut prefix)
-        .map_err(|source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        .map_err(io_error(path))?;
     Ok(prefix.len() == PREFIX_END && &prefix[128..] == b"DICM")
 }

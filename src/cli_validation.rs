@@ -58,7 +58,6 @@ pub(crate) fn handle_validate(arguments: crate::cli_args::ValidateArgs) -> Resul
     options.dcmvalidate_iod = dcmvalidate_iod;
     options.command_timeout_secs = command_timeout_secs;
     let report = validate_dicom_path(&path, &options)?;
-    let has_failures = report.has_failures();
     let cli_report = ValidationCliReport {
         schema_version: VALIDATION_REPORT_SCHEMA,
         rule_set_id: rule_set_id(options.profile),
@@ -68,10 +67,14 @@ pub(crate) fn handle_validate(arguments: crate::cli_args::ValidateArgs) -> Resul
     print_cli_output(json, &cli_report, |cli_report| {
         format_validation_summary(cli_report.report)
     })?;
+    fail_if(report.has_failures(), || failure_reason(&report))
+}
+
+/// What a checking command returns once its report is printed: an error
+/// naming what failed, so that the process exits nonzero.
+fn fail_if(has_failures: bool, reason: impl FnOnce() -> String) -> Result<(), Error> {
     if has_failures {
-        Err(Error::Validation {
-            reason: failure_reason(&report),
-        })
+        Err(Error::Validation { reason: reason() })
     } else {
         Ok(())
     }
@@ -111,13 +114,7 @@ pub(crate) fn handle_validate_json(arguments: ValidateJsonArgs) -> Result<(), Er
     print_cli_output(arguments.json, &cli_report, |cli_report| {
         format_json_validation_summary(cli_report.report)
     })?;
-    if report.has_failures() {
-        Err(Error::Validation {
-            reason: failure_reason(&report),
-        })
-    } else {
-        Ok(())
-    }
+    fail_if(report.has_failures(), || failure_reason(&report))
 }
 
 /// Counts, then each check that did not pass, with its message.
@@ -136,10 +133,8 @@ fn format_json_validation_summary(report: &ValidationReport) -> String {
 
 fn append_unpassed(summary: &mut String, checks: &[wsi_dicom::ValidationCheck]) {
     for check in checks {
-        let status = match check.status {
-            ValidationStatus::Failed => "failed",
-            ValidationStatus::Skipped => "skipped",
-            _ => continue,
+        let Some(status) = unpassed_status(check.status) else {
+            continue;
         };
         let path = check
             .path
@@ -150,6 +145,15 @@ fn append_unpassed(summary: &mut String, checks: &[wsi_dicom::ValidationCheck]) 
             "\n  {status} {}{path}: {}",
             check.name, check.message
         ));
+    }
+}
+
+/// `failed` or `skipped`; `None` for a check the summaries do not list.
+fn unpassed_status(status: ValidationStatus) -> Option<&'static str> {
+    match status {
+        ValidationStatus::Failed => Some("failed"),
+        ValidationStatus::Skipped => Some("skipped"),
+        _ => None,
     }
 }
 
@@ -185,17 +189,13 @@ pub(crate) fn handle_dicomweb(arguments: DicomwebArgs) -> Result<(), Error> {
     print_cli_output(arguments.json, &cli_report, |cli_report| {
         format_dicomweb_summary(cli_report.report)
     })?;
-    if report.has_failures() {
-        Err(Error::Validation {
-            reason: format!(
-                "{} DICOMweb check(s) failed; of the retrieved objects, {}",
-                report.failed_checks(),
-                failure_reason(&report.objects)
-            ),
-        })
-    } else {
-        Ok(())
-    }
+    fail_if(report.has_failures(), || {
+        format!(
+            "{} DICOMweb check(s) failed; of the retrieved objects, {}",
+            report.failed_checks(),
+            failure_reason(&report.objects)
+        )
+    })
 }
 
 /// Each DICOMweb check with its status, then the object checks that did not
@@ -243,8 +243,6 @@ pub(crate) fn handle_doctor(
     options.strict = strict;
     options.dcmvalidate_iod = dcmvalidate_iod;
     let report = doctor_dicom_environment(&options);
-    let has_failures = report.has_failures();
-    let failed_tools = report.failed_tools();
     let cli_report = DoctorCliReport {
         schema_version: DOCTOR_REPORT_SCHEMA,
         report: &report,
@@ -252,13 +250,9 @@ pub(crate) fn handle_doctor(
     print_cli_output(json, &cli_report, |cli_report| {
         format_doctor_summary(cli_report.report)
     })?;
-    if has_failures {
-        Err(Error::Validation {
-            reason: format!("{failed_tools} doctor check(s) failed"),
-        })
-    } else {
-        Ok(())
-    }
+    fail_if(report.has_failures(), || {
+        format!("{} doctor check(s) failed", report.failed_tools())
+    })
 }
 
 #[derive(Serialize)]
@@ -413,16 +407,14 @@ pub(crate) fn handle_self_test(arguments: SelfTestArgs) -> Result<(), Error> {
     options.keep_output = arguments.keep_output;
     options.validation = validation;
     let report = run_dicom_self_test(options)?;
-    let has_failures = report.validation_report.has_failures();
-    let failed_checks = report.validation_report.failed_checks();
     print_cli_output(arguments.json, &report, format_self_test_summary)?;
-    if has_failures {
-        Err(Error::Validation {
-            reason: format!("{failed_checks} self-test validation check(s) failed"),
-        })
-    } else {
-        Ok(())
-    }
+    let validation = &report.validation_report;
+    fail_if(validation.has_failures(), || {
+        format!(
+            "{} self-test validation check(s) failed",
+            validation.failed_checks()
+        )
+    })
 }
 
 fn format_validation_summary(report: &ValidationReport) -> String {
@@ -484,10 +476,8 @@ fn append_conventions(summary: &mut String, conventions: &ConventionReport) {
         (None, None) => String::new(),
     };
     for check in &conventions.checks {
-        let status = match check.status {
-            ValidationStatus::Failed => "failed",
-            ValidationStatus::Skipped => "skipped",
-            _ => continue,
+        let Some(status) = unpassed_status(check.status) else {
+            continue;
         };
         summary.push_str(&format!(
             "\n  {status} {}{}: {}",

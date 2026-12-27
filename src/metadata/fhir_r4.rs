@@ -3,11 +3,15 @@ use crate::Error;
 
 pub(super) fn is_supported_json(value: &serde_json::Value) -> bool {
     matches!(
-        value
-            .get("resourceType")
-            .and_then(serde_json::Value::as_str),
+        resource_type(value),
         Some("Bundle" | "Patient" | "Specimen" | "ServiceRequest" | "DiagnosticReport")
     )
+}
+
+fn resource_type(resource: &serde_json::Value) -> Option<&str> {
+    resource
+        .get("resourceType")
+        .and_then(serde_json::Value::as_str)
 }
 
 pub(super) fn map_bundle(value: &serde_json::Value) -> Result<DicomMetadata, Error> {
@@ -33,10 +37,7 @@ pub(super) fn map_bundle(value: &serde_json::Value) -> Result<DicomMetadata, Err
 }
 
 fn fhir_resources(value: &serde_json::Value) -> Result<Vec<&serde_json::Value>, Error> {
-    match value
-        .get("resourceType")
-        .and_then(serde_json::Value::as_str)
-    {
+    match resource_type(value) {
         Some("Bundle") => Ok(value
             .get("entry")
             .and_then(serde_json::Value::as_array)
@@ -59,12 +60,7 @@ fn anchored_diagnostic_report<'a>(
     let reports = resources
         .iter()
         .copied()
-        .filter(|resource| {
-            resource
-                .get("resourceType")
-                .and_then(serde_json::Value::as_str)
-                == Some("DiagnosticReport")
-        })
+        .filter(|resource| resource_type(resource) == Some("DiagnosticReport"))
         .collect::<Vec<_>>();
     match reports.as_slice() {
         [report] => Ok(*report),
@@ -138,21 +134,13 @@ fn resolve_unique_fhir_reference<'a>(
         .iter()
         .copied()
         .filter(|resource| {
-            resource
-                .get("resourceType")
-                .and_then(serde_json::Value::as_str)
-                == Some(expected_type)
+            resource_type(resource) == Some(expected_type)
                 && resource.get("id").and_then(serde_json::Value::as_str) == Some(reference_id)
         })
         .collect::<Vec<_>>();
     let same_type_count = resources
         .iter()
-        .filter(|resource| {
-            resource
-                .get("resourceType")
-                .and_then(serde_json::Value::as_str)
-                == Some(expected_type)
-        })
+        .filter(|resource| resource_type(resource) == Some(expected_type))
         .count();
     if same_type_count > matches.len() {
         return Err(Error::Metadata {

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use super::background_spool::BackgroundPixelDataSpool;
 use super::pixel_data::{checked_frame_len, StreamingPixelDataFrameWriter};
+use crate::error::allocation_error;
 use crate::Error;
 
 pub(crate) trait PixelDataSink {
@@ -37,10 +38,7 @@ impl BufferedPixelDataSink {
                 frame_count,
             )?))
         } else {
-            Ok(Self::Spool(BackgroundPixelDataSpool::create(
-                spool_path,
-                frame_count,
-            )?))
+            Ok(Self::Spool(BackgroundPixelDataSpool::create(spool_path)?))
         }
     }
 }
@@ -87,10 +85,9 @@ impl InMemoryPixelDataSink {
         let mut frames = Vec::new();
         frames
             .try_reserve_exact(frame_count)
-            .map_err(|_| Error::Unsupported {
-                reason: "in-memory PixelData frame index allocation exceeds available memory"
-                    .into(),
-            })?;
+            .map_err(allocation_error(
+                "in-memory PixelData frame index allocation exceeds available memory",
+            ))?;
         Ok(Self { frames })
     }
 }
@@ -101,9 +98,9 @@ impl PixelDataSink for InMemoryPixelDataSink {
         let mut owned = Vec::new();
         owned
             .try_reserve_exact(codestream.len())
-            .map_err(|_| Error::Unsupported {
-                reason: "encoded frame allocation exceeds available memory".into(),
-            })?;
+            .map_err(allocation_error(
+                "encoded frame allocation exceeds available memory",
+            ))?;
         owned.extend_from_slice(codestream);
         self.push_owned_frame(owned)?;
         Ok(())
@@ -111,9 +108,9 @@ impl PixelDataSink for InMemoryPixelDataSink {
 
     fn push_owned_frame(&mut self, codestream: Vec<u8>) -> Result<(), Error> {
         checked_frame_len(codestream.len())?;
-        self.frames.try_reserve(1).map_err(|_| Error::Unsupported {
-            reason: "in-memory PixelData frame index allocation exceeds available memory".into(),
-        })?;
+        self.frames.try_reserve(1).map_err(allocation_error(
+            "in-memory PixelData frame index allocation exceeds available memory",
+        ))?;
         self.frames.push(codestream);
         Ok(())
     }
