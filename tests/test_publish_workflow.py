@@ -212,7 +212,7 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         self.assertIn("SHA256SUMS", evidence)
         self.assertIn("scripts/build-release-evidence.py", evidence)
 
-    def test_required_python_validator_is_installed_before_release_checks(self):
+    def test_required_dicom_tools_are_installed_before_release_checks(self):
         crate = self.job("crate_candidate")
         install = 'dicom-validator==0.8.3'
         self.assertIn(install, crate)
@@ -228,6 +228,17 @@ class ReleaseWorkflowPolicyTests(unittest.TestCase):
         ).group(0)
         self.assertIn(install, external)
         self.assertIn(prepare, external)
+        for job, checkout, check in (
+            (external, "./wsi-dicom/", "cargo test"),
+            (crate, "./", "cargo package --locked"),
+        ):
+            with self.subTest(check=check):
+                for setup in (
+                    f"uses: {checkout}.github/actions/dicom3tools",
+                    "apt-get install -y dcmtk",
+                ):
+                    self.assertIn(setup, job)
+                    self.assertLess(job.index(setup), job.index(check))
 
     def test_attestation_permissions_are_isolated_from_crates_credentials(self):
         attest = self.job("attest")

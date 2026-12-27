@@ -240,11 +240,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
         with:
           toolchain: "1.99.0"
-      - name: Install independent DICOM validators
-        run: >-
-          sudo apt-get update &&
-          sudo apt-get install -y
-          dicom3tools
+      - name: Pinned dicom3tools with HTJ2K support
+        uses: ./.github/actions/dicom3tools
+      - name: Install DCMTK for the File-set fixtures
+        run: sudo apt-get update && sudo apt-get install -y dcmtk
       - name: Install the required Python IOD validator
         timeout-minutes: 5
         run: |
@@ -294,10 +293,11 @@ jobs:
             cat dist/validation/self-test.json
             exit 1
           fi
-          python3 - <<'PY'
+          "${RUNNER_TEMP}/dicom-validator/bin/python" - <<'PY'
           import json
           import shutil
           import subprocess
+          import sys
           from pathlib import Path
 
           packages = subprocess.check_output(
@@ -305,18 +305,21 @@ jobs:
                   "dpkg-query",
                   "-W",
                   "-f=${Package}=${Version}\\n",
-                  "dicom3tools",
+                  "dcmtk",
               ],
               text=True,
           ).splitlines()
           tools = {
               name: shutil.which(name)
-              for name in ("dciodvfy", "dcentvfy", "validate_iods")
+              for name in ("dciodvfy", "dcentvfy", "validate_iods", "dcmmkdir")
           }
           document = {
               "packages": packages,
+              "dicom3tools": subprocess.check_output(
+                  ["dciodvfy", "-version"], stderr=subprocess.STDOUT, text=True
+              ).strip(),
               "python_packages": subprocess.check_output(
-                  ["python3", "-m", "pip", "freeze"], text=True
+                  [sys.executable, "-m", "pip", "freeze"], text=True
               ).splitlines(),
               "tools": tools,
               "wsi_dicom": subprocess.check_output(
