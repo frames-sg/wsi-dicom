@@ -223,7 +223,7 @@ fn dcmsign_signatures_verify_byte_for_byte_and_fail_once_changed() {
                 .args([&fixture, &signed]),
         );
 
-        let object = wsi_dicom_core::open_file(&signed).unwrap();
+        let mut object = wsi_dicom_core::open_file(&signed).unwrap();
         assert!(
             first_signature_stream(&object) == std::fs::read(&dump).unwrap(),
             "{name}: the MAC byte stream differs from the one dcmsign hashed"
@@ -235,14 +235,15 @@ fn dcmsign_signatures_verify_byte_for_byte_and_fail_once_changed() {
             "{name}: {message}"
         );
 
-        // One signed Attribute, inside a signed Sequence, changes.
-        let changed = tmp.path().join(format!("{name}-changed.dcm"));
-        std::fs::copy(&signed, &changed).unwrap();
-        let changed = edited(changed, |object| {
-            first_item(object, tags::SPECIMEN_DESCRIPTION_SEQUENCE, |specimen| {
+        first_item(
+            &mut object,
+            tags::SPECIMEN_DESCRIPTION_SEQUENCE,
+            |specimen| {
                 specimen.put(text(tags::SPECIMEN_IDENTIFIER, Vr::LO, "CHANGED"));
-            });
-        });
+            },
+        );
+        let changed = tmp.path().join(format!("{name}-changed.dcm"));
+        object.write_to_file(&changed).unwrap();
         let (status, message) = rule_result(&changed, DIGITAL_SIGNATURES_RULE);
         assert_eq!(status, ValidationStatus::Failed, "{name}: {message}");
         assert!(message.contains(DOES_NOT_VERIFY), "{name}: {message}");
@@ -332,34 +333,34 @@ fn dcmsign_certified_timestamps_verify_and_fail_for_another_signature() {
         "{message}"
     );
 
-    // The token of another Signature: one bit of its messageImprint differs.
-    let other = edited(signed, |object| {
-        first_item(object, tags::DIGITAL_SIGNATURES_SEQUENCE, |item| {
-            let signature = item
-                .get(tags::SIGNATURE)
-                .unwrap()
-                .to_bytes()
-                .unwrap()
-                .into_owned();
-            let digest = <sha2::Sha256 as sha2::Digest>::digest(&signature);
-            let mut token = item
-                .get(tags::CERTIFIED_TIMESTAMP)
-                .unwrap()
-                .to_bytes()
-                .unwrap()
-                .into_owned();
-            let at = token
-                .windows(digest.len())
-                .position(|window| window == digest.as_slice())
-                .expect("the messageImprint in the token");
-            token[at] ^= 1;
-            item.put(Element::new(
-                tags::CERTIFIED_TIMESTAMP,
-                Vr::OB,
-                PrimitiveValue::from(token),
-            ));
-        });
+    let mut object = wsi_dicom_core::open_file(&signed).unwrap();
+    first_item(&mut object, tags::DIGITAL_SIGNATURES_SEQUENCE, |item| {
+        let signature = item
+            .get(tags::SIGNATURE)
+            .unwrap()
+            .to_bytes()
+            .unwrap()
+            .into_owned();
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(&signature);
+        let mut token = item
+            .get(tags::CERTIFIED_TIMESTAMP)
+            .unwrap()
+            .to_bytes()
+            .unwrap()
+            .into_owned();
+        let at = token
+            .windows(digest.len())
+            .position(|window| window == digest.as_slice())
+            .expect("the messageImprint in the token");
+        token[at] ^= 1;
+        item.put(Element::new(
+            tags::CERTIFIED_TIMESTAMP,
+            Vr::OB,
+            PrimitiveValue::from(token),
+        ));
     });
+    let other = dir.join("other.dcm");
+    object.write_to_file(&other).unwrap();
     let (status, message) = rule_result(&other, DIGITAL_SIGNATURES_RULE);
     assert_eq!(status, ValidationStatus::Failed, "{message}");
     assert!(
