@@ -5,11 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use dicom_core::value::DataSetSequence;
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::mem::InMemElement;
-use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
+use wsi_dicom_core::Sequence;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, FileMetaBuilder};
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
 
 use super::consistency::check_record_class;
 use super::file_id::{defects, resolve, Unresolved};
@@ -217,36 +216,36 @@ fn offset(record: &records::Record, tag: Tag) -> u32 {
         .expect("offset")
 }
 
-fn put(object: &mut InMemDicomObject, tag: Tag, vr: VR, value: &str) {
-    object.put(DataElement::new(tag, vr, PrimitiveValue::from(value)));
+fn put(object: &mut Dataset, tag: Tag, vr: Vr, value: &str) {
+    object.put(Element::new(tag, vr, PrimitiveValue::from(value)));
 }
 
 fn write_instance(path: &Path, instance: &Instance, transfer_syntax: &str) {
-    let mut object = InMemDicomObject::new_empty();
+    let mut object = Dataset::new();
     if !instance.character_set.is_empty() {
         put(
             &mut object,
             tags::SPECIFIC_CHARACTER_SET,
-            VR::CS,
+            Vr::CS,
             instance.character_set,
         );
     }
     for (tag, vr, value) in [
-        (tags::SOP_CLASS_UID, VR::UI, instance.sop_class),
-        (tags::SOP_INSTANCE_UID, VR::UI, instance.sop_instance),
-        (tags::PATIENT_NAME, VR::PN, instance.patient_name),
-        (tags::PATIENT_ID, VR::LO, instance.patient_id),
-        (tags::STUDY_DATE, VR::DA, "20260101"),
-        (tags::STUDY_TIME, VR::TM, "120000"),
-        (tags::STUDY_ID, VR::SH, "1"),
-        (tags::ACCESSION_NUMBER, VR::SH, "A1"),
-        (tags::STUDY_INSTANCE_UID, VR::UI, instance.study),
-        (tags::SERIES_INSTANCE_UID, VR::UI, instance.series),
-        (tags::MODALITY, VR::CS, instance.modality),
-        (tags::SERIES_NUMBER, VR::IS, "1"),
-        (tags::INSTANCE_NUMBER, VR::IS, instance.instance_number),
-        (tags::CONVERSION_TYPE, VR::CS, "WSD"),
-        (tags::PHOTOMETRIC_INTERPRETATION, VR::CS, "MONOCHROME2"),
+        (tags::SOP_CLASS_UID, Vr::UI, instance.sop_class),
+        (tags::SOP_INSTANCE_UID, Vr::UI, instance.sop_instance),
+        (tags::PATIENT_NAME, Vr::PN, instance.patient_name),
+        (tags::PATIENT_ID, Vr::LO, instance.patient_id),
+        (tags::STUDY_DATE, Vr::DA, "20260101"),
+        (tags::STUDY_TIME, Vr::TM, "120000"),
+        (tags::STUDY_ID, Vr::SH, "1"),
+        (tags::ACCESSION_NUMBER, Vr::SH, "A1"),
+        (tags::STUDY_INSTANCE_UID, Vr::UI, instance.study),
+        (tags::SERIES_INSTANCE_UID, Vr::UI, instance.series),
+        (tags::MODALITY, Vr::CS, instance.modality),
+        (tags::SERIES_NUMBER, Vr::IS, "1"),
+        (tags::INSTANCE_NUMBER, Vr::IS, instance.instance_number),
+        (tags::CONVERSION_TYPE, Vr::CS, "WSD"),
+        (tags::PHOTOMETRIC_INTERPRETATION, Vr::CS, "MONOCHROME2"),
     ] {
         put(&mut object, tag, vr, value);
     }
@@ -259,16 +258,16 @@ fn write_instance(path: &Path, instance: &Instance, transfer_syntax: &str) {
         (tags::HIGH_BIT, 7),
         (tags::PIXEL_REPRESENTATION, 0),
     ] {
-        object.put(DataElement::new(tag, VR::US, PrimitiveValue::from(value)));
+        object.put(Element::new(tag, Vr::US, PrimitiveValue::from(value)));
     }
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::PIXEL_DATA,
-        VR::OB,
-        PrimitiveValue::U8(vec![0, 64, 128, 255].into()),
+        Vr::OB,
+        PrimitiveValue::U8(vec![0, 64, 128, 255]),
     ));
     object
         .with_meta(
-            FileMetaTableBuilder::new()
+            FileMetaBuilder::new()
                 .media_storage_sop_class_uid(instance.sop_class)
                 .media_storage_sop_instance_uid(instance.sop_instance)
                 .transfer_syntax(transfer_syntax),
@@ -825,8 +824,6 @@ fn record_text_decodes_under_its_own_character_set_or_the_dicomdirs() {
         })
         .collect();
     assert_eq!(ids, ["PAT\u{fc}"; 3]);
-    // dicom-object reads each record under the same character set, the
-    // second record's not lasting past it.
     let parsed = super::content::parse_records(&bytes, &directory.records).expect("records");
     let ids: Vec<String> = parsed
         .iter()
@@ -999,7 +996,7 @@ fn a_blank_file_set_uid_fails() {
 /// A Directory with the Directory Information Module and `records`.
 fn synthetic(records: Vec<records::Record>, first: u32, last: u32) -> records::Directory {
     let ul = |value: u32| records::Value {
-        vr: VR::UL,
+        vr: Vr::UL,
         bytes: value.to_le_bytes().to_vec(),
         decoded: None,
         items: 0,
@@ -1015,7 +1012,7 @@ fn synthetic(records: Vec<records::Record>, first: u32, last: u32) -> records::D
     directory.data_set.insert(
         Tag(0x0004, 0x1212),
         records::Value {
-            vr: VR::US,
+            vr: Vr::US,
             bytes: vec![0, 0],
             decoded: None,
             items: 0,
@@ -1037,7 +1034,7 @@ fn record_of_type(offset: u64, record_type: &str) -> records::Record {
     record.elements.insert(
         Tag(0x0004, 0x1430),
         records::Value {
-            vr: VR::CS,
+            vr: Vr::CS,
             bytes: text,
             decoded: None,
             items: 0,
@@ -1048,7 +1045,7 @@ fn record_of_type(offset: u64, record_type: &str) -> records::Record {
         record.elements.insert(
             tag,
             records::Value {
-                vr: VR::UL,
+                vr: Vr::UL,
                 bytes: vec![0; 4],
                 decoded: None,
                 items: 0,
@@ -1085,7 +1082,7 @@ fn a_next_offset_past_the_last_record_fails() {
     patient.elements.insert(
         NEXT_RECORD,
         records::Value {
-            vr: VR::UL,
+            vr: Vr::UL,
             bytes: 9_999u32.to_le_bytes().to_vec(),
             decoded: None,
             items: 0,
@@ -1234,7 +1231,7 @@ fn dcmmkdir_icon_images_pass_and_broken_ones_fail() {
 
 fn us(value: u16) -> records::Value {
     records::Value {
-        vr: VR::US,
+        vr: Vr::US,
         bytes: value.to_le_bytes().to_vec(),
         decoded: None,
         items: 0,
@@ -1242,7 +1239,7 @@ fn us(value: u16) -> records::Value {
     }
 }
 
-fn text(vr: VR, value: &str) -> records::Value {
+fn text(vr: Vr, value: &str) -> records::Value {
     records::Value {
         vr,
         bytes: value.as_bytes().to_vec(),
@@ -1261,7 +1258,7 @@ fn icon_messages(
     icon.insert(tags::SAMPLES_PER_PIXEL, us(1));
     icon.insert(
         tags::PHOTOMETRIC_INTERPRETATION,
-        text(VR::CS, "MONOCHROME2 "),
+        text(Vr::CS, "MONOCHROME2 "),
     );
     icon.insert(tags::ROWS, us(8));
     icon.insert(tags::COLUMNS, us(8));
@@ -1274,7 +1271,7 @@ fn icon_messages(
     record.elements.insert(
         super::records::ICON_IMAGE_SEQUENCE,
         records::Value {
-            vr: VR::SQ,
+            vr: Vr::SQ,
             bytes: Vec::new(),
             decoded: None,
             items: 1,
@@ -1292,7 +1289,7 @@ fn icon_messages(
 fn icon_images_follow_f_7() {
     assert!(icon_messages(|_| {}).ends_with("conformant"));
     assert!(icon_messages(|icon| {
-        icon.insert(tags::PIXEL_ASPECT_RATIO, text(VR::IS, "1\\1 "));
+        icon.insert(tags::PIXEL_ASPECT_RATIO, text(Vr::IS, "1\\1 "));
     })
     .ends_with("conformant"));
     for (edit, needle) in [
@@ -1304,7 +1301,7 @@ fn icon_images_follow_f_7() {
         ),
         (
             |icon| {
-                icon.insert(tags::PHOTOMETRIC_INTERPRETATION, text(VR::CS, "RGB "));
+                icon.insert(tags::PHOTOMETRIC_INTERPRETATION, text(Vr::CS, "RGB "));
             },
             "only monochrome and palette color images",
         ),
@@ -1341,7 +1338,7 @@ fn icon_images_follow_f_7() {
         ),
         (
             |icon| {
-                icon.insert(tags::PIXEL_ASPECT_RATIO, text(VR::IS, "2\\1 "));
+                icon.insert(tags::PIXEL_ASPECT_RATIO, text(Vr::IS, "2\\1 "));
             },
             "Pixel Aspect Ratio (0028,0034) \"2\\\\1\", but shall have a Value of 1:1",
         ),
@@ -1349,7 +1346,7 @@ fn icon_images_follow_f_7() {
             |icon| {
                 icon.insert(
                     tags::PHOTOMETRIC_INTERPRETATION,
-                    text(VR::CS, "PALETTE COLOR "),
+                    text(Vr::CS, "PALETTE COLOR "),
                 );
                 icon.insert(tags::BITS_ALLOCATED, us(1));
                 icon.insert(tags::BITS_STORED, us(1));
@@ -1415,7 +1412,7 @@ fn private_records_follow_f_2_and_f_3() {
     patient.elements.insert(
         LOWER_ENTITY,
         records::Value {
-            vr: VR::UL,
+            vr: Vr::UL,
             bytes: 500u32.to_le_bytes().to_vec(),
             decoded: None,
             items: 0,
@@ -1473,15 +1470,15 @@ fn directory_records_list_each_record_with_its_ancestry_and_file() {
 }
 
 /// The HAS CONCEPT MOD Content Item naming the language `code` (TID 1204).
-fn language(code: &str, meaning: &str) -> InMemDicomObject {
-    let mut item = InMemDicomObject::new_empty();
+fn language(code: &str, meaning: &str) -> Dataset {
+    let mut item = Dataset::new();
     put(
         &mut item,
         tags::RELATIONSHIP_TYPE,
-        VR::CS,
+        Vr::CS,
         "HAS CONCEPT MOD",
     );
-    put(&mut item, tags::VALUE_TYPE, VR::CS, "CODE");
+    put(&mut item, tags::VALUE_TYPE, Vr::CS, "CODE");
     item.put(code_sequence(
         tags::CONCEPT_NAME_CODE_SEQUENCE,
         "121049",
@@ -1497,45 +1494,45 @@ fn language(code: &str, meaning: &str) -> InMemDicomObject {
     item
 }
 
-fn code_sequence(tag: Tag, value: &str, scheme: &str, meaning: &str) -> InMemElement {
-    let mut code = InMemDicomObject::new_empty();
-    put(&mut code, tags::CODE_VALUE, VR::SH, value);
-    put(&mut code, tags::CODING_SCHEME_DESIGNATOR, VR::SH, scheme);
-    put(&mut code, tags::CODE_MEANING, VR::LO, meaning);
-    DataElement::new(tag, VR::SQ, DataSetSequence::from(vec![code]))
+fn code_sequence(tag: Tag, value: &str, scheme: &str, meaning: &str) -> Element {
+    let mut code = Dataset::new();
+    put(&mut code, tags::CODE_VALUE, Vr::SH, value);
+    put(&mut code, tags::CODING_SCHEME_DESIGNATOR, Vr::SH, scheme);
+    put(&mut code, tags::CODE_MEANING, Vr::LO, meaning);
+    Element::new(tag, Vr::SQ, Sequence::from(vec![code]))
 }
 
 const SR_INSTANCE: &str = "1.2.826.0.1.3680043.10.999.73.3";
 
 /// A Comprehensive SR document in the fixture's Study whose root holds
 /// `modifiers` and one CONTAINS TEXT Content Item.
-fn write_sr(path: &Path, modifiers: Vec<InMemDicomObject>) {
+fn write_sr(path: &Path, modifiers: Vec<Dataset>) {
     const COMPREHENSIVE_SR: &str = "1.2.840.10008.5.1.4.1.1.88.33";
-    let mut object = InMemDicomObject::new_empty();
+    let mut object = Dataset::new();
     for (tag, vr, value) in [
-        (tags::SOP_CLASS_UID, VR::UI, COMPREHENSIVE_SR),
-        (tags::SOP_INSTANCE_UID, VR::UI, SR_INSTANCE),
-        (tags::PATIENT_NAME, VR::PN, "FILE^SET"),
-        (tags::PATIENT_ID, VR::LO, "PAT1"),
-        (tags::STUDY_DATE, VR::DA, "20260101"),
-        (tags::STUDY_TIME, VR::TM, "120000"),
-        (tags::STUDY_ID, VR::SH, "1"),
-        (tags::ACCESSION_NUMBER, VR::SH, "A1"),
-        (tags::STUDY_INSTANCE_UID, VR::UI, STUDY_UID),
+        (tags::SOP_CLASS_UID, Vr::UI, COMPREHENSIVE_SR),
+        (tags::SOP_INSTANCE_UID, Vr::UI, SR_INSTANCE),
+        (tags::PATIENT_NAME, Vr::PN, "FILE^SET"),
+        (tags::PATIENT_ID, Vr::LO, "PAT1"),
+        (tags::STUDY_DATE, Vr::DA, "20260101"),
+        (tags::STUDY_TIME, Vr::TM, "120000"),
+        (tags::STUDY_ID, Vr::SH, "1"),
+        (tags::ACCESSION_NUMBER, Vr::SH, "A1"),
+        (tags::STUDY_INSTANCE_UID, Vr::UI, STUDY_UID),
         (
             tags::SERIES_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.73.2",
         ),
-        (tags::MODALITY, VR::CS, "SR"),
-        (tags::SERIES_NUMBER, VR::IS, "2"),
-        (tags::INSTANCE_NUMBER, VR::IS, "1"),
-        (tags::COMPLETION_FLAG, VR::CS, "COMPLETE"),
-        (tags::VERIFICATION_FLAG, VR::CS, "UNVERIFIED"),
-        (tags::CONTENT_DATE, VR::DA, "20260101"),
-        (tags::CONTENT_TIME, VR::TM, "120000"),
-        (tags::VALUE_TYPE, VR::CS, "CONTAINER"),
-        (tags::CONTINUITY_OF_CONTENT, VR::CS, "SEPARATE"),
+        (tags::MODALITY, Vr::CS, "SR"),
+        (tags::SERIES_NUMBER, Vr::IS, "2"),
+        (tags::INSTANCE_NUMBER, Vr::IS, "1"),
+        (tags::COMPLETION_FLAG, Vr::CS, "COMPLETE"),
+        (tags::VERIFICATION_FLAG, Vr::CS, "UNVERIFIED"),
+        (tags::CONTENT_DATE, Vr::DA, "20260101"),
+        (tags::CONTENT_TIME, Vr::TM, "120000"),
+        (tags::VALUE_TYPE, Vr::CS, "CONTAINER"),
+        (tags::CONTINUITY_OF_CONTENT, Vr::CS, "SEPARATE"),
     ] {
         put(&mut object, tag, vr, value);
     }
@@ -1545,26 +1542,26 @@ fn write_sr(path: &Path, modifiers: Vec<InMemDicomObject>) {
         "DCM",
         "Imaging Measurement Report",
     ));
-    let mut text = InMemDicomObject::new_empty();
-    put(&mut text, tags::RELATIONSHIP_TYPE, VR::CS, "CONTAINS");
-    put(&mut text, tags::VALUE_TYPE, VR::CS, "TEXT");
+    let mut text = Dataset::new();
+    put(&mut text, tags::RELATIONSHIP_TYPE, Vr::CS, "CONTAINS");
+    put(&mut text, tags::VALUE_TYPE, Vr::CS, "TEXT");
     text.put(code_sequence(
         tags::CONCEPT_NAME_CODE_SEQUENCE,
         "121071",
         "DCM",
         "Finding",
     ));
-    put(&mut text, tags::TEXT_VALUE, VR::UT, "none");
+    put(&mut text, tags::TEXT_VALUE, Vr::UT, "none");
     let mut items = modifiers;
     items.push(text);
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::CONTENT_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(items),
+        Vr::SQ,
+        Sequence::from(items),
     ));
     object
         .with_meta(
-            FileMetaTableBuilder::new()
+            FileMetaBuilder::new()
                 .media_storage_sop_class_uid(COMPREHENSIVE_SR)
                 .media_storage_sop_instance_uid(SR_INSTANCE)
                 .transfer_syntax(uids::EXPLICIT_VR_LITTLE_ENDIAN),
@@ -1626,15 +1623,15 @@ fn a_key_object_doc_record_holds_only_the_root_concept_modifiers() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("KO1");
     write_sr(&path, Vec::new());
-    let document = dicom_object::OpenFileOptions::new()
+    let document = wsi_dicom_core::OpenFileOptions::new()
         .open_file(&path)
         .unwrap();
     let record = record_of_type(756, "KEY OBJECT DOC");
-    let mut parsed = InMemDicomObject::new_empty();
-    parsed.put(DataElement::new(
+    let mut parsed = Dataset::new();
+    parsed.put(Element::new(
         tags::CONTENT_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![language("eng", "English")]),
+        Vr::SQ,
+        Sequence::from(vec![language("eng", "English")]),
     ));
     let mut family = Family::default();
     super::content::check_content_sequence(&record, &parsed, &path, &document, &mut family);
@@ -1649,37 +1646,37 @@ fn a_key_object_doc_record_holds_only_the_root_concept_modifiers() {
 }
 
 /// A HAS CONCEPT MOD TEXT Content Item holding `text`.
-fn text_modifier(text: &str) -> InMemDicomObject {
-    let mut item = InMemDicomObject::new_empty();
+fn text_modifier(text: &str) -> Dataset {
+    let mut item = Dataset::new();
     put(
         &mut item,
         tags::RELATIONSHIP_TYPE,
-        VR::CS,
+        Vr::CS,
         "HAS CONCEPT MOD",
     );
-    put(&mut item, tags::VALUE_TYPE, VR::CS, "TEXT");
+    put(&mut item, tags::VALUE_TYPE, Vr::CS, "TEXT");
     item.put(code_sequence(
         tags::CONCEPT_NAME_CODE_SEQUENCE,
         "121106",
         "DCM",
         "Comment",
     ));
-    put(&mut item, tags::TEXT_VALUE, VR::UT, text);
+    put(&mut item, tags::TEXT_VALUE, Vr::UT, text);
     item
 }
 
 #[test]
 fn record_content_items_follow_the_structured_report_rules() {
-    let content = |items: Vec<InMemDicomObject>| {
-        let mut parsed = InMemDicomObject::new_empty();
-        parsed.put(DataElement::new(
+    let content = |items: Vec<Dataset>| {
+        let mut parsed = Dataset::new();
+        parsed.put(Element::new(
             tags::CONTENT_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(items),
+            Vr::SQ,
+            Sequence::from(items),
         ));
         parsed
     };
-    let messages = |parsed: InMemDicomObject| {
+    let messages = |parsed: Dataset| {
         let mut family = Family::default();
         super::content::check_content_items(
             &[record_of_type(756, "SR DOCUMENT")],

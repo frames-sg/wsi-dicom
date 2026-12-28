@@ -46,7 +46,7 @@ fn associated_images_export_as_label_overview_and_thumbnail_instances() {
         ]
     );
     assert!(report.skipped_associated_images.is_empty());
-    let level_zero = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let level_zero = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     for (flavor, name, image_type, shows_label, has_frame_of_reference) in [
         (
             ImageFlavor::Label,
@@ -73,7 +73,7 @@ fn associated_images_export_as_label_overview_and_thumbnail_instances() {
         let instance = instance(&report, flavor);
         assert_eq!(instance.associated_image.as_deref(), Some(name));
         assert_eq!(instance.frame_count, 1);
-        let object = dicom_object::open_file(&instance.path).unwrap();
+        let object = wsi_dicom_core::open_file(&instance.path).unwrap();
         assert_eq!(text(&object, tags::IMAGE_TYPE), image_type);
         assert_eq!(text(&object, tags::NUMBER_OF_FRAMES), "1");
         assert_eq!(text(&object, tags::SPECIMEN_LABEL_IN_IMAGE), shows_label);
@@ -94,17 +94,18 @@ fn associated_images_export_as_label_overview_and_thumbnail_instances() {
             text(&level_zero, tags::SERIES_INSTANCE_UID)
         );
         assert_eq!(
-            object.meta().transfer_syntax.trim_end_matches('\0'),
+            object.meta().transfer_syntax_uid.trim_end_matches('\0'),
             TransferSyntax::Htj2kLosslessRpcl.uid()
         );
     }
 
-    let label = dicom_object::open_file(&instance(&report, ImageFlavor::Label).path).unwrap();
+    let label = wsi_dicom_core::open_file(&instance(&report, ImageFlavor::Label).path).unwrap();
     assert_eq!(text(&label, tags::BARCODE_VALUE), "");
     assert_eq!(text(&label, tags::LABEL_TEXT), "");
     assert_eq!(text(&label, tags::LOSSY_IMAGE_COMPRESSION), "00");
 
-    let overview = dicom_object::open_file(&instance(&report, ImageFlavor::Overview).path).unwrap();
+    let overview =
+        wsi_dicom_core::open_file(&instance(&report, ImageFlavor::Overview).path).unwrap();
     assert!(overview.element(tags::BARCODE_VALUE).is_err());
     assert_eq!(text(&overview, tags::LOSSY_IMAGE_COMPRESSION), "01");
     assert_eq!(
@@ -113,7 +114,7 @@ fn associated_images_export_as_label_overview_and_thumbnail_instances() {
     );
 
     let thumbnail =
-        dicom_object::open_file(&instance(&report, ImageFlavor::Thumbnail).path).unwrap();
+        wsi_dicom_core::open_file(&instance(&report, ImageFlavor::Thumbnail).path).unwrap();
     assert_eq!(text(&thumbnail, tags::LOSSY_IMAGE_COMPRESSION), "00");
     let source_images = thumbnail
         .element(tags::SOURCE_IMAGE_SEQUENCE)
@@ -159,7 +160,12 @@ fn associated_images_read_back_through_wsi_rs_with_identical_pixels() {
         .cloned()
         .collect::<Vec<_>>();
     names.sort();
-    assert_eq!(names, ["label", "macro", "thumbnail"]);
+    assert_eq!(
+        names,
+        ["label", "macro", "thumbnail"],
+        "output properties: {:?}",
+        output.dataset().properties
+    );
     for name in names {
         let written = output.read_associated(&name).unwrap();
         let original = source.read_associated(&name).unwrap();
@@ -242,7 +248,7 @@ fn lossy_requests_encode_associated_images_losslessly_unless_any() {
         overview.transfer_syntax_uid,
         TransferSyntax::JpegLosslessSv1.uid()
     );
-    let object = dicom_object::open_file(&overview.path).unwrap();
+    let object = wsi_dicom_core::open_file(&overview.path).unwrap();
     assert_eq!(
         text(&object, tags::LOSSY_IMAGE_COMPRESSION_METHOD),
         "ISO_10918_1"
@@ -268,7 +274,7 @@ fn lossy_requests_encode_associated_images_losslessly_unless_any() {
         overview.transfer_syntax_uid,
         TransferSyntax::JpegBaseline8Bit.uid()
     );
-    let object = dicom_object::open_file(&overview.path).unwrap();
+    let object = wsi_dicom_core::open_file(&overview.path).unwrap();
     assert_eq!(
         text(&object, tags::PHOTOMETRIC_INTERPRETATION),
         "YBR_FULL_422"
@@ -288,10 +294,10 @@ fn dicom_associated_image_preserves_its_own_declared_lossy_history() {
     let thumbnail = source_dir.join("thumbnail.dcm");
     write_source_dicom_with_dimensions(&volume, "1.2.826.0.1.3680043.10.999.911", 4, 4);
     write_source_dicom_with_dimensions(&thumbnail, "1.2.826.0.1.3680043.10.999.912", 2, 2);
-    let mut source_thumbnail = dicom_object::open_file(&thumbnail).unwrap();
-    source_thumbnail.put(dicom_core::DataElement::new(
+    let mut source_thumbnail = wsi_dicom_core::open_file(&thumbnail).unwrap();
+    source_thumbnail.put(wsi_dicom_core::Element::new(
         tags::IMAGE_TYPE,
-        VR::CS,
+        Vr::CS,
         "DERIVED\\PRIMARY\\THUMBNAIL\\RESAMPLED",
     ));
     declare_lossy_history_for_test(&mut source_thumbnail, "ISO_10918_1", "6.25");
@@ -312,7 +318,8 @@ fn dicom_associated_image_preserves_its_own_declared_lossy_history() {
     })
     .unwrap();
 
-    let output = dicom_object::open_file(&instance(&report, ImageFlavor::Thumbnail).path).unwrap();
+    let output =
+        wsi_dicom_core::open_file(&instance(&report, ImageFlavor::Thumbnail).path).unwrap();
     assert_eq!(text(&output, tags::LOSSY_IMAGE_COMPRESSION), "01");
     assert_eq!(
         text(&output, tags::LOSSY_IMAGE_COMPRESSION_METHOD),

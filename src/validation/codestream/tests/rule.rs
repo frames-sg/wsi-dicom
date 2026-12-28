@@ -3,11 +3,10 @@
 
 use std::path::Path;
 
-use dicom_core::value::{DataSetSequence, PixelFragmentSequence};
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::{Dataset, DicomFile, FileMetaBuilder};
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
+use wsi_dicom_core::{PixelSequence, Sequence};
 
 use super::super::run_codestream_check;
 use super::{assert_conformant, assert_violation, insert};
@@ -17,16 +16,16 @@ const VL_WSI: &str = "1.2.840.10008.5.1.4.1.1.77.1.6";
 const BASELINE: &str = "1.2.840.10008.1.2.4.50";
 const J2K_LOSSLESS: &str = "1.2.840.10008.1.2.4.90";
 
-fn unsigned(tag: Tag, value: u16) -> InMemElement {
-    DataElement::new(tag, VR::US, PrimitiveValue::from(value))
+fn unsigned(tag: Tag, value: u16) -> Element {
+    Element::new(tag, Vr::US, PrimitiveValue::from(value))
 }
 
-fn text(tag: Tag, vr: VR, value: &str) -> InMemElement {
-    DataElement::new(tag, vr, PrimitiveValue::from(value))
+fn text(tag: Tag, vr: Vr, value: &str) -> Element {
+    Element::new(tag, vr, PrimitiveValue::from(value))
 }
 
-fn sequence(tag: Tag, items: Vec<InMemDicomObject>) -> InMemElement {
-    DataElement::new(tag, VR::SQ, DataSetSequence::from(items))
+fn sequence(tag: Tag, items: Vec<Dataset>) -> Element {
+    Element::new(tag, Vr::SQ, Sequence::from(items))
 }
 
 /// A VL WSI Data Set whose Pixel Data holds `frames`, one Fragment each.
@@ -35,10 +34,10 @@ pub(super) fn image(
     samples: u16,
     photometric: &str,
     frames: Vec<Vec<u8>>,
-) -> InMemDicomObject {
+) -> Dataset {
     let count = frames.len().to_string();
-    InMemDicomObject::from_element_iter([
-        text(tags::SOP_CLASS_UID, VR::UI, VL_WSI),
+    Dataset::from_element_iter([
+        text(tags::SOP_CLASS_UID, Vr::UI, VL_WSI),
         unsigned(tags::ROWS, rows),
         unsigned(tags::COLUMNS, columns),
         unsigned(tags::SAMPLES_PER_PIXEL, samples),
@@ -46,20 +45,20 @@ pub(super) fn image(
         unsigned(tags::BITS_STORED, 8),
         unsigned(tags::HIGH_BIT, 7),
         unsigned(tags::PIXEL_REPRESENTATION, 0),
-        text(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, photometric),
-        text(tags::NUMBER_OF_FRAMES, VR::IS, &count),
-        DataElement::new(
+        text(tags::PHOTOMETRIC_INTERPRETATION, Vr::CS, photometric),
+        text(tags::NUMBER_OF_FRAMES, Vr::IS, &count),
+        Element::new(
             tags::PIXEL_DATA,
-            VR::OB,
-            PixelFragmentSequence::new_fragments(frames),
+            Vr::OB,
+            PixelSequence::new_fragments(frames),
         ),
     ])
 }
 
-fn file(data_set: InMemDicomObject, syntax: &str) -> DefaultDicomObject {
+fn file(data_set: Dataset, syntax: &str) -> DicomFile {
     data_set
         .with_meta(
-            FileMetaTableBuilder::new()
+            FileMetaBuilder::new()
                 .media_storage_sop_class_uid(VL_WSI)
                 .media_storage_sop_instance_uid("1.2.826.0.1.3680043.10.999.700")
                 .transfer_syntax(syntax),
@@ -67,7 +66,7 @@ fn file(data_set: InMemDicomObject, syntax: &str) -> DefaultDicomObject {
         .expect("file meta")
 }
 
-fn check(object: &DefaultDicomObject) -> ValidationCheck {
+fn check(object: &DicomFile) -> ValidationCheck {
     run_codestream_check(Path::new("object.dcm"), object, 1 << 20)
 }
 
@@ -106,23 +105,23 @@ fn profile(seed: u8) -> Vec<u8> {
 }
 
 /// An Optical Path Sequence Item; its ICC Profile padded to even length.
-fn optical_path(identifier: &str, profile: &[u8]) -> InMemDicomObject {
+fn optical_path(identifier: &str, profile: &[u8]) -> Dataset {
     let mut padded = profile.to_vec();
     if padded.len() % 2 == 1 {
         padded.push(0);
     }
-    InMemDicomObject::from_element_iter([
-        text(tags::OPTICAL_PATH_IDENTIFIER, VR::SH, identifier),
-        DataElement::new(tags::ICC_PROFILE, VR::OB, PrimitiveValue::from(padded)),
+    Dataset::from_element_iter([
+        text(tags::OPTICAL_PATH_IDENTIFIER, Vr::SH, identifier),
+        Element::new(tags::ICC_PROFILE, Vr::OB, PrimitiveValue::from(padded)),
     ])
 }
 
-fn identifying(identifier: &str) -> InMemDicomObject {
-    InMemDicomObject::from_element_iter([sequence(
+fn identifying(identifier: &str) -> Dataset {
+    Dataset::from_element_iter([sequence(
         tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE,
-        vec![InMemDicomObject::from_element_iter([text(
+        vec![Dataset::from_element_iter([text(
             tags::OPTICAL_PATH_IDENTIFIER,
-            VR::SH,
+            Vr::SH,
             identifier,
         )])],
     )])
@@ -176,15 +175,15 @@ fn transfer_syntaxes_without_a_known_codestream_pass_with_nothing_to_check() {
 #[test]
 fn frames_that_cannot_be_delimited_are_reported() {
     let mut data_set = image((8, 16), 1, "MONOCHROME2", vec![grey_jpeg(); 3]);
-    data_set.put(text(tags::NUMBER_OF_FRAMES, VR::IS, "2"));
+    data_set.put(text(tags::NUMBER_OF_FRAMES, Vr::IS, "2"));
     assert_violation(
         &check(&file(data_set, BASELINE)),
         "Pixel Data Frames cannot be delimited, so no codestream was checked: cannot map 3 Pixel Data fragments to 2 frames without an offset table (PS3.5 2026e A.4)",
     );
     let mut native = image((8, 16), 1, "MONOCHROME2", vec![]);
-    native.put(DataElement::new(
+    native.put(Element::new(
         tags::PIXEL_DATA,
-        VR::OB,
+        Vr::OB,
         PrimitiveValue::from(vec![0u8; 128]),
     ));
     assert_violation(
@@ -264,17 +263,17 @@ fn each_frame_is_compared_with_the_icc_profile_of_its_optical_path() {
         data_set.put(paths());
         data_set.put(text(
             tags::DIMENSION_ORGANIZATION_TYPE,
-            VR::CS,
+            Vr::CS,
             "TILED_FULL",
         ));
-        data_set.put(DataElement::new(
+        data_set.put(Element::new(
             tags::TOTAL_PIXEL_MATRIX_COLUMNS,
-            VR::UL,
+            Vr::UL,
             PrimitiveValue::from(16u32),
         ));
-        data_set.put(DataElement::new(
+        data_set.put(Element::new(
             tags::TOTAL_PIXEL_MATRIX_ROWS,
-            VR::UL,
+            Vr::UL,
             PrimitiveValue::from(8u32),
         ));
         check(&file(data_set, BASELINE))

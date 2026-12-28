@@ -6,11 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
-use dicom_core::value::{DataSetSequence, PixelFragmentSequence};
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject};
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile, FileMetaBuilder};
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
+use wsi_dicom_core::{PixelSequence, Sequence};
 
 use super::frames::{self, Format};
 
@@ -285,8 +284,8 @@ impl Wsi {
             .collect()
     }
 
-    pub(super) fn object(&self, study: &Study) -> DefaultDicomObject {
-        let mut object = InMemDicomObject::new_empty();
+    pub(super) fn object(&self, study: &Study) -> DicomFile {
+        let mut object = Dataset::new();
         self.identification(&mut object, study);
         self.patient_study_series(&mut object, study);
         self.equipment(&mut object);
@@ -297,7 +296,7 @@ impl Wsi {
         self.dimensions(&mut object, study);
         self.functional_groups(&mut object);
         self.pixel_data(&mut object);
-        let meta = FileMetaTableBuilder::new()
+        let meta = FileMetaBuilder::new()
             .media_storage_sop_class_uid(crate::VL_WSI_SOP_CLASS_UID)
             .media_storage_sop_instance_uid(self.sop_instance_uid(study))
             .transfer_syntax(self.syntax);
@@ -309,7 +308,7 @@ impl Wsi {
         write(self.object(study), dir, name)
     }
 
-    fn identification(&self, object: &mut InMemDicomObject, study: &Study) {
+    fn identification(&self, object: &mut Dataset, study: &Study) {
         let value_1 = if self.resampled_from.is_some() {
             "DERIVED"
         } else {
@@ -323,29 +322,29 @@ impl Wsi {
         put(
             object,
             tags::IMAGE_TYPE,
-            VR::CS,
+            Vr::CS,
             &format!("{value_1}\\PRIMARY\\{}\\{value_4}", self.flavor.term()),
         );
         put(
             object,
             tags::SOP_CLASS_UID,
-            VR::UI,
+            Vr::UI,
             crate::VL_WSI_SOP_CLASS_UID,
         );
         put(
             object,
             tags::SOP_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             &self.sop_instance_uid(study),
         );
         put(
             object,
             tags::INSTANCE_NUMBER,
-            VR::IS,
+            Vr::IS,
             &self.instance.to_string(),
         );
         if self.pyramid && self.flavor.registered() {
-            put(object, tags::PYRAMID_UID, VR::UI, &study.pyramid);
+            put(object, tags::PYRAMID_UID, Vr::UI, &study.pyramid);
         }
         if let Some(source) = &self.resampled_from {
             let reference = referenced_instance(source);
@@ -353,7 +352,7 @@ impl Wsi {
             object.put(sq(
                 tags::REFERENCED_SERIES_SEQUENCE,
                 vec![item(vec![
-                    text(tags::SERIES_INSTANCE_UID, VR::UI, &study.series),
+                    text(tags::SERIES_INSTANCE_UID, Vr::UI, &study.series),
                     sq(tags::REFERENCED_INSTANCE_SEQUENCE, vec![reference]),
                 ])],
             ));
@@ -362,13 +361,13 @@ impl Wsi {
             put(
                 object,
                 tags::CONCATENATION_UID,
-                VR::UI,
+                Vr::UI,
                 &study.concatenation,
             );
             put(
                 object,
                 tags::SOP_INSTANCE_UID_OF_CONCATENATION_SOURCE,
-                VR::UI,
+                Vr::UI,
                 &concatenation.source,
             );
             object.put(unsigned(
@@ -386,21 +385,21 @@ impl Wsi {
         }
     }
 
-    fn patient_study_series(&self, object: &mut InMemDicomObject, study: &Study) {
+    fn patient_study_series(&self, object: &mut Dataset, study: &Study) {
         for (tag, vr, value) in [
-            (tags::PATIENT_NAME, VR::PN, "FIXTURE^SLIDE"),
-            (tags::PATIENT_ID, VR::LO, "FIXTURE"),
-            (tags::PATIENT_BIRTH_DATE, VR::DA, ""),
-            (tags::PATIENT_SEX, VR::CS, ""),
-            (tags::STUDY_INSTANCE_UID, VR::UI, &study.study),
-            (tags::STUDY_DATE, VR::DA, "20260102"),
-            (tags::STUDY_TIME, VR::TM, "101500"),
-            (tags::REFERRING_PHYSICIAN_NAME, VR::PN, ""),
-            (tags::STUDY_ID, VR::SH, "1"),
-            (tags::ACCESSION_NUMBER, VR::SH, "A1"),
-            (tags::MODALITY, VR::CS, "SM"),
-            (tags::SERIES_INSTANCE_UID, VR::UI, &study.series),
-            (tags::SERIES_NUMBER, VR::IS, "1"),
+            (tags::PATIENT_NAME, Vr::PN, "FIXTURE^SLIDE"),
+            (tags::PATIENT_ID, Vr::LO, "FIXTURE"),
+            (tags::PATIENT_BIRTH_DATE, Vr::DA, ""),
+            (tags::PATIENT_SEX, Vr::CS, ""),
+            (tags::STUDY_INSTANCE_UID, Vr::UI, &study.study),
+            (tags::STUDY_DATE, Vr::DA, "20260102"),
+            (tags::STUDY_TIME, Vr::TM, "101500"),
+            (tags::REFERRING_PHYSICIAN_NAME, Vr::PN, ""),
+            (tags::STUDY_ID, Vr::SH, "1"),
+            (tags::ACCESSION_NUMBER, Vr::SH, "A1"),
+            (tags::MODALITY, Vr::CS, "SM"),
+            (tags::SERIES_INSTANCE_UID, Vr::UI, &study.series),
+            (tags::SERIES_NUMBER, Vr::IS, "1"),
         ] {
             put(object, tag, vr, value);
         }
@@ -408,46 +407,46 @@ impl Wsi {
             put(
                 object,
                 tags::FRAME_OF_REFERENCE_UID,
-                VR::UI,
+                Vr::UI,
                 &study.frame_of_reference,
             );
             put(
                 object,
                 tags::POSITION_REFERENCE_INDICATOR,
-                VR::LO,
+                Vr::LO,
                 "SLIDE_CORNER",
             );
         }
     }
 
-    fn equipment(&self, object: &mut InMemDicomObject) {
+    fn equipment(&self, object: &mut Dataset) {
         for (tag, vr, value) in [
-            (tags::MANUFACTURER, VR::LO, "Fixture Scanner Co"),
-            (tags::MANUFACTURER_MODEL_NAME, VR::LO, "F1"),
-            (tags::DEVICE_SERIAL_NUMBER, VR::LO, "SN1"),
-            (tags::SOFTWARE_VERSIONS, VR::LO, "1.0"),
-            (tags::CONTENT_DATE, VR::DA, "20260102"),
-            (tags::CONTENT_TIME, VR::TM, "101500"),
-            (tags::ACQUISITION_DATE_TIME, VR::DT, "20260102101500"),
+            (tags::MANUFACTURER, Vr::LO, "Fixture Scanner Co"),
+            (tags::MANUFACTURER_MODEL_NAME, Vr::LO, "F1"),
+            (tags::DEVICE_SERIAL_NUMBER, Vr::LO, "SN1"),
+            (tags::SOFTWARE_VERSIONS, Vr::LO, "1.0"),
+            (tags::CONTENT_DATE, Vr::DA, "20260102"),
+            (tags::CONTENT_TIME, Vr::TM, "101500"),
+            (tags::ACQUISITION_DATE_TIME, Vr::DT, "20260102101500"),
         ] {
             put(object, tag, vr, value);
         }
     }
 
-    fn image(&self, object: &mut InMemDicomObject) {
+    fn image(&self, object: &mut Dataset) {
         let samples = self.samples();
         object.put(unsigned(tags::SAMPLES_PER_PIXEL, samples));
         put(
             object,
             tags::PHOTOMETRIC_INTERPRETATION,
-            VR::CS,
+            Vr::CS,
             self.photometric,
         );
         if samples == 3 {
             object.put(unsigned(tags::PLANAR_CONFIGURATION, 0));
         }
         let frames = self.own_positions().len();
-        put(object, tags::NUMBER_OF_FRAMES, VR::IS, &frames.to_string());
+        put(object, tags::NUMBER_OF_FRAMES, Vr::IS, &frames.to_string());
         object.put(unsigned(tags::ROWS, self.tile.0));
         object.put(unsigned(tags::COLUMNS, self.tile.1));
         object.put(unsigned(tags::BITS_ALLOCATED, self.bits));
@@ -455,9 +454,9 @@ impl Wsi {
         object.put(unsigned(tags::HIGH_BIT, self.bits - 1));
         object.put(unsigned(tags::PIXEL_REPRESENTATION, 0));
         if self.photometric == "MONOCHROME2" {
-            put(object, tags::PRESENTATION_LUT_SHAPE, VR::CS, "IDENTITY");
-            put(object, tags::RESCALE_INTERCEPT, VR::DS, "0");
-            put(object, tags::RESCALE_SLOPE, VR::DS, "1");
+            put(object, tags::PRESENTATION_LUT_SHAPE, Vr::CS, "IDENTITY");
+            put(object, tags::RESCALE_INTERCEPT, Vr::DS, "0");
+            put(object, tags::RESCALE_SLOPE, Vr::DS, "1");
         }
         let label = matches!(self.flavor, Flavor::Label | Flavor::Overview);
         let yes_no = |value: bool| if value { "YES" } else { "NO" };
@@ -471,22 +470,22 @@ impl Wsi {
                 yes_no(self.extended_depth_of_field),
             ),
         ] {
-            put(object, tag, VR::CS, value);
+            put(object, tag, Vr::CS, value);
         }
         if self.extended_depth_of_field {
             object.put(unsigned(tags::NUMBER_OF_FOCAL_PLANES, 5));
             object.put(float(tags::DISTANCE_BETWEEN_FOCAL_PLANES, 0.5));
         }
         if self.flavor == Flavor::Label {
-            put(object, tags::BARCODE_VALUE, VR::LT, "FIXTURE-1");
-            put(object, tags::LABEL_TEXT, VR::UT, "");
+            put(object, tags::BARCODE_VALUE, Vr::LT, "FIXTURE-1");
+            put(object, tags::LABEL_TEXT, Vr::UT, "");
         }
         self.lossy_history(object);
     }
 
     /// The lossy coding of the fixture's encoders: JPEG DCT, JPEG-LS NEAR 3,
     /// the 9-7 irreversible JPEG 2000 wavelet, and JPEG data recompressed.
-    fn lossy_history(&self, object: &mut InMemDicomObject) {
+    fn lossy_history(&self, object: &mut Dataset) {
         let method = match self.syntax {
             uids::JPEG_BASELINE8_BIT
             | uids::JPEG_EXTENDED12_BIT
@@ -498,16 +497,16 @@ impl Wsi {
         };
         match method {
             Some(method) => {
-                put(object, tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01");
-                put(object, tags::LOSSY_IMAGE_COMPRESSION_RATIO, VR::DS, "10");
-                put(object, tags::LOSSY_IMAGE_COMPRESSION_METHOD, VR::CS, method);
+                put(object, tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "01");
+                put(object, tags::LOSSY_IMAGE_COMPRESSION_RATIO, Vr::DS, "10");
+                put(object, tags::LOSSY_IMAGE_COMPRESSION_METHOD, Vr::CS, method);
             }
-            None => put(object, tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "00"),
+            None => put(object, tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "00"),
         }
     }
 
-    fn specimen(&self, object: &mut InMemDicomObject, study: &Study) {
-        put(object, tags::CONTAINER_IDENTIFIER, VR::LO, "SLIDE-1");
+    fn specimen(&self, object: &mut Dataset, study: &Study) {
+        put(object, tags::CONTAINER_IDENTIFIER, Vr::LO, "SLIDE-1");
         object.put(sq(
             tags::ISSUER_OF_THE_CONTAINER_IDENTIFIER_SEQUENCE,
             Vec::new(),
@@ -520,15 +519,15 @@ impl Wsi {
         object.put(sq(
             tags::SPECIMEN_DESCRIPTION_SEQUENCE,
             vec![item(vec![
-                text(tags::SPECIMEN_IDENTIFIER, VR::LO, "SPECIMEN-1"),
-                text(tags::SPECIMEN_UID, VR::UI, &study.specimen),
+                text(tags::SPECIMEN_IDENTIFIER, Vr::LO, "SPECIMEN-1"),
+                text(tags::SPECIMEN_UID, Vr::UI, &study.specimen),
                 sq(tags::ISSUER_OF_THE_SPECIMEN_IDENTIFIER_SEQUENCE, Vec::new()),
                 sq(tags::SPECIMEN_PREPARATION_SEQUENCE, Vec::new()),
             ])],
         ));
     }
 
-    fn tile_organization(&self, object: &mut InMemDicomObject) {
+    fn tile_organization(&self, object: &mut Dataset) {
         object.put(long(tags::TOTAL_PIXEL_MATRIX_COLUMNS, self.matrix.1));
         object.put(long(tags::TOTAL_PIXEL_MATRIX_ROWS, self.matrix.0));
         object.put(long(
@@ -538,18 +537,18 @@ impl Wsi {
         object.put(sq(
             tags::TOTAL_PIXEL_MATRIX_ORIGIN_SEQUENCE,
             vec![item(vec![
-                text(tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, VR::DS, "20"),
-                text(tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, VR::DS, "10"),
+                text(tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, Vr::DS, "20"),
+                text(tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, Vr::DS, "10"),
             ])],
         ));
         put(
             object,
             tags::IMAGE_ORIENTATION_SLIDE,
-            VR::DS,
+            Vr::DS,
             "0\\-1\\0\\-1\\0\\0",
         );
         // No fixture encodes a tile twice, in any organization.
-        put(object, tags::TILES_OVERLAP, VR::CS, "NONE");
+        put(object, tags::TILES_OVERLAP, Vr::CS, "NONE");
         if self.flavor == Flavor::Volume {
             let width = self.matrix.1 as f64 * self.spacing_mm;
             let height = self.matrix.0 as f64 * self.spacing_mm;
@@ -560,7 +559,7 @@ impl Wsi {
         }
     }
 
-    fn optical_paths(&self, object: &mut InMemDicomObject) {
+    fn optical_paths(&self, object: &mut Dataset) {
         object.put(long(tags::NUMBER_OF_OPTICAL_PATHS, self.paths.len() as u32));
         let items = self
             .paths
@@ -570,10 +569,10 @@ impl Wsi {
         object.put(sq(tags::OPTICAL_PATH_SEQUENCE, items));
     }
 
-    fn optical_path(&self, path: &OpticalPath) -> InMemDicomObject {
+    fn optical_path(&self, path: &OpticalPath) -> Dataset {
         let mut elements = vec![text(
             tags::OPTICAL_PATH_IDENTIFIER,
-            VR::SH,
+            Vr::SH,
             &path.identifier,
         )];
         match path.wavelength {
@@ -597,9 +596,9 @@ impl Wsi {
         }
         if path.icc || self.photometric != "MONOCHROME2" || path.palette {
             let profile = crate::icc::synthetic_srgb_icc_profile().expect("sRGB profile");
-            elements.push(DataElement::new(
+            elements.push(Element::new(
                 tags::ICC_PROFILE,
-                VR::OB,
+                Vr::OB,
                 PrimitiveValue::from(profile),
             ));
         }
@@ -612,13 +611,13 @@ impl Wsi {
         item(elements)
     }
 
-    fn dimensions(&self, object: &mut InMemDicomObject, study: &Study) {
+    fn dimensions(&self, object: &mut Dataset, study: &Study) {
         let uid = self.dimension_organization_uid(study);
         object.put(sq(
             tags::DIMENSION_ORGANIZATION_SEQUENCE,
             vec![item(vec![text(
                 tags::DIMENSION_ORGANIZATION_UID,
-                VR::UI,
+                Vr::UI,
                 &uid,
             )])],
         ));
@@ -627,7 +626,7 @@ impl Wsi {
             Organization::TiledSparse => "TILED_SPARSE",
             Organization::ThreeD => "3D",
         };
-        put(object, tags::DIMENSION_ORGANIZATION_TYPE, VR::CS, term);
+        put(object, tags::DIMENSION_ORGANIZATION_TYPE, Vr::CS, term);
         if self.dimensions.is_empty() {
             return;
         }
@@ -654,7 +653,7 @@ impl Wsi {
                     ),
                 };
                 item(vec![
-                    text(tags::DIMENSION_ORGANIZATION_UID, VR::UI, &uid),
+                    text(tags::DIMENSION_ORGANIZATION_UID, Vr::UI, &uid),
                     pointer_element(tags::DIMENSION_INDEX_POINTER, pointer),
                     pointer_element(tags::FUNCTIONAL_GROUP_POINTER, group),
                 ])
@@ -678,23 +677,23 @@ impl Wsi {
         )
     }
 
-    fn functional_groups(&self, object: &mut InMemDicomObject) {
+    fn functional_groups(&self, object: &mut Dataset) {
         let mut shared = Vec::new();
         let mut measures = Vec::new();
         if self.flavor != Flavor::Label {
             measures.push(text(
                 tags::PIXEL_SPACING,
-                VR::DS,
+                Vr::DS,
                 &format!("{}\\{}", self.spacing_mm, self.spacing_mm),
             ));
         }
         if self.flavor.registered() {
-            measures.push(text(tags::SLICE_THICKNESS, VR::DS, "0.001"));
+            measures.push(text(tags::SLICE_THICKNESS, Vr::DS, "0.001"));
         }
         if self.planes > 1 {
             measures.push(text(
                 tags::SPACING_BETWEEN_SLICES,
-                VR::DS,
+                Vr::DS,
                 &format!("{}", self.plane_spacing_um / 1000.0),
             ));
         }
@@ -707,7 +706,7 @@ impl Wsi {
             .into_owned();
         shared.push(sq(
             tags::WHOLE_SLIDE_MICROSCOPY_IMAGE_FRAME_TYPE_SEQUENCE,
-            vec![item(vec![text(tags::FRAME_TYPE, VR::CS, &image_type)])],
+            vec![item(vec![text(tags::FRAME_TYPE, Vr::CS, &image_type)])],
         ));
         if let Some(source) = &self.resampled_from {
             shared.push(sq(
@@ -734,7 +733,7 @@ impl Wsi {
         object.put(sq(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE, frames));
     }
 
-    fn frame_group(&self, position: Position, path_per_frame: bool) -> InMemDicomObject {
+    fn frame_group(&self, position: Position, path_per_frame: bool) -> Dataset {
         let mut elements = Vec::new();
         if !self.dimensions.is_empty() {
             let values: Vec<u32> = self
@@ -744,10 +743,10 @@ impl Wsi {
                 .collect();
             elements.push(sq(
                 tags::FRAME_CONTENT_SEQUENCE,
-                vec![item(vec![DataElement::new(
+                vec![item(vec![Element::new(
                     tags::DIMENSION_INDEX_VALUES,
-                    VR::UL,
-                    PrimitiveValue::U32(values.into()),
+                    Vr::UL,
+                    PrimitiveValue::U32(values),
                 )])],
             ));
         }
@@ -778,7 +777,7 @@ impl Wsi {
         used.binary_search(&key(&position)).expect("used value") as u32 + 1
     }
 
-    fn plane_position(&self, position: Position) -> InMemDicomObject {
+    fn plane_position(&self, position: Position) -> Dataset {
         let row = position.row * u32::from(self.tile.0) + 1;
         let column = position.column * u32::from(self.tile.1) + 1;
         // Image Orientation (Slide) 0\-1\0\-1\0\0: rows run along -Y, columns along -X.
@@ -786,35 +785,35 @@ impl Wsi {
         let y = 10.0 - f64::from(column - 1) * self.spacing_mm;
         let z = position.plane as f64 * self.plane_spacing_um;
         item(vec![
-            DataElement::new(
+            Element::new(
                 tags::COLUMN_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX,
-                VR::SL,
+                Vr::SL,
                 PrimitiveValue::from(column as i32),
             ),
-            DataElement::new(
+            Element::new(
                 tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX,
-                VR::SL,
+                Vr::SL,
                 PrimitiveValue::from(row as i32),
             ),
             text(
                 tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
-                VR::DS,
+                Vr::DS,
                 &decimal(x),
             ),
             text(
                 tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
-                VR::DS,
+                Vr::DS,
                 &decimal(y),
             ),
             text(
                 tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
-                VR::DS,
+                Vr::DS,
                 &decimal(z),
             ),
         ])
     }
 
-    fn pixel_data(&self, object: &mut InMemDicomObject) {
+    fn pixel_data(&self, object: &mut Dataset) {
         let format = self.format();
         let frames: Vec<usize> = self
             .own_positions()
@@ -828,10 +827,10 @@ impl Wsi {
         match encoded {
             Some(fragments) => {
                 let fragments = fragments.into_iter().map(even).collect::<Vec<_>>();
-                object.put(DataElement::new(
+                object.put(Element::new(
                     tags::PIXEL_DATA,
-                    VR::OB,
-                    PixelFragmentSequence::new(Vec::<u32>::new(), fragments),
+                    Vr::OB,
+                    PixelSequence::new(Vec::<u32>::new(), fragments),
                 ));
             }
             None => {
@@ -839,11 +838,11 @@ impl Wsi {
                     .iter()
                     .flat_map(|frame| frames::native(format, *frame))
                     .collect();
-                let vr = if self.bits == 16 { VR::OW } else { VR::OB };
-                object.put(DataElement::new(
+                let vr = if self.bits == 16 { Vr::OW } else { Vr::OB };
+                object.put(Element::new(
                     tags::PIXEL_DATA,
                     vr,
-                    PrimitiveValue::U8(even(bytes).into()),
+                    PrimitiveValue::U8(even(bytes)),
                 ));
             }
         }
@@ -853,7 +852,7 @@ impl Wsi {
 /// Writes `object` to `dir/<name>.dcm`. The writer leaves an odd-length
 /// deflated Data Set unpadded, so the NUL PS3.5 A.5 requires is appended; the
 /// File Meta Information before it is always of even length.
-pub(super) fn write(object: DefaultDicomObject, dir: &Path, name: &str) -> PathBuf {
+pub(super) fn write(object: DicomFile, dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(format!("{name}.dcm"));
     let deflated = object.meta().transfer_syntax() == uids::DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN;
     object.write_to_file(&path).expect("write fixture");
@@ -885,16 +884,16 @@ fn decimal(value: f64) -> String {
 }
 
 /// A 256-entry 16-bit grey ramp Palette Color Lookup Table (C.7.9).
-fn palette() -> InMemDicomObject {
+fn palette() -> Dataset {
     let descriptor = |tag| {
-        DataElement::new(
+        Element::new(
             tag,
-            VR::US,
+            Vr::US,
             PrimitiveValue::U16([256, 0, 16].into_iter().collect()),
         )
     };
     let entries: Vec<u16> = (0..256u16).map(|value| value * 257).collect();
-    let table = |tag| DataElement::new(tag, VR::OW, PrimitiveValue::U16(entries.clone().into()));
+    let table = |tag| Element::new(tag, Vr::OW, PrimitiveValue::U16(entries.clone()));
     item(vec![
         descriptor(tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR),
         descriptor(tags::GREEN_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR),
@@ -905,30 +904,30 @@ fn palette() -> InMemDicomObject {
     ])
 }
 
-fn path_identification(identifier: &str) -> InMemElement {
+fn path_identification(identifier: &str) -> Element {
     sq(
         tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE,
         vec![item(vec![text(
             tags::OPTICAL_PATH_IDENTIFIER,
-            VR::SH,
+            Vr::SH,
             identifier,
         )])],
     )
 }
 
-fn referenced_instance(uid: &str) -> InMemDicomObject {
+fn referenced_instance(uid: &str) -> Dataset {
     item(vec![
         text(
             tags::REFERENCED_SOP_CLASS_UID,
-            VR::UI,
+            Vr::UI,
             crate::VL_WSI_SOP_CLASS_UID,
         ),
-        text(tags::REFERENCED_SOP_INSTANCE_UID, VR::UI, uid),
+        text(tags::REFERENCED_SOP_INSTANCE_UID, Vr::UI, uid),
     ])
 }
 
 /// A spatial resampling of `source` (C.7.6.16.2.6).
-fn derivation(source: &str) -> InMemDicomObject {
+fn derivation(source: &str) -> Dataset {
     let mut reference = referenced_instance(source);
     reference.put(sq(
         tags::PURPOSE_OF_REFERENCE_CODE_SEQUENCE,
@@ -938,7 +937,7 @@ fn derivation(source: &str) -> InMemDicomObject {
             "Source image for image processing operation",
         )],
     ));
-    reference.put(text(tags::SPATIAL_LOCATIONS_PRESERVED, VR::CS, "YES"));
+    reference.put(text(tags::SPATIAL_LOCATIONS_PRESERVED, Vr::CS, "YES"));
     item(vec![
         sq(
             tags::DERIVATION_CODE_SEQUENCE,
@@ -948,53 +947,53 @@ fn derivation(source: &str) -> InMemDicomObject {
     ])
 }
 
-pub(super) fn put(object: &mut InMemDicomObject, tag: Tag, vr: VR, value: &str) {
+pub(super) fn put(object: &mut Dataset, tag: Tag, vr: Vr, value: &str) {
     object.put(text(tag, vr, value));
 }
 
-pub(super) fn text(tag: Tag, vr: VR, value: &str) -> InMemElement {
+pub(super) fn text(tag: Tag, vr: Vr, value: &str) -> Element {
     let values: Vec<String> = value.split('\\').map(str::to_string).collect();
     if value.is_empty() {
-        DataElement::new(tag, vr, PrimitiveValue::Empty)
-    } else if matches!(vr, VR::LT | VR::UT | VR::ST) {
-        DataElement::new(tag, vr, PrimitiveValue::from(value))
+        Element::new(tag, vr, PrimitiveValue::Empty)
+    } else if matches!(vr, Vr::LT | Vr::UT | Vr::ST) {
+        Element::new(tag, vr, PrimitiveValue::from(value))
     } else {
-        DataElement::new(tag, vr, PrimitiveValue::Strs(values.into()))
+        Element::new(tag, vr, PrimitiveValue::Strs(values))
     }
 }
 
-pub(super) fn unsigned(tag: Tag, value: u16) -> InMemElement {
-    DataElement::new(tag, VR::US, PrimitiveValue::from(value))
+pub(super) fn unsigned(tag: Tag, value: u16) -> Element {
+    Element::new(tag, Vr::US, PrimitiveValue::from(value))
 }
 
-pub(super) fn long(tag: Tag, value: u32) -> InMemElement {
-    DataElement::new(tag, VR::UL, PrimitiveValue::from(value))
+pub(super) fn long(tag: Tag, value: u32) -> Element {
+    Element::new(tag, Vr::UL, PrimitiveValue::from(value))
 }
 
-pub(super) fn float(tag: Tag, value: f32) -> InMemElement {
-    DataElement::new(tag, VR::FL, PrimitiveValue::from(value))
+pub(super) fn float(tag: Tag, value: f32) -> Element {
+    Element::new(tag, Vr::FL, PrimitiveValue::from(value))
 }
 
-pub(super) fn pointer_element(tag: Tag, pointer: Tag) -> InMemElement {
-    DataElement::new(
+pub(super) fn pointer_element(tag: Tag, pointer: Tag) -> Element {
+    Element::new(
         tag,
-        VR::AT,
+        Vr::AT,
         PrimitiveValue::Tags([pointer].into_iter().collect()),
     )
 }
 
-pub(super) fn item(elements: Vec<InMemElement>) -> InMemDicomObject {
-    InMemDicomObject::from_element_iter(elements)
+pub(super) fn item(elements: Vec<Element>) -> Dataset {
+    Dataset::from_element_iter(elements)
 }
 
-pub(super) fn sq(tag: Tag, items: Vec<InMemDicomObject>) -> InMemElement {
-    DataElement::new(tag, VR::SQ, DataSetSequence::from(items))
+pub(super) fn sq(tag: Tag, items: Vec<Dataset>) -> Element {
+    Element::new(tag, Vr::SQ, Sequence::from(items))
 }
 
-pub(super) fn code(scheme: &str, value: &str, meaning: &str) -> InMemDicomObject {
+pub(super) fn code(scheme: &str, value: &str, meaning: &str) -> Dataset {
     item(vec![
-        text(tags::CODE_VALUE, VR::SH, value),
-        text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, scheme),
-        text(tags::CODE_MEANING, VR::LO, meaning),
+        text(tags::CODE_VALUE, Vr::SH, value),
+        text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, scheme),
+        text(tags::CODE_MEANING, Vr::LO, meaning),
     ])
 }

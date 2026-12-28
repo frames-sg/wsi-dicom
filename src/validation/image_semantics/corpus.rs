@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use dicom_dictionary_std::tags;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::{
     includes_synchronization, items, numbers, string, FunctionalGroups, Iod, BULK_ANNOTATIONS_RULE,
@@ -78,8 +78,8 @@ struct Synchronized {
 
 impl FamilyCorpus {
     /// Records the facts of one validated object.
-    pub(in crate::validation) fn observe(&mut self, path: &Path, object: &DefaultDicomObject) {
-        let root: &InMemDicomObject = object;
+    pub(in crate::validation) fn observe(&mut self, path: &Path, object: &DicomFile) {
+        let root: &Dataset = object;
         let Some(uid) = string(root, tags::SOP_INSTANCE_UID) else {
             return;
         };
@@ -136,12 +136,12 @@ impl FamilyCorpus {
     }
 }
 
-fn matrix(object: &InMemDicomObject) -> Option<(i64, i64)> {
+fn matrix(object: &Dataset) -> Option<(i64, i64)> {
     let value = |tag| super::integer(object, tag);
     Some((value(tags::ROWS)?, value(tags::COLUMNS)?))
 }
 
-fn references(sequence: &[InMemDicomObject]) -> Vec<String> {
+fn references(sequence: &[Dataset]) -> Vec<String> {
     sequence
         .iter()
         .filter_map(|item| string(item, tags::REFERENCED_SOP_INSTANCE_UID))
@@ -150,10 +150,7 @@ fn references(sequence: &[InMemDicomObject]) -> Vec<String> {
 
 /// The images a Segmentation classifies: the Source Images of its Derivation
 /// Image Functional Groups and the Instances of its Referenced Series.
-fn segmentation_references(
-    object: &InMemDicomObject,
-    groups: &FunctionalGroups<'_>,
-) -> Vec<String> {
+fn segmentation_references(object: &Dataset, groups: &FunctionalGroups<'_>) -> Vec<String> {
     let mut found: Vec<String> = groups
         .macro_items(tags::DERIVATION_IMAGE_SEQUENCE)
         .flat_map(|(_, derivation)| references(items(derivation, tags::SOURCE_IMAGE_SEQUENCE)))

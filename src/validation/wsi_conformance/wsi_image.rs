@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dicom_dictionary_std::tags;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::{BULK_ANNOTATIONS, VL_WSI};
 use crate::validation::disclosure::shown;
@@ -23,10 +23,7 @@ const LOSSY_COMPRESSION_DERIVATION: (&str, &str) = ("DCM", "113040");
 /// objects, and in those of every IOD the constraints of the Modules and
 /// Macros it shares with VL WSI: slide coordinates, tiles, optical paths,
 /// specimens, derivation and pixel spacing.
-pub(super) fn validate_wsi_image_rule(
-    object: &DefaultDicomObject,
-    iod: &str,
-) -> Result<(), String> {
+pub(super) fn validate_wsi_image_rule(object: &DicomFile, iod: &str) -> Result<(), String> {
     let mut violations = Vec::new();
     let image_type = strings(object, tags::IMAGE_TYPE);
     let groups = functional_group_items(object);
@@ -48,9 +45,9 @@ pub(super) fn validate_wsi_image_rule(
 /// The Whole Slide Microscopy Image Module (C.8.12.4) and the VL WSI tiling
 /// (A.32.8.4.1.2).
 fn whole_slide_image(
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     image_type: Option<&[String]>,
-    groups: &[(ItemPath, &InMemDicomObject)],
+    groups: &[(ItemPath, &Dataset)],
     violations: &mut Vec<String>,
 ) {
     if let Some(values) = image_type {
@@ -85,11 +82,7 @@ fn whole_slide_image(
 /// Matrix are placed in the Slide Coordinate System (C.8.12.2.1 and
 /// C.8.12.6.1). A 3D Bulk Annotation's Z coordinates are in the Slide
 /// Coordinate System of its Frame of Reference (Table C.37.1-2).
-fn slide_related(
-    object: &InMemDicomObject,
-    iod: &str,
-    groups: &[(ItemPath, &InMemDicomObject)],
-) -> bool {
+fn slide_related(object: &Dataset, iod: &str, groups: &[(ItemPath, &Dataset)]) -> bool {
     match iod {
         VL_WSI | BULK_ANNOTATIONS => true,
         _ => {
@@ -106,7 +99,7 @@ fn slide_related(
 
 /// C.7.4.1.1.2: the Position Reference Indicator of a slide-related Frame of
 /// Reference is SLIDE_CORNER, if it has a Value.
-fn slide_corner(object: &InMemDicomObject, violations: &mut Vec<String>) {
+fn slide_corner(object: &Dataset, violations: &mut Vec<String>) {
     if let Some(indicator) = string(object, tags::POSITION_REFERENCE_INDICATOR) {
         if indicator != "SLIDE_CORNER" {
             violations.push(format!(
@@ -137,7 +130,7 @@ fn four_values(name: &str, values: &[String], violations: &mut Vec<String>) {
     }
 }
 
-fn specimen_label(object: &InMemDicomObject, flavor: Option<&str>, violations: &mut Vec<String>) {
+fn specimen_label(object: &Dataset, flavor: Option<&str>, violations: &mut Vec<String>) {
     let expected = match flavor {
         Some("OVERVIEW" | "LABEL") => "YES",
         Some("THUMBNAIL" | "VOLUME") => "NO",
@@ -154,7 +147,7 @@ fn specimen_label(object: &InMemDicomObject, flavor: Option<&str>, violations: &
 }
 
 /// C.8.12.4-1: THUMBNAIL, LABEL and OVERVIEW images are single-Frame.
-fn single_frame(object: &InMemDicomObject, flavor: Option<&str>, violations: &mut Vec<String>) {
+fn single_frame(object: &Dataset, flavor: Option<&str>, violations: &mut Vec<String>) {
     let Some(flavor) = flavor else {
         return;
     };
@@ -170,7 +163,7 @@ fn single_frame(object: &InMemDicomObject, flavor: Option<&str>, violations: &mu
 
 /// C.8.12.14-1: TILED_FULL tiles do not overlap, and NONE assures that no
 /// two Frames of one optical path encode the same tile of one focal plane.
-fn tiles_overlap(object: &InMemDicomObject, violations: &mut Vec<String>) {
+fn tiles_overlap(object: &Dataset, violations: &mut Vec<String>) {
     let Some(overlap) = string(object, tags::TILES_OVERLAP) else {
         return;
     };
@@ -219,8 +212,8 @@ fn tiles_overlap(object: &InMemDicomObject, violations: &mut Vec<String>) {
 /// C.8.12.6.3 and C.7.6.22-2: a specimen a Frame references is visible in it,
 /// so the Specimen Description Sequence identifies it.
 fn specimen_references(
-    object: &InMemDicomObject,
-    groups: &[(ItemPath, &InMemDicomObject)],
+    object: &Dataset,
+    groups: &[(ItemPath, &Dataset)],
     violations: &mut Vec<String>,
 ) {
     let described: BTreeSet<String> = sequence(object, tags::SPECIMEN_DESCRIPTION_SEQUENCE)
@@ -243,9 +236,9 @@ fn specimen_references(
 /// The Values of `tag` in the Items of the Functional Group `macro_sequence`
 /// that `known` does not hold: how many, and the first with its path.
 fn unknown_references(
-    groups: &[(ItemPath, &InMemDicomObject)],
-    macro_sequence: dicom_core::Tag,
-    tag: dicom_core::Tag,
+    groups: &[(ItemPath, &Dataset)],
+    macro_sequence: wsi_dicom_core::Tag,
+    tag: wsi_dicom_core::Tag,
     known: &BTreeSet<String>,
 ) -> Option<(usize, ItemPath, String)> {
     let mut unknown = groups.iter().flat_map(|(path, item)| {
@@ -262,11 +255,7 @@ fn unknown_references(
 /// C.8.12.5-1 and C.8.12.6.2: Number of Optical Paths counts the Items,
 /// identifiers are unique, and every Frame's Optical Path Identification
 /// names one of them.
-fn optical_paths(
-    object: &InMemDicomObject,
-    groups: &[(ItemPath, &InMemDicomObject)],
-    violations: &mut Vec<String>,
-) {
+fn optical_paths(object: &Dataset, groups: &[(ItemPath, &Dataset)], violations: &mut Vec<String>) {
     let items = sequence(object, tags::OPTICAL_PATH_SEQUENCE).len();
     if let Some(declared) = integer(object, tags::NUMBER_OF_OPTICAL_PATHS) {
         if declared != items as i64 {
@@ -306,9 +295,9 @@ fn optical_paths(
 /// C.7.6.1.1.5 and C.7.6.1.1.2: a lossy compressed version of another image is
 /// DERIVED, and a derived image is a new SOP Instance, never its own source.
 fn lossy_derivation(
-    object: &InMemDicomObject,
+    object: &Dataset,
     image_type: Option<&[String]>,
-    groups: &[(ItemPath, &InMemDicomObject)],
+    groups: &[(ItemPath, &Dataset)],
     violations: &mut Vec<String>,
 ) {
     let own = string(object, tags::SOP_INSTANCE_UID);
@@ -369,7 +358,7 @@ fn lossy_derivation(
 /// spacing first and the column spacing second (10.7.1.3); within half a
 /// pixel along each direction. Z Offsets place each focal plane, so they
 /// are not compared.
-fn slide_positions(object: &InMemDicomObject, violations: &mut Vec<String>) {
+fn slide_positions(object: &Dataset, violations: &mut Vec<String>) {
     let Some(origin) = sequence(object, tags::TOTAL_PIXEL_MATRIX_ORIGIN_SEQUENCE)
         .first()
         .and_then(|origin| {
@@ -447,11 +436,7 @@ fn slide_positions(object: &InMemDicomObject, violations: &mut Vec<String>) {
 /// column may have zero spacing in that direction; Spacing Between Slices is
 /// not negative. The pixel data of a tiled image is its Total Pixel Matrix,
 /// so a one-row Frame does not make the image one row.
-fn pixel_measures(
-    object: &InMemDicomObject,
-    groups: &[(ItemPath, &InMemDicomObject)],
-    violations: &mut Vec<String>,
-) {
+fn pixel_measures(object: &Dataset, groups: &[(ItemPath, &Dataset)], violations: &mut Vec<String>) {
     let extent = |total, frame| integer(object, total).or_else(|| integer(object, frame));
     let single = [
         extent(tags::TOTAL_PIXEL_MATRIX_ROWS, tags::ROWS) == Some(1),
@@ -494,8 +479,8 @@ fn pixel_measures(
 /// 10.7.1.3: each spacing Value is positive, or zero along a single row or
 /// column of `single` (rows, columns).
 fn positive_spacing(
-    holder: &InMemDicomObject,
-    tag: dicom_core::Tag,
+    holder: &Dataset,
+    tag: wsi_dicom_core::Tag,
     name: &str,
     single: [bool; 2],
     violations: &mut Vec<String>,
@@ -516,11 +501,7 @@ fn positive_spacing(
 
 /// A.32.8.4.1.2: Frames occupy a regular tiling, so every Frame's column
 /// position is a multiple of Columns plus one constant, and likewise rows.
-fn tiling(
-    object: &InMemDicomObject,
-    groups: &[(ItemPath, &InMemDicomObject)],
-    violations: &mut Vec<String>,
-) {
+fn tiling(object: &Dataset, groups: &[(ItemPath, &Dataset)], violations: &mut Vec<String>) {
     let (Some(rows), Some(columns)) = (integer(object, tags::ROWS), integer(object, tags::COLUMNS))
     else {
         return;
@@ -566,9 +547,7 @@ fn tiling(
 
 /// Each Shared Item, then each Per-Frame Item, with its path, which is
 /// formatted only when a message names it.
-pub(super) fn functional_group_items(
-    object: &InMemDicomObject,
-) -> Vec<(ItemPath, &InMemDicomObject)> {
+pub(super) fn functional_group_items(object: &Dataset) -> Vec<(ItemPath, &Dataset)> {
     let shared = sequence(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE)
         .iter()
         .enumerate()
@@ -581,7 +560,7 @@ pub(super) fn functional_group_items(
 }
 
 /// Each Value of a string Attribute, without padding.
-pub(super) fn strings(object: &InMemDicomObject, tag: dicom_core::Tag) -> Option<Vec<String>> {
+pub(super) fn strings(object: &Dataset, tag: wsi_dicom_core::Tag) -> Option<Vec<String>> {
     let values = object.element(tag).ok()?.to_multi_str().ok()?;
     Some(
         values
@@ -592,14 +571,14 @@ pub(super) fn strings(object: &InMemDicomObject, tag: dicom_core::Tag) -> Option
 }
 
 /// Value 1 of a string Attribute, when it is not empty.
-pub(super) fn string(object: &InMemDicomObject, tag: dicom_core::Tag) -> Option<String> {
+pub(super) fn string(object: &Dataset, tag: wsi_dicom_core::Tag) -> Option<String> {
     string_value(object, tag, 1)
 }
 
-fn numbers(object: &InMemDicomObject, tag: dicom_core::Tag) -> Option<Vec<f64>> {
+fn numbers(object: &Dataset, tag: wsi_dicom_core::Tag) -> Option<Vec<f64>> {
     object.element(tag).ok()?.to_multi_float64().ok()
 }
 
-pub(super) fn number(object: &InMemDicomObject, tag: dicom_core::Tag) -> Option<f64> {
+pub(super) fn number(object: &Dataset, tag: wsi_dicom_core::Tag) -> Option<f64> {
     numbers(object, tag)?.first().copied()
 }

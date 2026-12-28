@@ -5,7 +5,6 @@
 
 use std::io::Write;
 
-use dicom_dictionary_std::uids;
 use j2k::{
     J2kBlockCodingMode, J2kLosslessEncodeOptions, J2kLosslessSamples, J2kLossyEncodeOptions,
     J2kLossySamples, J2kMarkerSegment, J2kProgressionOrder, ReversibleTransform,
@@ -14,6 +13,7 @@ use j2k_jpeg::{
     JpegBackend, JpegEncodeOptions, JpegLosslessEncodeOptions, JpegLosslessSamples, JpegSamples,
     JpegSubsampling,
 };
+use wsi_dicom_core::uids;
 
 /// The sample format of every Frame of a fixture.
 #[derive(Clone, Copy, Debug)]

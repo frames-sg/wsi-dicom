@@ -49,12 +49,12 @@ fn validation_discovers_extensionless_part10_files_by_their_prefix() {
 
 /// Writes a DICOMDIR of no records at `path`.
 fn write_dicomdir(path: &Path) {
-    let mut directory = InMemDicomObject::new_empty();
-    directory.put(text(tags::FILE_SET_ID, VR::CS, "SET"));
+    let mut directory = Dataset::new();
+    directory.put(text(tags::FILE_SET_ID, Vr::CS, "SET"));
     directory.put(sq(tags::DIRECTORY_RECORD_SEQUENCE, Vec::new()));
     directory
         .with_meta(
-            FileMetaTableBuilder::new()
+            FileMetaBuilder::new()
                 .media_storage_sop_class_uid("1.2.840.10008.1.3.10")
                 .media_storage_sop_instance_uid("1.2.826.0.1.3680043.10.999.880")
                 .transfer_syntax("1.2.840.10008.1.2.1"),

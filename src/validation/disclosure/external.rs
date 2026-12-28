@@ -3,9 +3,8 @@
 
 use std::sync::OnceLock;
 
-use dicom_core::dictionary::{DataDictionary, DataDictionaryEntry};
-use dicom_core::Tag;
-use dicom_dictionary_std::{tags, StandardDataDictionary};
+use wsi_dicom_core::Tag;
+use wsi_dicom_core::{keyword, tags};
 
 use super::{withholds, WITHHELD};
 use crate::validation::iod::deidentification::{confidentiality_attributes, TagPattern};
@@ -99,8 +98,8 @@ fn labels() -> &'static [(String, String, bool)] {
         let mut add = |name: &str, tag: Tag| {
             let label = format!("{name} {tag}");
             labels.push((format!(" {} ", words(name)), label.clone(), withholds(tag)));
-            if let Some(entry) = StandardDataDictionary.by_tag(tag) {
-                labels.push((format!(" {} ", words(entry.alias())), label, withholds(tag)));
+            if let Some(alias) = keyword(tag) {
+                labels.push((format!(" {} ", words(alias)), label, withholds(tag)));
             }
         };
         for row in confidentiality_attributes() {

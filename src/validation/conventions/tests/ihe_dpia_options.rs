@@ -1,8 +1,8 @@
 //! File and set regressions for the DPIA 1.5 options.
 
-use dicom_core::value::PixelFragmentSequence;
-use dicom_core::{DataElement, VR};
-use dicom_dictionary_std::{tags, uids};
+use wsi_dicom_core::PixelSequence;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Element, Vr};
 
 use super::fixture::{item, sq, text, Image};
 use super::*;
@@ -21,7 +21,7 @@ fn a_monochrome_image_is_outside_the_true_color_option() {
     let scan = Scan::conformant(70).edit(VOLUME_3, |object| {
         object.put(text(
             tags::PHOTOMETRIC_INTERPRETATION,
-            VR::CS,
+            Vr::CS,
             "MONOCHROME2",
         ));
     });
@@ -75,7 +75,7 @@ fn the_option_requires_a_pyramid_tiled_full_and_one_z_plane() {
     let two_pyramids = Scan::conformant(74).edit(VOLUME_3, |object| {
         object.put(text(
             tags::PYRAMID_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.8.74.99",
         ));
     });
@@ -102,9 +102,9 @@ fn the_option_requires_a_pyramid_tiled_full_and_one_z_plane() {
         object.put(sq(
             tags::TOTAL_PIXEL_MATRIX_ORIGIN_SEQUENCE,
             vec![item(vec![
-                text(tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, VR::DS, "20"),
-                text(tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, VR::DS, "10"),
-                text(tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, VR::DS, "2.5"),
+                text(tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, Vr::DS, "20"),
+                text(tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, Vr::DS, "10"),
+                text(tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, Vr::DS, "2.5"),
             ])],
         ));
     });
@@ -126,7 +126,7 @@ fn pyramid_images_share_the_frame_of_reference() {
     let scan = Scan::conformant(75).edit(VOLUME_2, |object| {
         object.put(text(
             tags::FRAME_OF_REFERENCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.8.75.99",
         ));
     });
@@ -144,7 +144,7 @@ fn one_scan_has_one_acquisition_uid() {
     let scan = Scan::conformant(76).edit(OVERVIEW, |object| {
         object.put(text(
             tags::ACQUISITION_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.8.76.99",
         ));
     });
@@ -160,10 +160,10 @@ fn one_scan_has_one_acquisition_uid() {
 #[test]
 fn concatenation_members_are_not_permitted() {
     let scan = Scan::conformant(77).edit(VOLUME_1, |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::CONCATENATION_FRAME_OFFSET_NUMBER,
-            VR::UL,
-            dicom_core::PrimitiveValue::from(0u32),
+            Vr::UL,
+            wsi_dicom_core::PrimitiveValue::from(0u32),
         ));
     });
     assert_outcome(
@@ -185,10 +185,10 @@ fn encapsulated_pixel_data_needs_an_offset_table() {
             .fragments()
             .expect("fragments")
             .to_vec();
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::PIXEL_DATA,
-            VR::OB,
-            PixelFragmentSequence::new(Vec::<u32>::new(), fragments),
+            Vr::OB,
+            PixelSequence::new(Vec::<u32>::new(), fragments),
         ));
     });
     let report = assert_outcome(
@@ -238,9 +238,9 @@ fn a_completion_document_is_recognised_in_any_code_value_attribute() {
         object.put(sq(
             tags::CONCEPT_NAME_CODE_SEQUENCE,
             vec![item(vec![
-                text(tags::LONG_CODE_VALUE, VR::UC, "113034"),
-                text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "DCM"),
-                text(tags::CODE_MEANING, VR::LO, "Complete Acquisition Content"),
+                text(tags::LONG_CODE_VALUE, Vr::UC, "113034"),
+                text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, "DCM"),
+                text(tags::CODE_MEANING, Vr::LO, "Complete Acquisition Content"),
             ])],
         ));
     });
@@ -287,7 +287,7 @@ fn the_completion_document_lists_whole_images_of_the_scan() {
             .expect("references");
         references.items_mut().expect("items")[0].put(text(
             tags::REFERENCED_FRAME_NUMBER,
-            VR::IS,
+            Vr::IS,
             "1",
         ));
         image.put(references);
@@ -323,7 +323,7 @@ fn the_completion_document_is_a_new_series_with_the_images_identity() {
     let series = Scan::conformant(83);
     let image_series = series.slide.series.clone();
     let same_series = series.edit(COMPLETION, |object| {
-        object.put(text(tags::SERIES_INSTANCE_UID, VR::UI, &image_series));
+        object.put(text(tags::SERIES_INSTANCE_UID, Vr::UI, &image_series));
     });
     assert_outcome(
         "options-completion-series",
@@ -333,8 +333,8 @@ fn the_completion_document_is_a_new_series_with_the_images_identity() {
         &[KOS_NOTE],
     );
     let other_patient = Scan::conformant(84).edit(COMPLETION, |object| {
-        object.put(text(tags::PATIENT_ID, VR::LO, "SOMEONE-ELSE"));
-        object.put(text(tags::CONTAINER_IDENTIFIER, VR::LO, "SLIDE-9"));
+        object.put(text(tags::PATIENT_ID, Vr::LO, "SOMEONE-ELSE"));
+        object.put(text(tags::CONTAINER_IDENTIFIER, Vr::LO, "SLIDE-9"));
     });
     let report = assert_outcome(
         "options-completion-identity",

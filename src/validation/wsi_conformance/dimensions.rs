@@ -5,11 +5,11 @@
 
 use std::collections::BTreeMap;
 
-use dicom_core::value::Value;
-use dicom_core::{Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Element;
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{Tag, Vr};
 
 use super::wsi_image::{sequence, string, tag_values};
 use crate::validation::disclosure::{shown, withholds};
@@ -24,7 +24,7 @@ struct Dimension {
     group: Option<Tag>,
 }
 
-pub(super) fn validate_dimension_indices(object: &InMemDicomObject) -> Vec<String> {
+pub(super) fn validate_dimension_indices(object: &Dataset) -> Vec<String> {
     let mut violations = Vec::new();
     let shared = sequence(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE).first();
     let per_frame = sequence(object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
@@ -61,7 +61,7 @@ pub(super) fn validate_dimension_indices(object: &InMemDicomObject) -> Vec<Strin
         }
         // The block a Private Data Element belongs to is reserved where the
         // element is: in the Functional Group Item, or at the top level.
-        let holders: Vec<&InMemDicomObject> = match group {
+        let holders: Vec<&Dataset> = match group {
             Some(group) => group_items(shared, per_frame, group),
             None => vec![object],
         };
@@ -74,7 +74,7 @@ pub(super) fn validate_dimension_indices(object: &InMemDicomObject) -> Vec<Strin
             &mut violations,
         );
         if let Some(group) = group {
-            let frame_items: Vec<&InMemDicomObject> = shared.into_iter().chain(per_frame).collect();
+            let frame_items: Vec<&Dataset> = shared.into_iter().chain(per_frame).collect();
             private_creator(
                 &label,
                 group,
@@ -97,10 +97,10 @@ pub(super) fn validate_dimension_indices(object: &InMemDicomObject) -> Vec<Strin
 /// The Items of Functional Group Sequence `group` in the Shared and Per-Frame
 /// Items.
 fn group_items<'a>(
-    shared: Option<&'a InMemDicomObject>,
-    per_frame: &'a [InMemDicomObject],
+    shared: Option<&'a Dataset>,
+    per_frame: &'a [Dataset],
     group: Tag,
-) -> Vec<&'a InMemDicomObject> {
+) -> Vec<&'a Dataset> {
     shared
         .into_iter()
         .chain(per_frame)
@@ -114,8 +114,8 @@ fn private_creator(
     label: &str,
     pointer: Tag,
     creator_tag: Tag,
-    item: &InMemDicomObject,
-    holders: &[&InMemDicomObject],
+    item: &Dataset,
+    holders: &[&Dataset],
     violations: &mut Vec<String>,
 ) {
     if pointer.group().is_multiple_of(2) || pointer.element() < 0x1000 {
@@ -145,10 +145,10 @@ fn private_creator(
 /// Value of the indexed Attribute, and Frames without it share one index of
 /// their own.
 fn frame_indices(
-    object: &InMemDicomObject,
+    object: &Dataset,
     dimensions: &[Dimension],
-    shared: Option<&InMemDicomObject>,
-    per_frame: &[InMemDicomObject],
+    shared: Option<&Dataset>,
+    per_frame: &[Dataset],
     violations: &mut Vec<String>,
 ) {
     let mut indices: Vec<BTreeMap<u32, Seen>> =
@@ -336,9 +336,9 @@ struct Scale {
 /// either spacing.
 fn physical_scale(
     pointer: Tag,
-    object: &InMemDicomObject,
-    shared: Option<&InMemDicomObject>,
-    per_frame: &[InMemDicomObject],
+    object: &Dataset,
+    shared: Option<&Dataset>,
+    per_frame: &[Dataset],
 ) -> Option<Scale> {
     let positive = |value: &f64| value.is_finite() && *value > 0.0;
     match pointer {
@@ -500,8 +500,8 @@ impl Indexed {
 
 fn indexed_value(
     dimension: &Dimension,
-    shared: Option<&InMemDicomObject>,
-    frame: &InMemDicomObject,
+    shared: Option<&Dataset>,
+    frame: &Dataset,
 ) -> Option<Indexed> {
     let element = [Some(frame), shared]
         .into_iter()
@@ -521,7 +521,7 @@ const PIXEL_POSITIONS: [Tag; 2] = [
     tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX,
 ];
 
-fn indexed(element: &InMemElement) -> Option<Indexed> {
+fn indexed(element: &Element) -> Option<Indexed> {
     let primitive = match element.value() {
         Value::Primitive(primitive) => primitive,
         // A pointer to a Functional Group Sequence indexes all of its content.
@@ -533,11 +533,11 @@ fn indexed(element: &InMemElement) -> Option<Indexed> {
     let integer = PIXEL_POSITIONS.contains(&element.header().tag)
         || matches!(
             element.vr(),
-            VR::US | VR::SS | VR::UL | VR::SL | VR::IS | VR::SV | VR::UV
+            Vr::US | Vr::SS | Vr::UL | Vr::SL | Vr::IS | Vr::SV | Vr::UV
         );
     let parsed = if integer {
         element.to_multi_int::<i64>().ok().map(Indexed::Integers)
-    } else if matches!(element.vr(), VR::DS | VR::FL | VR::FD) {
+    } else if matches!(element.vr(), Vr::DS | Vr::FL | Vr::FD) {
         element.to_multi_float64().ok().map(Indexed::Decimals)
     } else {
         None

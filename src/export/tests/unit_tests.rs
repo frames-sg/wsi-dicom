@@ -146,7 +146,7 @@ fn export_preserves_anisotropic_pixel_spacing_in_dicom_order() {
         export_dicom_instance_jobs(&slide, &request, &options, &metadata, &identity, &jobs)
             .unwrap();
 
-    let object = dicom_object::open_file(&reports[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&reports[0].path).unwrap();
     let shared = object
         .element(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE)
         .unwrap()
@@ -199,7 +199,7 @@ fn export_writes_governed_spacing_when_source_calibration_is_missing() {
         export_dicom_instance_jobs(&slide, &request, &options, &metadata, &identity, &jobs)
             .unwrap();
 
-    let object = dicom_object::open_file(&reports[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&reports[0].path).unwrap();
     let shared = object
         .element(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE)
         .unwrap()

@@ -3,9 +3,9 @@
 //! identities, and the whole report of a scan whose every identifying Value
 //! is one sentinel string, read as files and as DICOM JSON.
 
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
 
 use super::fixture::{item, sq, text};
 use super::*;
@@ -23,23 +23,23 @@ const PROFILES: [ConventionProfile; 6] = [
 ];
 
 /// The Value Representations a sentinel string is planted in.
-const TEXT_VRS: [VR; 16] = [
-    VR::AE,
-    VR::AS,
-    VR::CS,
-    VR::DA,
-    VR::DS,
-    VR::DT,
-    VR::IS,
-    VR::LO,
-    VR::LT,
-    VR::PN,
-    VR::SH,
-    VR::ST,
-    VR::TM,
-    VR::UC,
-    VR::UR,
-    VR::UT,
+const TEXT_VRS: [Vr; 16] = [
+    Vr::AE,
+    Vr::AS,
+    Vr::CS,
+    Vr::DA,
+    Vr::DS,
+    Vr::DT,
+    Vr::IS,
+    Vr::LO,
+    Vr::LT,
+    Vr::PN,
+    Vr::SH,
+    Vr::ST,
+    Vr::TM,
+    Vr::UC,
+    Vr::UR,
+    Vr::UT,
 ];
 
 /// Every message of the convention report: checks and advisories.
@@ -64,25 +64,25 @@ fn convention_messages_withhold_identifying_values() {
     let scan = Scan::conformant(130)
         // An annotation and a completion KOS of another patient and slide.
         .edit(ANNOTATION, |object| {
-            object.put(text(tags::PATIENT_ID, VR::LO, "MRN12345"));
-            object.put(text(tags::PATIENT_NAME, VR::PN, "DOE^JANE"));
+            object.put(text(tags::PATIENT_ID, Vr::LO, "MRN12345"));
+            object.put(text(tags::PATIENT_NAME, Vr::PN, "DOE^JANE"));
         })
         .edit(COMPLETION, |object| {
-            object.put(text(tags::PATIENT_ID, VR::LO, "MRN12345"));
-            object.put(text(tags::CONTAINER_IDENTIFIER, VR::LO, "DOE^JANE"));
+            object.put(text(tags::PATIENT_ID, Vr::LO, "MRN12345"));
+            object.put(text(tags::CONTAINER_IDENTIFIER, Vr::LO, "DOE^JANE"));
         })
         // A Series of two slides, a barcode of another, and a Request
         // Attributes Item of another accession.
         .edit(VOLUME_3, |object| {
-            object.put(text(tags::CONTAINER_IDENTIFIER, VR::LO, "DOE^JANE"));
+            object.put(text(tags::CONTAINER_IDENTIFIER, Vr::LO, "DOE^JANE"));
         })
         .edit(LABEL, |object| {
-            object.put(text(tags::BARCODE_VALUE, VR::LT, "MRN12345"));
+            object.put(text(tags::BARCODE_VALUE, Vr::LT, "MRN12345"));
         })
         .edit(VOLUME_2, |object| {
             object.put(sq(
                 tags::REQUEST_ATTRIBUTES_SEQUENCE,
-                vec![item(vec![text(tags::ACCESSION_NUMBER, VR::SH, "MRN12345")])],
+                vec![item(vec![text(tags::ACCESSION_NUMBER, Vr::SH, "MRN12345")])],
             ));
         });
     let dir = FixtureDir::new("withheld-conventions");
@@ -129,7 +129,7 @@ const SENTINEL_STEM: &str = "QZXSENTINEL";
 
 /// Puts `sentinel` in each text Value of `object`, a Data Set whose Values
 /// `nesting` withholds, that messages withhold; returns how many.
-fn plant(object: &mut InMemDicomObject, nesting: Nesting, sentinel: &str) -> usize {
+fn plant(object: &mut Dataset, nesting: Nesting, sentinel: &str) -> usize {
     let tags: Vec<Tag> = object.iter().map(|element| element.header().tag).collect();
     let mut planted = 0;
     for tag in tags {
@@ -147,7 +147,7 @@ fn plant(object: &mut InMemDicomObject, nesting: Nesting, sentinel: &str) -> usi
             }
             object.put(element);
         } else if TEXT_VRS.contains(&vr) && nesting.withholds(tag) {
-            object.put(DataElement::new(tag, vr, PrimitiveValue::from(sentinel)));
+            object.put(Element::new(tag, vr, PrimitiveValue::from(sentinel)));
             planted += 1;
         }
     }

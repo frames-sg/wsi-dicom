@@ -7,9 +7,9 @@
 //! UIDREF, PNAME, COMPOSITE, WAVEFORM and CONTAINER Macros bind no Value
 //! beyond the Type, VR and Value Set the tables check.
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Tag;
 
 use super::tree::{At, Tree};
 use super::{Findings, CITATION};
@@ -48,7 +48,7 @@ pub(super) fn check(tree: &Tree<'_>, findings: &mut Findings) {
 /// lines separated by CR LF, but otherwise no format control characters".
 /// ESC introduces the code extensions of Specific Character Set (PS3.5
 /// 6.1.2.5), not format control.
-fn text_value(object: &InMemDicomObject, at: At<'_, '_>, findings: &mut Findings) {
+fn text_value(object: &Dataset, at: At<'_, '_>, findings: &mut Findings) {
     let Some(text) = object
         .get(tags::TEXT_VALUE)
         .and_then(|element| element.to_str().ok())
@@ -99,7 +99,7 @@ fn control_name(character: char) -> String {
 /// C.18.1: each Value of the Measured Value Sequence Item is single, an
 /// integer or real number, and its floating point and rational
 /// representations represent Numeric Value.
-fn numeric(object: &InMemDicomObject, at: At<'_, '_>, findings: &mut Findings) {
+fn numeric(object: &Dataset, at: At<'_, '_>, findings: &mut Findings) {
     // The measured values of a Concept Table E.3.4-1 removes, such as
     // Subject Age, are withheld.
     let nesting = Nesting::default()
@@ -150,7 +150,7 @@ fn number(nesting: Nesting, tag: Tag, value: &dyn std::fmt::Display) -> String {
 }
 
 fn measured_value(
-    value: &InMemDicomObject,
+    value: &Dataset,
     (place, nesting): (&dyn Fn() -> String, Nesting),
     findings: &mut Findings,
 ) {
@@ -231,7 +231,7 @@ fn resolution(text: &str) -> f64 {
 
 /// C.18.4: Referenced Frame Numbers count from 1, and an Icon Image is no
 /// larger than 128 rows by 128 columns.
-fn image(object: &InMemDicomObject, at: At<'_, '_>, findings: &mut Findings) {
+fn image(object: &Dataset, at: At<'_, '_>, findings: &mut Findings) {
     for reference in items(object, tags::REFERENCED_SOP_SEQUENCE) {
         if let Some(frames) = integers(reference, tags::REFERENCED_FRAME_NUMBER) {
             if let Some(frame) = frames.iter().find(|frame| **frame < 1) {
@@ -312,7 +312,7 @@ fn volumetric_points(graphic_type: &str) -> Option<Points> {
 /// C.18.6: Graphic Data is (column,row) pairs as many as the Graphic Type
 /// has, within 0\0 to Columns\Rows of the referenced image; the upper bound
 /// is compared with the image when the validated set holds it.
-fn spatial(object: &InMemDicomObject, at: At<'_, '_>, findings: &mut Findings) {
+fn spatial(object: &Dataset, at: At<'_, '_>, findings: &mut Findings) {
     let Some(values) = numbers(object, tags::GRAPHIC_DATA) else {
         return;
     };
@@ -368,7 +368,7 @@ fn point_count(
 /// C.18.9: Graphic Data is (x,y,z) triplets as many as the Graphic Type
 /// has; "POLYGON ... the first and last vertices shall be the same forming a
 /// polygon; the points shall be coplanar" (C.18.9.1.2).
-fn spatial_3d(object: &InMemDicomObject, at: At<'_, '_>, findings: &mut Findings) {
+fn spatial_3d(object: &Dataset, at: At<'_, '_>, findings: &mut Findings) {
     let Some(values) = numbers(object, tags::GRAPHIC_DATA) else {
         return;
     };
@@ -455,7 +455,7 @@ fn off_plane(points: &[[f64; 3]]) -> Option<f64> {
 /// C.18.7.1.1: the temporal points each Temporal Range Type has, in
 /// whichever of Referenced Sample Positions, Time Offsets or DateTime
 /// conveys them; sample positions count from 1 (Table C.18.7-1).
-fn temporal(object: &InMemDicomObject, at: At<'_, '_>, findings: &mut Findings) {
+fn temporal(object: &Dataset, at: At<'_, '_>, findings: &mut Findings) {
     let Some(range) = string_value(object, tags::TEMPORAL_RANGE_TYPE, 1) else {
         return;
     };
@@ -527,7 +527,7 @@ const SELECTOR_VALUES: [(&str, Tag); 12] = [
 /// C.18.10: the Tabulated Values Item conveys rows and columns of the table
 /// it sizes; the Row and Column Definition Sequences are sorted by number,
 /// and the Cell Values Sequence is in row-major order, then by column.
-fn table(object: &InMemDicomObject, at: At<'_, '_>, findings: &mut Findings) {
+fn table(object: &Dataset, at: At<'_, '_>, findings: &mut Findings) {
     let Some(tabulated) = items(object, tags::TABULATED_VALUES_SEQUENCE).first() else {
         return;
     };
@@ -590,7 +590,7 @@ fn table(object: &InMemDicomObject, at: At<'_, '_>, findings: &mut Findings) {
 
 /// A Definition Sequence's numbers, sorted and within the table.
 fn definitions(
-    tabulated: &InMemDicomObject,
+    tabulated: &Dataset,
     sequence: Tag,
     number: Tag,
     limit: Option<i64>,
@@ -627,7 +627,7 @@ fn definitions(
 /// A Cell Values Item names a cell, a whole row or a whole column of the
 /// table, with one Value per cell it fills.
 fn cell_extent(
-    cell: &InMemDicomObject,
+    cell: &Dataset,
     row: Option<i64>,
     column: Option<i64>,
     rows: Option<i64>,

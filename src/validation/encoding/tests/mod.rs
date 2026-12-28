@@ -34,7 +34,7 @@ fn long(vr: &[u8; 2]) -> bool {
             | b"UR"
             | b"UT"
             | b"UV"
-    ) || dicom_core::VR::from_binary(*vr).is_none()
+    ) || wsi_dicom_core::Vr::from_bytes(*vr).is_none()
 }
 
 #[derive(Clone, Default)]

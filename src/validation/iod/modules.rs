@@ -6,9 +6,9 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Element;
 
 use super::conditions::evaluate;
 use super::engine::{
@@ -78,7 +78,7 @@ impl<'m> ModuleRows<'m> {
     }
 
     /// Whether the object encodes any of the Module's top-level rows.
-    fn encoded_in(&self, root: &InMemDicomObject) -> bool {
+    fn encoded_in(&self, root: &Dataset) -> bool {
         self.rows()
             .iter()
             .any(|definition| has(root, tag_of(definition.attribute.tag)))
@@ -128,7 +128,7 @@ fn is_overlay_tag(tag: u32) -> bool {
 }
 
 /// The overlay groups 6000 to 601E (even) holding any Data Element.
-fn overlay_groups(root: &InMemDicomObject) -> Vec<u16> {
+fn overlay_groups(root: &Dataset) -> Vec<u16> {
     (FIRST_OVERLAY_GROUP..=LAST_OVERLAY_GROUP)
         .step_by(2)
         .filter(|group| {
@@ -140,7 +140,7 @@ fn overlay_groups(root: &InMemDicomObject) -> Vec<u16> {
 
 /// The tags among `signature` the object encodes, in every overlay group for
 /// an Overlay Plane tag.
-fn present_tags(root: &InMemDicomObject, signature: &[u32], overlays: &[u16]) -> Vec<u32> {
+fn present_tags(root: &Dataset, signature: &[u32], overlays: &[u16]) -> Vec<u32> {
     let mut present = Vec::new();
     for tag in signature {
         if is_overlay_tag(*tag) {
@@ -248,7 +248,7 @@ fn module_applies(
 /// present (PS3.3 C.1.2.3 lets Modules share Attributes); one without such an
 /// Attribute is present when any of its top-level rows is, and an Overlay
 /// Plane Module when any overlay group is.
-fn module_present(root: &InMemDicomObject, module: &ModuleRows<'_>, overlays: &[u16]) -> bool {
+fn module_present(root: &Dataset, module: &ModuleRows<'_>, overlays: &[u16]) -> bool {
     if module.repeats() {
         return !overlays.is_empty();
     }
@@ -260,12 +260,7 @@ fn module_present(root: &InMemDicomObject, module: &ModuleRows<'_>, overlays: &[
 }
 
 /// Modules the IOD Content Constraints say shall not be present.
-fn check_forbidden_modules(
-    findings: &mut Findings,
-    root: &InMemDicomObject,
-    iod: &Iod,
-    overlays: &[u16],
-) {
+fn check_forbidden_modules(findings: &mut Findings, root: &Dataset, iod: &Iod, overlays: &[u16]) {
     for module in iod.forbidden_modules {
         let present = present_tags(root, module.signature, overlays);
         if present.is_empty() {
@@ -294,7 +289,7 @@ fn check_forbidden_modules(
 /// Modules of which the IOD Content Constraints require exactly one.
 fn check_exclusive_modules(
     findings: &mut Findings,
-    root: &InMemDicomObject,
+    root: &Dataset,
     iod: &Iod,
     modules: &[ModuleRows<'_>],
     overlays: &[u16],
@@ -402,8 +397,8 @@ fn standard_group_attributes() -> &'static BTreeMap<u32, StandardAttribute> {
 fn check_private_group(
     findings: &mut Findings,
     path: &str,
-    group_item: &InMemDicomObject,
-    element: &InMemElement,
+    group_item: &Dataset,
+    element: &Element,
     standard: &BTreeMap<u32, StandardAttribute>,
 ) {
     let Some(private_items) = element.items() else {
@@ -432,8 +427,8 @@ fn check_private_group(
 
 /// The quoted Private Creator (gggg,00xx) of the Private Data Element
 /// (gggg,xxee) in `item`, or that none is present (PS3.5 7.8.1).
-fn private_creator(item: &InMemDicomObject, tag: dicom_core::Tag) -> String {
-    let creator = dicom_core::Tag(tag.group(), tag.element() >> 8);
+fn private_creator(item: &Dataset, tag: wsi_dicom_core::Tag) -> String {
+    let creator = wsi_dicom_core::Tag(tag.group(), tag.element() >> 8);
     string_value(item, creator, 1).map_or_else(
         || format!("{} absent", tag_text(raw_tag(creator))),
         |name| shown(creator, &name).to_string(),
@@ -443,9 +438,9 @@ fn private_creator(item: &InMemDicomObject, tag: dicom_core::Tag) -> String {
 /// The Shared Item, then each Per-Frame Item, with its path and the
 /// Functional Group Items that describe its Frame.
 fn group_items<'a>(
-    shared: Option<&'a InMemDicomObject>,
-    per_frame: &'a [InMemDicomObject],
-) -> Vec<(String, &'a InMemDicomObject, Frame<'a>)> {
+    shared: Option<&'a Dataset>,
+    per_frame: &'a [Dataset],
+) -> Vec<(String, &'a Dataset, Frame<'a>)> {
     let shared_frame = Frame {
         shared,
         per_frame: None,
@@ -472,7 +467,7 @@ fn group_items<'a>(
         .collect()
 }
 
-fn contains_group(item: &InMemDicomObject, group: &FunctionalGroupMacro) -> bool {
+fn contains_group(item: &Dataset, group: &FunctionalGroupMacro) -> bool {
     group.sequences.iter().any(|tag| has(item, tag_of(*tag)))
 }
 
@@ -480,8 +475,8 @@ fn check_group_usage(
     findings: &mut Findings,
     scope: &Scope<'_>,
     group: &FunctionalGroupMacro,
-    shared: Option<&InMemDicomObject>,
-    per_frame: &[InMemDicomObject],
+    shared: Option<&Dataset>,
+    per_frame: &[Dataset],
     per_frame_present: bool,
 ) {
     let in_shared = shared.is_some_and(|item| contains_group(item, group));
@@ -544,7 +539,7 @@ fn check_group_items(
     findings: &mut Findings,
     scope: &Scope<'_>,
     group: &FunctionalGroupMacro,
-    groups: &[(String, &InMemDicomObject, Frame<'_>)],
+    groups: &[(String, &Dataset, Frame<'_>)],
 ) {
     let mut flattened = Vec::new();
     let mut dynamic = Vec::new();

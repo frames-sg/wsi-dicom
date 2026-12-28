@@ -10,49 +10,49 @@
 // Source part16.xml SHA-256 45b902865063ed86cdfbb23490ffb2eb18a3cadeda7b62a2aa1287b3f7e145f4
 // Source part18.xml SHA-256 5e389cd99a453f91e93410ce7488a08131e53e290ba07878e9a0f32cfa7d78f2
 
-use dicom_core::VR;
+use wsi_dicom_core::Vr;
 
 use super::model::{DictionaryEntry, ValueMultiplicity};
 
-const NO_VR: &[VR] = &[];
-const AE: &[VR] = &[VR::AE];
-const AS: &[VR] = &[VR::AS];
-const AT: &[VR] = &[VR::AT];
-const CS: &[VR] = &[VR::CS];
-const DA: &[VR] = &[VR::DA];
-const DS: &[VR] = &[VR::DS];
-const DT: &[VR] = &[VR::DT];
-const FD: &[VR] = &[VR::FD];
-const FL: &[VR] = &[VR::FL];
-const IS: &[VR] = &[VR::IS];
-const LO: &[VR] = &[VR::LO];
-const LT: &[VR] = &[VR::LT];
-const OB: &[VR] = &[VR::OB];
-const OB_OW: &[VR] = &[VR::OB, VR::OW];
-const OD: &[VR] = &[VR::OD];
-const OF: &[VR] = &[VR::OF];
-const OL: &[VR] = &[VR::OL];
-const OV: &[VR] = &[VR::OV];
-const OW: &[VR] = &[VR::OW];
-const PN: &[VR] = &[VR::PN];
-const SH: &[VR] = &[VR::SH];
-const SL: &[VR] = &[VR::SL];
-const SQ: &[VR] = &[VR::SQ];
-const SS: &[VR] = &[VR::SS];
-const ST: &[VR] = &[VR::ST];
-const SV: &[VR] = &[VR::SV];
-const TM: &[VR] = &[VR::TM];
-const UC: &[VR] = &[VR::UC];
-const UI: &[VR] = &[VR::UI];
-const UL: &[VR] = &[VR::UL];
-const UN: &[VR] = &[VR::UN];
-const UR: &[VR] = &[VR::UR];
-const US: &[VR] = &[VR::US];
-const US_OW: &[VR] = &[VR::US, VR::OW];
-const US_SS: &[VR] = &[VR::US, VR::SS];
-const US_SS_OW: &[VR] = &[VR::US, VR::SS, VR::OW];
-const UT: &[VR] = &[VR::UT];
-const UV: &[VR] = &[VR::UV];
+const NO_VR: &[Vr] = &[];
+const AE: &[Vr] = &[Vr::AE];
+const AS: &[Vr] = &[Vr::AS];
+const AT: &[Vr] = &[Vr::AT];
+const CS: &[Vr] = &[Vr::CS];
+const DA: &[Vr] = &[Vr::DA];
+const DS: &[Vr] = &[Vr::DS];
+const DT: &[Vr] = &[Vr::DT];
+const FD: &[Vr] = &[Vr::FD];
+const FL: &[Vr] = &[Vr::FL];
+const IS: &[Vr] = &[Vr::IS];
+const LO: &[Vr] = &[Vr::LO];
+const LT: &[Vr] = &[Vr::LT];
+const OB: &[Vr] = &[Vr::OB];
+const OB_OW: &[Vr] = &[Vr::OB, Vr::OW];
+const OD: &[Vr] = &[Vr::OD];
+const OF: &[Vr] = &[Vr::OF];
+const OL: &[Vr] = &[Vr::OL];
+const OV: &[Vr] = &[Vr::OV];
+const OW: &[Vr] = &[Vr::OW];
+const PN: &[Vr] = &[Vr::PN];
+const SH: &[Vr] = &[Vr::SH];
+const SL: &[Vr] = &[Vr::SL];
+const SQ: &[Vr] = &[Vr::SQ];
+const SS: &[Vr] = &[Vr::SS];
+const ST: &[Vr] = &[Vr::ST];
+const SV: &[Vr] = &[Vr::SV];
+const TM: &[Vr] = &[Vr::TM];
+const UC: &[Vr] = &[Vr::UC];
+const UI: &[Vr] = &[Vr::UI];
+const UL: &[Vr] = &[Vr::UL];
+const UN: &[Vr] = &[Vr::UN];
+const UR: &[Vr] = &[Vr::UR];
+const US: &[Vr] = &[Vr::US];
+const US_OW: &[Vr] = &[Vr::US, Vr::OW];
+const US_SS: &[Vr] = &[Vr::US, Vr::SS];
+const US_SS_OW: &[Vr] = &[Vr::US, Vr::SS, Vr::OW];
+const UT: &[Vr] = &[Vr::UT];
+const UV: &[Vr] = &[Vr::UV];
 const VM_1_N: ValueMultiplicity = ValueMultiplicity { min: 1, max: None, step: 1 };
 const VM_1: ValueMultiplicity = ValueMultiplicity { min: 1, max: Some(1), step: 1 };
 const VM_1_2: ValueMultiplicity = ValueMultiplicity { min: 1, max: Some(2), step: 1 };
@@ -75,11 +75,11 @@ const VM_9: ValueMultiplicity = ValueMultiplicity { min: 9, max: Some(9), step: 
 const VM_16: ValueMultiplicity = ValueMultiplicity { min: 16, max: Some(16), step: 1 };
 const VM_NONE: ValueMultiplicity = ValueMultiplicity { min: 0, max: None, step: 1 };
 
-const fn d(tag: u32, vr: &'static [VR], vm: ValueMultiplicity) -> DictionaryEntry {
+const fn d(tag: u32, vr: &'static [Vr], vm: ValueMultiplicity) -> DictionaryEntry {
     DictionaryEntry { tag, mask: u32::MAX, vr, vm, retired: false }
 }
 
-const fn r(tag: u32, vr: &'static [VR], vm: ValueMultiplicity) -> DictionaryEntry {
+const fn r(tag: u32, vr: &'static [Vr], vm: ValueMultiplicity) -> DictionaryEntry {
     DictionaryEntry { tag, mask: u32::MAX, vr, vm, retired: true }
 }
 

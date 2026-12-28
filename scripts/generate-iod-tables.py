@@ -3199,7 +3199,7 @@ class Emitter:
 
     def dictionary(self, digests):
         self.header(digests)
-        self.emit("use dicom_core::VR;")
+        self.emit("use wsi_dicom_core::Vr;")
         self.emit()
         self.emit("use super::model::{DictionaryEntry, ValueMultiplicity};")
         self.emit()
@@ -3210,8 +3210,8 @@ class Emitter:
             key=lambda vm: (vm[0], vm[1] or 0, vm[2]),
         )
         for vrs in vr_sets:
-            body = ", ".join(f"VR::{vr}" for vr in vrs)
-            self.emit(f"const {vr_ident(vrs)}: &[VR] = &[{body}];")
+            body = ", ".join(f"Vr::{vr}" for vr in vrs)
+            self.emit(f"const {vr_ident(vrs)}: &[Vr] = &[{body}];")
         for low, high, step in vms:
             high_text = "None" if high is None else f"Some({high})"
             self.emit(
@@ -3220,11 +3220,11 @@ class Emitter:
             )
         self.emit("const VM_NONE: ValueMultiplicity = ValueMultiplicity { min: 0, max: None, step: 1 };")
         self.emit()
-        self.emit("const fn d(tag: u32, vr: &'static [VR], vm: ValueMultiplicity) -> DictionaryEntry {")
+        self.emit("const fn d(tag: u32, vr: &'static [Vr], vm: ValueMultiplicity) -> DictionaryEntry {")
         self.emit("    DictionaryEntry { tag, mask: u32::MAX, vr, vm, retired: false }")
         self.emit("}")
         self.emit()
-        self.emit("const fn r(tag: u32, vr: &'static [VR], vm: ValueMultiplicity) -> DictionaryEntry {")
+        self.emit("const fn r(tag: u32, vr: &'static [Vr], vm: ValueMultiplicity) -> DictionaryEntry {")
         self.emit("    DictionaryEntry { tag, mask: u32::MAX, vr, vm, retired: true }")
         self.emit("}")
         self.emit()

@@ -1,15 +1,15 @@
 //! PS3.10 7.1 File Meta Information, parsed from the encoded bytes.
 //!
-//! dicom-object substitutes defaults for missing File Meta elements and
+//! The typed reader substitutes defaults for missing File Meta elements and
 //! recomputes the group length, so the group is re-read here as encoded.
 
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile};
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Value, Vr};
 
 use super::engine::{by_tag, flatten, Level, Presence, Walk};
 use super::report::{tag_text, Family, Findings};
@@ -27,7 +27,7 @@ const CITATION: &str = "PS3.10 7.1 Table 7.1-1";
 
 struct RawElement {
     tag: Tag,
-    vr: VR,
+    vr: Vr,
     value: Vec<u8>,
 }
 
@@ -44,7 +44,7 @@ struct RawGroup {
 /// 8.6 gives its Media Storage SOP Instance UID the File-set UID.
 pub(super) fn check_file_meta(
     path: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     directory: bool,
     findings: &mut Findings,
 ) {
@@ -83,7 +83,7 @@ pub(super) fn check_file_meta(
             });
         }
     }
-    let root: &InMemDicomObject = object;
+    let root: &Dataset = object;
     if let Some(element) = root
         .iter()
         .find(|element| element.header().tag.group() == 0x0002)
@@ -125,7 +125,7 @@ pub(in crate::validation) fn data_set_start(path: &Path) -> Result<(u64, String)
 /// presence, VR, VM and value format, and the version. Returns the group's
 /// Table 7.1-1 elements as a data set, or `None` (after recording why) when
 /// it cannot be read.
-fn check_encoded_group(path: &Path, family: &mut Family) -> Option<InMemDicomObject> {
+fn check_encoded_group(path: &Path, family: &mut Family) -> Option<Dataset> {
     let group = match read_group(path, family) {
         Ok(group) => group,
         Err(reason) => {
@@ -134,7 +134,7 @@ fn check_encoded_group(path: &Path, family: &mut Family) -> Option<InMemDicomObj
         }
     };
     let elements = &group.elements;
-    for element in elements.iter().filter(|element| element.vr == VR::UN) {
+    for element in elements.iter().filter(|element| element.vr == Vr::UN) {
         family.push(|| {
             format!(
                 "{}: VR UN, which shall not be used for File Meta Information Data Elements (PS3.5 {} 6.2.2, {CITATION})",
@@ -292,7 +292,7 @@ fn read_group(path: &Path, family: &mut Family) -> Result<RawGroup, String> {
     })?;
     let mut elements = vec![RawElement {
         tag: group_length_tag,
-        vr: VR::UL,
+        vr: Vr::UL,
         value: first[8..12].to_vec(),
     }];
     let mut offset = 0usize;
@@ -333,7 +333,7 @@ fn parse_element(
         .get(start..start + 8)
         .ok_or("File Meta Information Group Length cuts an element header")?;
     let tag = Tag(u16_at(header, 0), u16_at(header, 2));
-    let vr = VR::from_binary([header[4], header[5]])
+    let vr = Vr::from_bytes([header[4], header[5]])
         .ok_or_else(|| format!("{} has an invalid VR", tag_text(raw_tag(tag))))?;
     let (length, value_start) = if long_length(vr) {
         let extended = group
@@ -374,22 +374,22 @@ fn parse_element(
 }
 
 /// PS3.5 Table 7.1-1: VRs with a 4-byte Value Length in Explicit VR.
-pub(in crate::validation) fn long_length(vr: VR) -> bool {
+pub(in crate::validation) fn long_length(vr: Vr) -> bool {
     matches!(
         vr,
-        VR::OB
-            | VR::OD
-            | VR::OF
-            | VR::OL
-            | VR::OV
-            | VR::OW
-            | VR::SQ
-            | VR::SV
-            | VR::UC
-            | VR::UN
-            | VR::UR
-            | VR::UT
-            | VR::UV
+        Vr::OB
+            | Vr::OD
+            | Vr::OF
+            | Vr::OL
+            | Vr::OV
+            | Vr::OW
+            | Vr::SQ
+            | Vr::SV
+            | Vr::UC
+            | Vr::UN
+            | Vr::UR
+            | Vr::UT
+            | Vr::UV
     )
 }
 
@@ -398,11 +398,11 @@ fn u16_at(bytes: &[u8], offset: usize) -> u16 {
 }
 
 /// The elements as an in-memory Data Set, so the generic checks apply to them.
-fn meta_object<'a>(elements: impl Iterator<Item = &'a RawElement>) -> InMemDicomObject {
-    let mut object = InMemDicomObject::new_empty();
+fn meta_object<'a>(elements: impl Iterator<Item = &'a RawElement>) -> Dataset {
+    let mut object = Dataset::new();
     for element in elements {
         let value = match element.vr {
-            VR::UL => PrimitiveValue::U32(
+            Vr::UL => PrimitiveValue::U32(
                 element
                     .value
                     .as_chunks::<4>()
@@ -411,21 +411,21 @@ fn meta_object<'a>(elements: impl Iterator<Item = &'a RawElement>) -> InMemDicom
                     .map(|chunk| u32::from_le_bytes(*chunk))
                     .collect(),
             ),
-            VR::AE | VR::CS | VR::SH | VR::LO | VR::UI => {
+            Vr::AE | Vr::CS | Vr::SH | Vr::LO | Vr::UI => {
                 let text: String = element.value.iter().map(|byte| char::from(*byte)).collect();
                 PrimitiveValue::Strs(text.split('\\').map(str::to_string).collect())
             }
-            VR::UR | VR::UT | VR::ST | VR::LT => {
+            Vr::UR | Vr::UT | Vr::ST | Vr::LT => {
                 PrimitiveValue::Str(element.value.iter().map(|byte| char::from(*byte)).collect())
             }
-            _ => PrimitiveValue::U8(element.value.clone().into()),
+            _ => PrimitiveValue::U8(element.value.clone()),
         };
         let length = u32::try_from(element.value.len()).unwrap_or(u32::MAX);
-        object.put(DataElement::new_with_len(
+        object.put(Element::new_with_len(
             element.tag,
             element.vr,
-            dicom_core::Length(length),
-            value,
+            wsi_dicom_core::Length(length),
+            Value::Primitive(value),
         ));
     }
     object

@@ -1,5 +1,5 @@
-use dicom_dictionary_std::tags;
-use dicom_object::DefaultDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::DicomFile;
 
 use super::fields::{
     optional_string, optional_u64, require_numeric_value, required, required_finite_float64,
@@ -16,7 +16,7 @@ use crate::icc::validate_dicom_icc_profile;
 use crate::validation::disclosure::shown;
 use crate::validation::iod::{unpadded, EDITION};
 
-pub(super) fn validate_core_image_profile_rule(object: &DefaultDicomObject) -> Result<(), String> {
+pub(super) fn validate_core_image_profile_rule(object: &DicomFile) -> Result<(), String> {
     let image_type = required(object, tags::IMAGE_TYPE, "Image Type", |element| {
         element.to_multi_str()
     })?;
@@ -143,9 +143,7 @@ pub(super) fn validate_core_image_profile_rule(object: &DefaultDicomObject) -> R
     Ok(())
 }
 
-pub(super) fn validate_optical_path_structure_rule(
-    object: &DefaultDicomObject,
-) -> Result<(), String> {
+pub(super) fn validate_optical_path_structure_rule(object: &DicomFile) -> Result<(), String> {
     let declared = required_positive_u64(
         object,
         tags::NUMBER_OF_OPTICAL_PATHS,
@@ -242,7 +240,7 @@ pub(super) fn validate_optical_path_structure_rule(
 /// Image or a Parametric Map. A VL WSI color Optical Path also needs one
 /// (C.8.12.5.1.4).
 pub(super) fn validate_icc_rule(
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     iod: &str,
     nested: &Nested<'_>,
 ) -> Result<(), String> {
@@ -272,7 +270,7 @@ pub(super) fn validate_icc_rule(
     super::violation_result(violations)
 }
 
-fn optical_path_profiles(object: &DefaultDicomObject) -> Result<(), String> {
+fn optical_path_profiles(object: &DicomFile) -> Result<(), String> {
     let photometric = required_string(
         object,
         tags::PHOTOMETRIC_INTERPRETATION,
@@ -293,7 +291,7 @@ fn optical_path_profiles(object: &DefaultDicomObject) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn validate_monochrome_rule(object: &DefaultDicomObject) -> Result<(), String> {
+pub(super) fn validate_monochrome_rule(object: &DicomFile) -> Result<(), String> {
     let photometric = required_string(
         object,
         tags::PHOTOMETRIC_INTERPRETATION,
@@ -322,7 +320,7 @@ pub(super) fn validate_monochrome_rule(object: &DefaultDicomObject) -> Result<()
 /// Compression "01", and the Method and Ratio histories correspond Value by
 /// Value. VL WSI requires the flag, and with "01" both histories (Table
 /// C.8.12.4-1); in another IOD the Module tables decide their presence.
-pub(super) fn validate_lossy_rule(object: &DefaultDicomObject, iod: &str) -> Result<(), String> {
+pub(super) fn validate_lossy_rule(object: &DicomFile, iod: &str) -> Result<(), String> {
     let flag = if iod == VL_WSI {
         Some(required_string(
             object,
@@ -362,11 +360,7 @@ pub(super) fn validate_lossy_rule(object: &DefaultDicomObject, iod: &str) -> Res
 /// C.7.6.1.1.5.1 and C.7.6.1.1.5.2: the Method and Ratio Values of
 /// successive steps correspond in order, so they are as many; the last
 /// Method names the coding the Frames show. `required` asks for both.
-fn lossy_history(
-    object: &DefaultDicomObject,
-    encoding: Lossiness,
-    required: bool,
-) -> Result<(), String> {
+fn lossy_history(object: &DicomFile, encoding: Lossiness, required: bool) -> Result<(), String> {
     let methods = match object.element(tags::LOSSY_IMAGE_COMPRESSION_METHOD) {
         Ok(element) => Some(
             element
@@ -432,8 +426,8 @@ fn lossy_history(
 /// The advisory for an image in a video Transfer Syntax: its compressed
 /// stream is not validated. PS3.3 also advises against lossy compression
 /// of Segmentations and Parametric Maps.
-pub(super) fn video_syntax_advisory(object: &DefaultDicomObject, iod: &str) -> Option<String> {
-    let syntax = unpadded(&object.meta().transfer_syntax);
+pub(super) fn video_syntax_advisory(object: &DicomFile, iod: &str) -> Option<String> {
+    let syntax = unpadded(object.meta().transfer_syntax());
     if !is_motion_syntax(syntax) {
         return None;
     }
@@ -456,11 +450,8 @@ pub(super) fn video_syntax_advisory(object: &DefaultDicomObject, iod: &str) -> O
 
 /// The image's sample format and Transfer Syntax (PS3.5 8.1.1 and 8.2),
 /// held to the stricter VL WSI values where that IOD applies.
-pub(super) fn validate_image_metadata_rule(
-    object: &DefaultDicomObject,
-    iod: &str,
-) -> Result<(), String> {
-    let syntax = object.meta().transfer_syntax.trim_end_matches('\0');
+pub(super) fn validate_image_metadata_rule(object: &DicomFile, iod: &str) -> Result<(), String> {
+    let syntax = object.meta().transfer_syntax().trim_end_matches('\0');
     if iod != VL_WSI {
         let mut violations = Vec::new();
         general_image_metadata(object, syntax, &mut violations);
@@ -538,7 +529,7 @@ const COLOR_BY_PIXEL: [&str; 4] = ["YBR_FULL_422", "YBR_PARTIAL_420", "YBR_ICT",
 /// PS3.5 8.1.1, 8.2 and its subsections, and PS3.3 C.7.6.3.1.2, for an image
 /// of any IOD. Absent attributes are presence violations the IOD checks
 /// report.
-fn general_image_metadata(object: &DefaultDicomObject, syntax: &str, violations: &mut Vec<String>) {
+fn general_image_metadata(object: &DicomFile, syntax: &str, violations: &mut Vec<String>) {
     let integer = |tag| optional_u64(object, tag);
     if let Some((section, departures)) = motion_departures(object, syntax) {
         if !departures.is_empty() {
@@ -609,7 +600,7 @@ fn photometric_for_syntax(syntax: &str, photometric: &str, violations: &mut Vec<
 /// or 2's complement as Pixel Representation says; so the sign bit of a 2's
 /// complement sample is the High Bit. Floating point Pixel Data has no Bits
 /// Stored, High Bit or Pixel Representation (PS3.5 8.2).
-fn sample_bits(object: &DefaultDicomObject, violations: &mut Vec<String>) {
+fn sample_bits(object: &DicomFile, violations: &mut Vec<String>) {
     let integer = |tag| optional_u64(object, tag);
     let allocated = integer(tags::BITS_ALLOCATED);
     if let Some(allocated) = allocated.filter(|bits| *bits != 1 && bits % 8 != 0) {

@@ -4,11 +4,10 @@
 //! region of the slide image (SCOORD SELECTED FROM IMAGE), with the Content
 //! Item builders the tests break them with.
 
-use dicom_core::value::DataSetSequence;
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject};
+use wsi_dicom_core::Sequence;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile, FileMetaBuilder};
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
 
 pub(super) const KOS: &str = uids::KEY_OBJECT_SELECTION_DOCUMENT_STORAGE;
 pub(super) const BASIC_TEXT_SR: &str = uids::BASIC_TEXT_SR_STORAGE;
@@ -24,31 +23,27 @@ pub(super) const DOCUMENT: &str = "1.2.826.0.1.3680043.10.999.60.10";
 const DOCUMENT_SERIES: &str = "1.2.826.0.1.3680043.10.999.60.11";
 const EXPLICIT_VR_LITTLE_ENDIAN: &str = "1.2.840.10008.1.2.1";
 
-pub(super) fn text(tag: Tag, vr: VR, value: &str) -> InMemElement {
-    DataElement::new(tag, vr, PrimitiveValue::from(value))
+pub(super) fn text(tag: Tag, vr: Vr, value: &str) -> Element {
+    Element::new(tag, vr, PrimitiveValue::from(value))
 }
 
-pub(super) fn item(elements: Vec<InMemElement>) -> InMemDicomObject {
-    InMemDicomObject::from_element_iter(elements)
+pub(super) fn item(elements: Vec<Element>) -> Dataset {
+    Dataset::from_element_iter(elements)
 }
 
-pub(super) fn sq(tag: Tag, items: Vec<InMemDicomObject>) -> InMemElement {
-    DataElement::new(tag, VR::SQ, DataSetSequence::from(items))
+pub(super) fn sq(tag: Tag, items: Vec<Dataset>) -> Element {
+    Element::new(tag, Vr::SQ, Sequence::from(items))
 }
 
-pub(super) fn floats(tag: Tag, values: &[f32]) -> InMemElement {
-    DataElement::new(
-        tag,
-        VR::FL,
-        PrimitiveValue::F32(values.iter().copied().collect()),
-    )
+pub(super) fn floats(tag: Tag, values: &[f32]) -> Element {
+    Element::new(tag, Vr::FL, PrimitiveValue::F32(values.to_vec()))
 }
 
-pub(super) fn code(scheme: &str, value: &str, meaning: &str) -> InMemDicomObject {
+pub(super) fn code(scheme: &str, value: &str, meaning: &str) -> Dataset {
     item(vec![
-        text(tags::CODE_VALUE, VR::SH, value),
-        text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, scheme),
-        text(tags::CODE_MEANING, VR::LO, meaning),
+        text(tags::CODE_VALUE, Vr::SH, value),
+        text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, scheme),
+        text(tags::CODE_MEANING, Vr::LO, meaning),
     ])
 }
 
@@ -57,11 +52,11 @@ pub(super) fn code(scheme: &str, value: &str, meaning: &str) -> InMemDicomObject
 pub(super) fn content(
     relationship: &str,
     value_type: &str,
-    concept: Option<InMemDicomObject>,
-    mut elements: Vec<InMemElement>,
-) -> InMemDicomObject {
-    elements.push(text(tags::RELATIONSHIP_TYPE, VR::CS, relationship));
-    elements.push(text(tags::VALUE_TYPE, VR::CS, value_type));
+    concept: Option<Dataset>,
+    mut elements: Vec<Element>,
+) -> Dataset {
+    elements.push(text(tags::RELATIONSHIP_TYPE, Vr::CS, relationship));
+    elements.push(text(tags::VALUE_TYPE, Vr::CS, value_type));
     if let Some(concept) = concept {
         elements.push(sq(tags::CONCEPT_NAME_CODE_SEQUENCE, vec![concept]));
     }
@@ -69,27 +64,27 @@ pub(super) fn content(
 }
 
 /// A by-reference Content Item naming `identifier`.
-pub(super) fn by_reference(relationship: &str, identifier: &[u32]) -> InMemDicomObject {
+pub(super) fn by_reference(relationship: &str, identifier: &[u32]) -> Dataset {
     item(vec![
-        text(tags::RELATIONSHIP_TYPE, VR::CS, relationship),
-        DataElement::new(
+        text(tags::RELATIONSHIP_TYPE, Vr::CS, relationship),
+        Element::new(
             tags::REFERENCED_CONTENT_ITEM_IDENTIFIER,
-            VR::UL,
-            PrimitiveValue::U32(identifier.iter().copied().collect()),
+            Vr::UL,
+            PrimitiveValue::U32(identifier.to_vec()),
         ),
     ])
 }
 
-pub(super) fn reference(class: &str, instance: &str) -> InMemDicomObject {
+pub(super) fn reference(class: &str, instance: &str) -> Dataset {
     item(vec![
-        text(tags::REFERENCED_SOP_CLASS_UID, VR::UI, class),
-        text(tags::REFERENCED_SOP_INSTANCE_UID, VR::UI, instance),
+        text(tags::REFERENCED_SOP_CLASS_UID, Vr::UI, class),
+        text(tags::REFERENCED_SOP_INSTANCE_UID, Vr::UI, instance),
     ])
 }
 
 /// An IMAGE Content Item referencing the slide image, without a purpose of
 /// reference.
-pub(super) fn image(relationship: &str) -> InMemDicomObject {
+pub(super) fn image(relationship: &str) -> Dataset {
     content(
         relationship,
         "IMAGE",
@@ -102,30 +97,26 @@ pub(super) fn image(relationship: &str) -> InMemDicomObject {
 }
 
 /// A CONTAINER Content Item.
-pub(super) fn container(
-    relationship: &str,
-    concept: InMemDicomObject,
-    children: Vec<InMemDicomObject>,
-) -> InMemDicomObject {
+pub(super) fn container(relationship: &str, concept: Dataset, children: Vec<Dataset>) -> Dataset {
     content(
         relationship,
         "CONTAINER",
         Some(concept),
         vec![
-            text(tags::CONTINUITY_OF_CONTENT, VR::CS, "SEPARATE"),
+            text(tags::CONTINUITY_OF_CONTENT, Vr::CS, "SEPARATE"),
             sq(tags::CONTENT_SEQUENCE, children),
         ],
     )
 }
 
 /// A Hierarchical SOP Instance Reference Macro Item naming one Instance.
-pub(super) fn evidence(study: &str, series: &str, class: &str, instance: &str) -> InMemDicomObject {
+pub(super) fn evidence(study: &str, series: &str, class: &str, instance: &str) -> Dataset {
     item(vec![
-        text(tags::STUDY_INSTANCE_UID, VR::UI, study),
+        text(tags::STUDY_INSTANCE_UID, Vr::UI, study),
         sq(
             tags::REFERENCED_SERIES_SEQUENCE,
             vec![item(vec![
-                text(tags::SERIES_INSTANCE_UID, VR::UI, series),
+                text(tags::SERIES_INSTANCE_UID, Vr::UI, series),
                 sq(
                     tags::REFERENCED_SOP_SEQUENCE,
                     vec![reference(class, instance)],
@@ -135,12 +126,12 @@ pub(super) fn evidence(study: &str, series: &str, class: &str, instance: &str) -
     ])
 }
 
-pub(super) fn template_sequence(identifier: &str) -> InMemElement {
+pub(super) fn template_sequence(identifier: &str) -> Element {
     sq(
         tags::CONTENT_TEMPLATE_SEQUENCE,
         vec![item(vec![
-            text(tags::MAPPING_RESOURCE, VR::CS, "DCMR"),
-            text(tags::TEMPLATE_IDENTIFIER, VR::CS, identifier),
+            text(tags::MAPPING_RESOURCE, Vr::CS, "DCMR"),
+            text(tags::TEMPLATE_IDENTIFIER, Vr::CS, identifier),
         ])],
     )
 }
@@ -148,36 +139,31 @@ pub(super) fn template_sequence(identifier: &str) -> InMemElement {
 /// The Patient, Study, Series, Equipment and SOP Common Attributes of a
 /// document of `sop_class`, the root CONTAINER titled `title` and built
 /// from `template`, and the slide image as evidence.
-fn document(
-    sop_class: &str,
-    modality: &str,
-    title: InMemDicomObject,
-    template: &str,
-) -> InMemDicomObject {
+fn document(sop_class: &str, modality: &str, title: Dataset, template: &str) -> Dataset {
     item(vec![
-        text(tags::SOP_CLASS_UID, VR::UI, sop_class),
-        text(tags::SOP_INSTANCE_UID, VR::UI, DOCUMENT),
-        text(tags::STUDY_DATE, VR::DA, "20261024"),
-        text(tags::CONTENT_DATE, VR::DA, "20261024"),
-        text(tags::STUDY_TIME, VR::TM, "120000"),
-        text(tags::CONTENT_TIME, VR::TM, "120000"),
-        text(tags::ACCESSION_NUMBER, VR::SH, "RESEARCH"),
-        text(tags::MODALITY, VR::CS, modality),
-        text(tags::MANUFACTURER, VR::LO, "WSI-DICOM test"),
-        text(tags::REFERRING_PHYSICIAN_NAME, VR::PN, ""),
+        text(tags::SOP_CLASS_UID, Vr::UI, sop_class),
+        text(tags::SOP_INSTANCE_UID, Vr::UI, DOCUMENT),
+        text(tags::STUDY_DATE, Vr::DA, "20261024"),
+        text(tags::CONTENT_DATE, Vr::DA, "20261024"),
+        text(tags::STUDY_TIME, Vr::TM, "120000"),
+        text(tags::CONTENT_TIME, Vr::TM, "120000"),
+        text(tags::ACCESSION_NUMBER, Vr::SH, "RESEARCH"),
+        text(tags::MODALITY, Vr::CS, modality),
+        text(tags::MANUFACTURER, Vr::LO, "WSI-DICOM test"),
+        text(tags::REFERRING_PHYSICIAN_NAME, Vr::PN, ""),
         sq(tags::REFERENCED_PERFORMED_PROCEDURE_STEP_SEQUENCE, vec![]),
-        text(tags::PATIENT_NAME, VR::PN, "RESEARCH^PLACEHOLDER"),
-        text(tags::PATIENT_ID, VR::LO, "RESEARCH"),
-        text(tags::PATIENT_BIRTH_DATE, VR::DA, ""),
-        text(tags::PATIENT_SEX, VR::CS, ""),
-        text(tags::STUDY_INSTANCE_UID, VR::UI, STUDY),
-        text(tags::SERIES_INSTANCE_UID, VR::UI, DOCUMENT_SERIES),
-        text(tags::STUDY_ID, VR::SH, "1"),
-        text(tags::SERIES_NUMBER, VR::IS, "98"),
-        text(tags::INSTANCE_NUMBER, VR::IS, "1"),
-        text(tags::VALUE_TYPE, VR::CS, "CONTAINER"),
+        text(tags::PATIENT_NAME, Vr::PN, "RESEARCH^PLACEHOLDER"),
+        text(tags::PATIENT_ID, Vr::LO, "RESEARCH"),
+        text(tags::PATIENT_BIRTH_DATE, Vr::DA, ""),
+        text(tags::PATIENT_SEX, Vr::CS, ""),
+        text(tags::STUDY_INSTANCE_UID, Vr::UI, STUDY),
+        text(tags::SERIES_INSTANCE_UID, Vr::UI, DOCUMENT_SERIES),
+        text(tags::STUDY_ID, Vr::SH, "1"),
+        text(tags::SERIES_NUMBER, Vr::IS, "98"),
+        text(tags::INSTANCE_NUMBER, Vr::IS, "1"),
+        text(tags::VALUE_TYPE, Vr::CS, "CONTAINER"),
         sq(tags::CONCEPT_NAME_CODE_SEQUENCE, vec![title]),
-        text(tags::CONTINUITY_OF_CONTENT, VR::CS, "SEPARATE"),
+        text(tags::CONTINUITY_OF_CONTENT, Vr::CS, "SEPARATE"),
         template_sequence(template),
         sq(
             tags::CURRENT_REQUESTED_PROCEDURE_EVIDENCE_SEQUENCE,
@@ -187,7 +173,7 @@ fn document(
 }
 
 /// TID 2010 "Complete Acquisition Content" flagging the slide image.
-pub(super) fn key_object_selection() -> InMemDicomObject {
+pub(super) fn key_object_selection() -> Dataset {
     let mut object = document(
         KOS,
         "KO",
@@ -203,7 +189,7 @@ pub(super) fn key_object_selection() -> InMemDicomObject {
                 Some(code("DCM", "113012", "Key Object Description")),
                 vec![text(
                     tags::TEXT_VALUE,
-                    VR::UT,
+                    Vr::UT,
                     "Scan complete\r\nAll levels",
                 )],
             ),
@@ -214,7 +200,7 @@ pub(super) fn key_object_selection() -> InMemDicomObject {
 }
 
 /// The Observer Context of the device that measured (TID 1002, TID 1004).
-fn device_observer() -> Vec<InMemDicomObject> {
+fn device_observer() -> Vec<Dataset> {
     vec![
         content(
             "HAS OBS CONTEXT",
@@ -229,31 +215,31 @@ fn device_observer() -> Vec<InMemDicomObject> {
             "HAS OBS CONTEXT",
             "UIDREF",
             Some(code("DCM", "121012", "Device Observer UID")),
-            vec![text(tags::UID, VR::UI, "1.2.826.0.1.3680043.10.999.60.20")],
+            vec![text(tags::UID, Vr::UI, "1.2.826.0.1.3680043.10.999.60.20")],
         ),
     ]
 }
 
 /// The SCOORD of TID 1410 Row 5: a closed outline on the slide image.
-pub(super) fn region() -> InMemDicomObject {
+pub(super) fn region() -> Dataset {
     content(
         "CONTAINS",
         "SCOORD",
         Some(code("DCM", "111030", "Image Region")),
         vec![
-            text(tags::GRAPHIC_TYPE, VR::CS, "POLYLINE"),
+            text(tags::GRAPHIC_TYPE, Vr::CS, "POLYLINE"),
             floats(
                 tags::GRAPHIC_DATA,
                 &[10.0, 10.0, 50.0, 10.0, 50.0, 40.0, 10.0, 10.0],
             ),
-            text(tags::PIXEL_ORIGIN_INTERPRETATION, VR::CS, "VOLUME"),
+            text(tags::PIXEL_ORIGIN_INTERPRETATION, Vr::CS, "VOLUME"),
             sq(tags::CONTENT_SEQUENCE, vec![image("SELECTED FROM")]),
         ],
     )
 }
 
 /// A NUM Content Item of 600 square micrometers.
-pub(super) fn area() -> InMemDicomObject {
+pub(super) fn area() -> Dataset {
     content(
         "CONTAINS",
         "NUM",
@@ -265,7 +251,7 @@ pub(super) fn area() -> InMemDicomObject {
                     tags::MEASUREMENT_UNITS_CODE_SEQUENCE,
                     vec![code("UCUM", "um2", "square micrometer")],
                 ),
-                text(tags::NUMERIC_VALUE, VR::DS, "600"),
+                text(tags::NUMERIC_VALUE, Vr::DS, "600"),
             ])],
         )],
     )
@@ -273,7 +259,7 @@ pub(super) fn area() -> InMemDicomObject {
 
 /// TID 1410 Planar ROI Measurements: a tracked region of tissue and its
 /// area.
-pub(super) fn measurement_group() -> InMemDicomObject {
+pub(super) fn measurement_group() -> Dataset {
     container(
         "CONTAINS",
         code("DCM", "125007", "Measurement Group"),
@@ -282,13 +268,13 @@ pub(super) fn measurement_group() -> InMemDicomObject {
                 "HAS OBS CONTEXT",
                 "TEXT",
                 Some(code("DCM", "112039", "Tracking Identifier")),
-                vec![text(tags::TEXT_VALUE, VR::UT, "Region 1")],
+                vec![text(tags::TEXT_VALUE, Vr::UT, "Region 1")],
             ),
             content(
                 "HAS OBS CONTEXT",
                 "UIDREF",
                 Some(code("DCM", "112040", "Tracking Unique Identifier")),
-                vec![text(tags::UID, VR::UI, "1.2.826.0.1.3680043.10.999.60.21")],
+                vec![text(tags::UID, Vr::UI, "1.2.826.0.1.3680043.10.999.60.21")],
             ),
             content(
                 "CONTAINS",
@@ -306,15 +292,15 @@ pub(super) fn measurement_group() -> InMemDicomObject {
 }
 
 /// A TID 1500 Measurement Report in an SR IOD of `sop_class`.
-pub(super) fn measurement_report(sop_class: &str) -> InMemDicomObject {
+pub(super) fn measurement_report(sop_class: &str) -> Dataset {
     let mut object = document(
         sop_class,
         "SR",
         code("DCM", "126000", "Imaging Measurement Report"),
         "1500",
     );
-    object.put(text(tags::COMPLETION_FLAG, VR::CS, "COMPLETE"));
-    object.put(text(tags::VERIFICATION_FLAG, VR::CS, "UNVERIFIED"));
+    object.put(text(tags::COMPLETION_FLAG, Vr::CS, "COMPLETE"));
+    object.put(text(tags::VERIFICATION_FLAG, Vr::CS, "UNVERIFIED"));
     object.put(sq(tags::PERFORMED_PROCEDURE_CODE_SEQUENCE, vec![]));
     let mut content_items = device_observer();
     content_items.push(content(
@@ -336,7 +322,7 @@ pub(super) fn measurement_report(sop_class: &str) -> InMemDicomObject {
 }
 
 /// A Basic Text SR of one finding, which declares no Template.
-pub(super) fn text_report() -> InMemDicomObject {
+pub(super) fn text_report() -> Dataset {
     let mut object = measurement_report(BASIC_TEXT_SR);
     object.remove_element(tags::CONTENT_TEMPLATE_SEQUENCE);
     object.put(sq(
@@ -346,7 +332,7 @@ pub(super) fn text_report() -> InMemDicomObject {
                 "CONTAINS",
                 "TEXT",
                 Some(code("DCM", "121071", "Finding")),
-                vec![text(tags::TEXT_VALUE, VR::UT, "Adequate tissue")],
+                vec![text(tags::TEXT_VALUE, Vr::UT, "Adequate tissue")],
             ),
             image("CONTAINS"),
         ],
@@ -354,19 +340,15 @@ pub(super) fn text_report() -> InMemDicomObject {
     object
 }
 
-pub(super) fn file(object: InMemDicomObject) -> DefaultDicomObject {
+pub(super) fn file(object: Dataset) -> DicomFile {
     object
-        .with_meta(FileMetaTableBuilder::new().transfer_syntax(EXPLICIT_VR_LITTLE_ENDIAN))
+        .with_meta(FileMetaBuilder::new().transfer_syntax(EXPLICIT_VR_LITTLE_ENDIAN))
         .expect("file meta")
 }
 
 /// Applies `edit` to the Content Item at 0-based `path` of the root's
 /// Content Sequences.
-pub(super) fn edit_at(
-    object: &mut InMemDicomObject,
-    path: &[usize],
-    edit: impl FnOnce(&mut InMemDicomObject),
-) {
+pub(super) fn edit_at(object: &mut Dataset, path: &[usize], edit: impl FnOnce(&mut Dataset)) {
     let Some((first, rest)) = path.split_first() else {
         edit(object);
         return;
@@ -379,7 +361,7 @@ pub(super) fn edit_at(
 }
 
 /// Puts `element` into the Content Item at `path`.
-pub(super) fn put_at(object: &mut InMemDicomObject, path: &[usize], element: InMemElement) {
+pub(super) fn put_at(object: &mut Dataset, path: &[usize], element: Element) {
     edit_at(object, path, |item| {
         item.put(element);
     });
@@ -388,10 +370,10 @@ pub(super) fn put_at(object: &mut InMemDicomObject, path: &[usize], element: InM
 /// Applies `edit` to the first Item of Sequence `tag` of the Content Item
 /// at `path`.
 pub(super) fn edit_first(
-    object: &mut InMemDicomObject,
+    object: &mut Dataset,
     path: &[usize],
     tag: Tag,
-    edit: impl FnOnce(&mut InMemDicomObject),
+    edit: impl FnOnce(&mut Dataset),
 ) {
     edit_at(object, path, |item| {
         let mut sequence = item.take(tag).expect("Sequence");
@@ -401,21 +383,17 @@ pub(super) fn edit_first(
 }
 
 /// Replaces the Content Sequence of the Item at `path`.
-pub(super) fn set_children(
-    object: &mut InMemDicomObject,
-    path: &[usize],
-    children: Vec<InMemDicomObject>,
-) {
+pub(super) fn set_children(object: &mut Dataset, path: &[usize], children: Vec<Dataset>) {
     put_at(object, path, sq(tags::CONTENT_SEQUENCE, children));
 }
 
 /// Appends `child` to the Content Sequence of the Item at `path`.
-pub(super) fn push_child(object: &mut InMemDicomObject, path: &[usize], child: InMemDicomObject) {
+pub(super) fn push_child(object: &mut Dataset, path: &[usize], child: Dataset) {
     edit_at(object, path, |parent| {
-        let mut children: Vec<InMemDicomObject> = parent
+        let mut children: Vec<Dataset> = parent
             .get(tags::CONTENT_SEQUENCE)
             .and_then(|element| element.items())
-            .map(<[InMemDicomObject]>::to_vec)
+            .map(<[Dataset]>::to_vec)
             .unwrap_or_default();
         children.push(child);
         parent.put(sq(tags::CONTENT_SEQUENCE, children));

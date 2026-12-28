@@ -4,9 +4,9 @@
 //! lossless coding. A reversible JPEG 2000 codestream may still have been
 //! truncated, so only its irreversible transform is evidence.
 
-use dicom_core::value::Value;
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::DefaultDicomObject;
+use wsi_dicom_core::DicomFile;
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{tags, uids};
 
 use crate::lossy::method_for_lossy_transfer_syntax;
 use crate::validation::codestream::{j2k_main_header_wavelet, jpeg_ls_first_scan_near};
@@ -29,8 +29,8 @@ pub(super) enum Lossiness {
 /// the export's history names the others.
 const JPEG_LS: &str = "ISO_14495_1";
 
-pub(super) fn lossiness(object: &DefaultDicomObject) -> Lossiness {
-    let syntax = unpadded(&object.meta().transfer_syntax);
+pub(super) fn lossiness(object: &DicomFile) -> Lossiness {
+    let syntax = unpadded(object.meta().transfer_syntax());
     match syntax {
         uids::JPEG_BASELINE8_BIT | uids::JPEG_EXTENDED12_BIT => Lossiness::Lossy {
             method: method_for_lossy_transfer_syntax(uids::JPEG_BASELINE8_BIT),
@@ -88,7 +88,7 @@ pub(super) fn lossiness(object: &DefaultDicomObject) -> Lossiness {
 /// Whether any Fragment that begins a codestream passes `test`. Only main
 /// headers are read; later Fragments of a Frame do not begin with its start
 /// marker and fail every test.
-fn any_frame(object: &DefaultDicomObject, test: fn(&[u8]) -> bool) -> bool {
+fn any_frame(object: &DicomFile, test: fn(&[u8]) -> bool) -> bool {
     let Ok(element) = object.element(tags::PIXEL_DATA) else {
         return false;
     };

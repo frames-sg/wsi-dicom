@@ -260,7 +260,7 @@ fn j2k_decomposition_level_override_reaches_lossless_encoders() {
             })
             .unwrap();
 
-            let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+            let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
             let fragments = object
                 .element(tags::PIXEL_DATA)
                 .unwrap()
@@ -500,7 +500,7 @@ fn export_j2k_passthrough_does_not_touch_gpu_even_when_device_required() {
 
     assert_single_j2k_passthrough_avoids_gpu_for_test(&report);
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     let fragments = object
         .element(tags::PIXEL_DATA)
         .unwrap()
@@ -546,7 +546,7 @@ fn reversible_j2k_tiff_source_is_recorded_as_lossless() {
     })
     .unwrap();
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
         object
             .element(tags::LOSSY_IMAGE_COMPRESSION)
@@ -571,9 +571,9 @@ fn export_general_j2k_passthrough_accepts_ycbcr_source_without_gpu_work() {
 
     assert_single_j2k_passthrough_avoids_gpu_for_test(&report);
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
-        object.meta().transfer_syntax.as_str(),
+        object.meta().transfer_syntax_uid.as_str(),
         TransferSyntax::Jpeg2000.uid()
     );
     assert_eq!(
@@ -801,7 +801,7 @@ fn dicom_roundtrip_lossless_pixel_identical() {
         })
         .unwrap();
 
-        let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+        let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
         let fragments = object
             .element(tags::PIXEL_DATA)
             .unwrap()
@@ -858,7 +858,7 @@ fn export_general_j2k_preserves_ict_codestream_and_compression_history() {
     assert_eq!(report.metrics.routes.j2k_passthrough_frames, 2);
     assert_eq!(report.metrics.routes.cpu_fallback_frames, 0);
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
         object
             .element(tags::PHOTOMETRIC_INTERPRETATION)
@@ -985,7 +985,7 @@ fn export_htj2k_tiff_preserves_lossless_and_ict_codestreams() {
         })
         .unwrap();
         assert_single_j2k_passthrough_avoids_gpu_for_test(&report);
-        let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+        let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
         assert_eq!(
             object
                 .element(tags::PHOTOMETRIC_INTERPRETATION)
@@ -1084,9 +1084,9 @@ fn export_htj2k_rpcl_passthrough_does_not_touch_gpu_even_when_device_required() 
 
     assert_single_j2k_passthrough_avoids_gpu_for_test(&report);
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
-        object.meta().transfer_syntax.trim_end_matches('\0'),
+        object.meta().transfer_syntax_uid.trim_end_matches('\0'),
         TransferSyntax::Htj2kLosslessRpcl.uid()
     );
     let fragments = object
@@ -1119,7 +1119,7 @@ fn export_htj2k_rpcl_dicom_edge_passthrough_keeps_padded_source_frame() {
     assert_eq!(report.metrics.routes.cpu_fallback_frames, 0);
     assert_eq!(report.metrics.route_unclassified_frames(), 0);
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     let fragments = object
         .element(tags::PIXEL_DATA)
         .unwrap()
@@ -1465,7 +1465,7 @@ fn jpeg_optimize_huffman_shrinks_fallback_frame_without_changing_pixels() {
         .unwrap()
     };
     let decode_first_frame = |path: &std::path::Path| {
-        let object = dicom_object::open_file(path).unwrap();
+        let object = wsi_dicom_core::open_file(path).unwrap();
         let fragments = object
             .element(tags::PIXEL_DATA)
             .unwrap()
@@ -1607,9 +1607,9 @@ fn htj2k_export_reencodes_frames_the_coefficient_recoder_declines() {
         assert_eq!(report.metrics.routes.cpu_input_frames, 4);
         assert_eq!(report.metrics.routes.cpu_fallback_frames, 4);
         assert_eq!(report.metrics.routes.compressed_source_reencoded_frames, 4);
-        let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+        let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
         assert_eq!(
-            object.meta().transfer_syntax.trim_end_matches('\0'),
+            object.meta().transfer_syntax_uid.trim_end_matches('\0'),
             transfer_syntax.uid()
         );
         let fragments = object
@@ -1708,7 +1708,7 @@ fn jpeg_baseline_cpu_fallback_writes_restart_markers_for_large_frames() {
     .unwrap();
 
     assert_eq!(report.metrics.routes.jpeg_cpu_encode_frames, 1);
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     let fragments = object
         .element(tags::PIXEL_DATA)
         .unwrap()

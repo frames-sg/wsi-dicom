@@ -4,9 +4,7 @@
 use std::fmt;
 use std::net::Ipv6Addr;
 
-use dicom_core::dictionary::{DataDictionary, DataDictionaryEntry};
-use dicom_core::Tag;
-use dicom_dictionary_std::StandardDataDictionary;
+use wsi_dicom_core::{tag_by_keyword, Tag};
 
 use super::response::hex_tag;
 use crate::validation::disclosure::{shown, withheld, Nesting};
@@ -310,13 +308,9 @@ fn shown_query(query: &str) -> String {
 /// The Attribute a query key names (PS3.18 8.3.4.1: a keyword or tag, or a
 /// dotted path of them into Sequences), when messages withhold its Values.
 fn withheld_key(key: &str) -> Option<Tag> {
-    let mut tags = key.split('.').map(|part| {
-        hex_tag(part).or_else(|| {
-            StandardDataDictionary
-                .by_name(part)
-                .map(|entry| entry.tag())
-        })
-    });
+    let mut tags = key
+        .split('.')
+        .map(|part| hex_tag(part).or_else(|| tag_by_keyword(part)));
     let mut nesting = Nesting::default();
     let mut last = tags.next()??;
     for tag in tags {

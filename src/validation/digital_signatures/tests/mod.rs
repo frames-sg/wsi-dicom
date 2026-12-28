@@ -13,16 +13,15 @@ use std::str::FromStr;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use dicom_core::value::{DataSetSequence, PixelFragmentSequence};
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject};
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use rsa::pkcs1v15::{Signature, SigningKey};
 use rsa::RsaPrivateKey;
 use sha2::Sha256;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::{Dataset, DicomFile, FileMetaBuilder};
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
+use wsi_dicom_core::{PixelSequence, Sequence};
 use x509_cert::builder::{Builder, CertificateBuilder, Profile};
 use x509_cert::der::Encode;
 use x509_cert::name::Name;
@@ -41,7 +40,7 @@ const JPEG_BASELINE: &str = "1.2.840.10008.1.2.4.50";
 /// Large enough for every DigestInfo in a PKCS #1 v1.5 block, quick to generate.
 const TEST_KEY_BITS: usize = 1024;
 
-type Edit = fn(&mut InMemDicomObject);
+type Edit = fn(&mut Dataset);
 
 /// A test-only RSA key and its self-signed X.509 certificate (DER).
 struct TestKey {
@@ -85,59 +84,59 @@ fn certificate(key: &RsaPrivateKey, subject: &str, public: SubjectPublicKeyInfoO
     .expect("certificate DER")
 }
 
-fn unsigned(tag: Tag, value: u16) -> InMemElement {
-    DataElement::new(tag, VR::US, PrimitiveValue::from(value))
+fn unsigned(tag: Tag, value: u16) -> Element {
+    Element::new(tag, Vr::US, PrimitiveValue::from(value))
 }
 
-fn text(tag: Tag, vr: VR, value: &str) -> InMemElement {
-    DataElement::new(tag, vr, PrimitiveValue::from(value))
+fn text(tag: Tag, vr: Vr, value: &str) -> Element {
+    Element::new(tag, vr, PrimitiveValue::from(value))
 }
 
-fn binary(tag: Tag, mut value: Vec<u8>) -> InMemElement {
+fn binary(tag: Tag, mut value: Vec<u8>) -> Element {
     if value.len() % 2 == 1 {
         value.push(0);
     }
-    DataElement::new(tag, VR::OB, PrimitiveValue::from(value))
+    Element::new(tag, Vr::OB, PrimitiveValue::from(value))
 }
 
-fn sequence(tag: Tag, items: Vec<InMemDicomObject>) -> InMemElement {
-    DataElement::new(tag, VR::SQ, DataSetSequence::from(items))
+fn sequence(tag: Tag, items: Vec<Dataset>) -> Element {
+    Element::new(tag, Vr::SQ, Sequence::from(items))
 }
 
-fn code(value: &str, meaning: &str) -> InMemDicomObject {
-    InMemDicomObject::from_element_iter([
-        text(tags::CODE_VALUE, VR::SH, value),
-        text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "SCT"),
-        text(tags::CODE_MEANING, VR::LO, meaning),
+fn code(value: &str, meaning: &str) -> Dataset {
+    Dataset::from_element_iter([
+        text(tags::CODE_VALUE, Vr::SH, value),
+        text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, "SCT"),
+        text(tags::CODE_MEANING, Vr::LO, meaning),
     ])
 }
 
 /// A small VL WSI Data Set with text, a nested Sequence and encapsulated
-fn image() -> InMemDicomObject {
-    let specimen = InMemDicomObject::from_element_iter([
-        text(tags::SPECIMEN_IDENTIFIER, VR::LO, "SPECIMEN-1"),
-        text(tags::SPECIMEN_UID, VR::UI, "1.2.826.0.1.3680043.10.999.801"),
+fn image() -> Dataset {
+    let specimen = Dataset::from_element_iter([
+        text(tags::SPECIMEN_IDENTIFIER, Vr::LO, "SPECIMEN-1"),
+        text(tags::SPECIMEN_UID, Vr::UI, "1.2.826.0.1.3680043.10.999.801"),
         sequence(
             tags::SPECIMEN_TYPE_CODE_SEQUENCE,
             vec![code("430861001", "Tissue section")],
         ),
     ]);
-    InMemDicomObject::from_element_iter([
-        text(tags::SPECIFIC_CHARACTER_SET, VR::CS, "ISO_IR 100"),
-        text(tags::SOP_CLASS_UID, VR::UI, VL_WSI),
+    Dataset::from_element_iter([
+        text(tags::SPECIFIC_CHARACTER_SET, Vr::CS, "ISO_IR 100"),
+        text(tags::SOP_CLASS_UID, Vr::UI, VL_WSI),
         text(
             tags::SOP_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.800",
         ),
-        text(tags::PATIENT_NAME, VR::PN, "Müller^Anna"),
+        text(tags::PATIENT_NAME, Vr::PN, "Müller^Anna"),
         unsigned(tags::ROWS, 8),
         unsigned(tags::COLUMNS, 8),
         sequence(tags::SPECIMEN_DESCRIPTION_SEQUENCE, vec![specimen]),
-        DataElement::new(
+        Element::new(
             tags::PIXEL_DATA,
-            VR::OB,
-            PixelFragmentSequence::new(
+            Vr::OB,
+            PixelSequence::new(
                 vec![0_u32],
                 vec![vec![0xFF, 0xD8, 0x01, 0x02], vec![0x03, 0x04, 0xFF, 0xD9]],
             ),
@@ -145,7 +144,7 @@ fn image() -> InMemDicomObject {
     ])
 }
 
-fn signable_tags(data_set: &InMemDicomObject) -> Vec<Tag> {
+fn signable_tags(data_set: &Dataset) -> Vec<Tag> {
     data_set
         .iter()
         .map(|element| element.header().tag)
@@ -155,10 +154,10 @@ fn signable_tags(data_set: &InMemDicomObject) -> Vec<Tag> {
         .collect()
 }
 
-fn file(data_set: InMemDicomObject, syntax: &str) -> DefaultDicomObject {
+fn file(data_set: Dataset, syntax: &str) -> DicomFile {
     data_set
         .with_meta(
-            FileMetaTableBuilder::new()
+            FileMetaBuilder::new()
                 .media_storage_sop_class_uid(VL_WSI)
                 .media_storage_sop_instance_uid("1.2.826.0.1.3680043.10.999.800")
                 .transfer_syntax(syntax),
@@ -166,19 +165,19 @@ fn file(data_set: InMemDicomObject, syntax: &str) -> DefaultDicomObject {
         .expect("file meta")
 }
 
-fn check(object: &DefaultDicomObject) -> ValidationCheck {
+fn check(object: &DicomFile) -> ValidationCheck {
     run_digital_signatures_check(Path::new("object.dcm"), object)
 }
 
 #[track_caller]
-fn assert_verified(object: &DefaultDicomObject, summary: &str) {
+fn assert_verified(object: &DicomFile, summary: &str) {
     let check = check(object);
     assert_eq!(check.status, ValidationStatus::Passed, "{}", check.message);
     assert!(check.message.ends_with(summary), "{}", check.message);
 }
 
 #[track_caller]
-fn assert_violation(object: &DefaultDicomObject, expected: &str) {
+fn assert_violation(object: &DicomFile, expected: &str) {
     let check = check(object);
     assert_eq!(check.status, ValidationStatus::Failed, "{}", check.message);
     assert!(
@@ -197,7 +196,7 @@ struct Mac<'t> {
 
 /// Signs `tags` of `data_set` with SHA256 in MAC Calculation Transfer Syntax
 /// `syntax`, and appends the MAC Parameters and Digital Signatures Items.
-pub(in crate::validation) fn sign(data_set: &mut InMemDicomObject, syntax: &str, tags: &[Tag]) {
+pub(in crate::validation) fn sign(data_set: &mut Dataset, syntax: &str, tags: &[Tag]) {
     sign_with(
         data_set,
         &Mac {
@@ -210,35 +209,35 @@ pub(in crate::validation) fn sign(data_set: &mut InMemDicomObject, syntax: &str,
 
 /// Signs as `mac` says, taking the Pixel Data to be encoded in the MAC
 /// Calculation Transfer Syntax.
-fn sign_with(data_set: &mut InMemDicomObject, mac: &Mac<'_>) {
+fn sign_with(data_set: &mut Dataset, mac: &Mac<'_>) {
     let id = u16::try_from(items(data_set, tags::MAC_PARAMETERS_SEQUENCE).len()).unwrap();
-    let parameters = InMemDicomObject::from_element_iter([
+    let parameters = Dataset::from_element_iter([
         unsigned(tags::MACID_NUMBER, id),
         text(
             tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID,
-            VR::UI,
+            Vr::UI,
             mac.syntax,
         ),
-        text(tags::MAC_ALGORITHM, VR::CS, mac.algorithm.term()),
-        DataElement::new(
+        text(tags::MAC_ALGORITHM, Vr::CS, mac.algorithm.term()),
+        Element::new(
             tags::DATA_ELEMENTS_SIGNED,
-            VR::AT,
-            PrimitiveValue::Tags(mac.tags.iter().copied().collect()),
+            Vr::AT,
+            PrimitiveValue::Tags(mac.tags.to_vec()),
         ),
     ]);
-    let mut signature = InMemDicomObject::from_element_iter([
+    let mut signature = Dataset::from_element_iter([
         unsigned(tags::MACID_NUMBER, id),
         text(
             tags::DIGITAL_SIGNATURE_UID,
-            VR::UI,
+            Vr::UI,
             &format!("1.2.826.0.1.3680043.10.999.9{id}"),
         ),
         text(
             tags::DIGITAL_SIGNATURE_DATE_TIME,
-            VR::DT,
+            Vr::DT,
             "20260101000000+0000",
         ),
-        text(tags::CERTIFICATE_TYPE, VR::CS, "X509_1993_SIG"),
+        text(tags::CERTIFICATE_TYPE, Vr::CS, "X509_1993_SIG"),
         binary(tags::CERTIFICATE_OF_SIGNER, signer().certificate.clone()),
     ]);
     let digest = mac_of(data_set, &signature, mac);
@@ -253,7 +252,7 @@ fn sign_with(data_set: &mut InMemDicomObject, mac: &Mac<'_>) {
 
 /// The MAC of `signature` over `data_set`, through the stream the rule
 /// recomputes; stream.rs pins its bytes independently.
-fn mac_of(data_set: &InMemDicomObject, signature: &InMemDicomObject, mac: &Mac<'_>) -> Box<[u8]> {
+fn mac_of(data_set: &Dataset, signature: &Dataset, mac: &Mac<'_>) -> Box<[u8]> {
     let mut hasher = mac.algorithm.hasher();
     let bytes = stream_bytes(data_set, signature, mac.syntax, mac.syntax, mac.tags);
     hasher.update(&bytes);
@@ -261,8 +260,8 @@ fn mac_of(data_set: &InMemDicomObject, signature: &InMemDicomObject, mac: &Mac<'
 }
 
 fn stream_bytes(
-    data_set: &InMemDicomObject,
-    signature: &InMemDicomObject,
+    data_set: &Dataset,
+    signature: &Dataset,
     file_syntax: &str,
     mac_syntax: &str,
     signed: &[Tag],
@@ -287,8 +286,8 @@ fn stream_bytes(
 
 /// The MAC byte stream of the first top-level Digital Signature of `object`,
 /// as the rule recomputes it.
-pub(in crate::validation) fn first_signature_stream(object: &DefaultDicomObject) -> Vec<u8> {
-    let root: &InMemDicomObject = object;
+pub(in crate::validation) fn first_signature_stream(object: &DicomFile) -> Vec<u8> {
+    let root: &Dataset = object;
     let signature = &items(root, tags::DIGITAL_SIGNATURES_SEQUENCE)[0];
     let parameters = &items(root, tags::MAC_PARAMETERS_SEQUENCE)[0];
     let mac_syntax = super::string_value(parameters, tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID, 1)
@@ -298,7 +297,7 @@ pub(in crate::validation) fn first_signature_stream(object: &DefaultDicomObject)
     stream_bytes(root, signature, file_syntax, &mac_syntax, &signed)
 }
 
-fn append(data_set: &mut InMemDicomObject, tag: Tag, item: InMemDicomObject) {
+fn append(data_set: &mut Dataset, tag: Tag, item: Dataset) {
     let mut present = data_set
         .take(tag)
         .and_then(|element| element.items().map(<[_]>::to_vec))
@@ -307,7 +306,7 @@ fn append(data_set: &mut InMemDicomObject, tag: Tag, item: InMemDicomObject) {
     data_set.put(sequence(tag, present));
 }
 
-fn edit_first(data_set: &mut InMemDicomObject, tag: Tag, edit: impl FnOnce(&mut InMemDicomObject)) {
+fn edit_first(data_set: &mut Dataset, tag: Tag, edit: impl FnOnce(&mut Dataset)) {
     let mut element = data_set.take(tag).expect("sequence");
     edit(&mut element.items_mut().expect("items")[0]);
     data_set.put(element);

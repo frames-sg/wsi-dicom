@@ -26,7 +26,7 @@ fn report(path: &Path, profile: ValidationProfile) -> super::super::ValidationRe
 }
 
 /// The Tags of the Data Set's elements a MAC may include.
-fn signable(object: &InMemDicomObject) -> Vec<Tag> {
+fn signable(object: &Dataset) -> Vec<Tag> {
     object
         .iter()
         .map(|element| element.header().tag)
@@ -89,7 +89,7 @@ fn a_signed_export_passes_every_rule_in_both_rule_sets() {
 fn a_changed_signed_attribute_fails_the_rewritten_file() {
     let tmp = tempfile::tempdir().unwrap();
     let path = edited(signed_export(tmp.path(), "changed"), |object| {
-        object.put(text(tags::PATIENT_ID, VR::LO, "CHANGED"));
+        object.put(text(tags::PATIENT_ID, Vr::LO, "CHANGED"));
     });
     let (status, message) = rule_result(&path, DIGITAL_SIGNATURES_RULE);
     assert_eq!(status, ValidationStatus::Failed, "{message}");
@@ -121,15 +121,15 @@ fn unsorted_or_excluded_data_elements_signed_fail_attribute_relations_alone() {
         let path = edited(signed_export(tmp.path(), name), |object| {
             first_item(object, tags::MAC_PARAMETERS_SEQUENCE, |parameters| {
                 let mut signed = match parameters.get(tags::DATA_ELEMENTS_SIGNED).unwrap().value() {
-                    dicom_core::value::Value::Primitive(PrimitiveValue::Tags(values)) => {
+                    wsi_dicom_core::Value::Primitive(PrimitiveValue::Tags(values)) => {
                         values.to_vec()
                     }
                     other => panic!("Data Elements Signed {other:?}"),
                 };
                 edit(&mut signed);
-                parameters.put(DataElement::new(
+                parameters.put(Element::new(
                     tags::DATA_ELEMENTS_SIGNED,
-                    VR::AT,
+                    Vr::AT,
                     PrimitiveValue::Tags(signed.into_iter().collect()),
                 ));
             });
@@ -223,7 +223,7 @@ fn dcmsign_signatures_verify_byte_for_byte_and_fail_once_changed() {
                 .args([&fixture, &signed]),
         );
 
-        let object = dicom_object::open_file(&signed).unwrap();
+        let object = wsi_dicom_core::open_file(&signed).unwrap();
         assert!(
             first_signature_stream(&object) == std::fs::read(&dump).unwrap(),
             "{name}: the MAC byte stream differs from the one dcmsign hashed"
@@ -240,7 +240,7 @@ fn dcmsign_signatures_verify_byte_for_byte_and_fail_once_changed() {
         std::fs::copy(&signed, &changed).unwrap();
         let changed = edited(changed, |object| {
             first_item(object, tags::SPECIMEN_DESCRIPTION_SEQUENCE, |specimen| {
-                specimen.put(text(tags::SPECIMEN_IDENTIFIER, VR::LO, "CHANGED"));
+                specimen.put(text(tags::SPECIMEN_IDENTIFIER, Vr::LO, "CHANGED"));
             });
         });
         let (status, message) = rule_result(&changed, DIGITAL_SIGNATURES_RULE);
@@ -353,9 +353,9 @@ fn dcmsign_certified_timestamps_verify_and_fail_for_another_signature() {
                 .position(|window| window == digest.as_slice())
                 .expect("the messageImprint in the token");
             token[at] ^= 1;
-            item.put(DataElement::new(
+            item.put(Element::new(
                 tags::CERTIFIED_TIMESTAMP,
-                VR::OB,
+                Vr::OB,
                 PrimitiveValue::from(token),
             ));
         });

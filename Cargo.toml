@@ -27,11 +27,6 @@ base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 cms = { version = "0.2.3", default-features = false }
 der = { version = "0.7.10", features = ["derive"] }
-dicom-core = "0.9"
-dicom-dictionary-std = "0.9"
-dicom-encoding = "0.9"
-dicom-object = { version = "0.9", features = ["deflate"] }
-dicom-parser = "0.9"
 flate2 = "1"
 getrandom = "0.4"
 md-5 = { version = "0.10.6", features = ["oid"] }
@@ -55,8 +50,9 @@ j2k-jpeg = "0.15.1"
 j2k-jpeg-metal = { version = "0.15.1", optional = true }
 j2k-transcode = "0.15.1"
 j2k-transcode-metal = { version = "0.15.1", optional = true }
-wsi-rs = "0.9.3"
-wsi-dicom-annotations = { version = "0.2.2", default-features = false }
+wsi-dicom-core = "0.1.0"
+wsi-rs = "0.9.4"
+wsi-dicom-annotations = { version = "0.3.0", default-features = false }
 tempfile = "3"
 thiserror = "2"
 # DICOMweb conformance checks (feature `dicomweb`): a blocking HTTP/1.1 client
@@ -137,12 +133,3 @@ strip = "symbols"
 [profile.bench]
 lto = "fat"
 codegen-units = 1
-
-[patch.crates-io]
-# Keep all DICOM crates on the same Chrono-free calendar.
-dicom-core = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
-dicom-dictionary-std = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
-dicom-encoding = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
-dicom-object = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
-dicom-parser = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
-dicom-transfer-syntax-registry = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }

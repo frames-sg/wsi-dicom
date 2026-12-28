@@ -41,7 +41,7 @@ fn export_dicom_can_export_source_synthetic_downsample_level() {
     assert_eq!(report.instances[0].level, level_idx);
     assert_eq!(report.instances[0].frame_count, 1);
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
         object
             .element(tags::IMAGE_TYPE)
@@ -311,9 +311,9 @@ fn ndpi_fixture_exports_full_jpeg_baseline_passthrough_instance() {
     assert_eq!(report.metrics.routes.gpu_input_decode_frames, 0);
     assert_eq!(report.metrics.routes.gpu_encode_frames, 0);
 
-    let object = dicom_object::open_file(&report.path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.path).unwrap();
     assert_eq!(
-        object.meta().transfer_syntax.trim_end_matches('\0'),
+        object.meta().transfer_syntax_uid.trim_end_matches('\0'),
         TransferSyntax::JpegBaseline8Bit.uid()
     );
     assert_eq!(

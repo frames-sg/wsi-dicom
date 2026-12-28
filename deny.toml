@@ -8,9 +8,8 @@ no-default-features = false
 [advisories]
 version = 2
 ignore = [
-    # RUSTSEC-2021-0153: `encoding` is pulled transitively by dicom-encoding
-    # 0.9.1. No safe upstream upgrade exists yet; revisit when dicom-rs
-    # replaces it.
+    # WHY: wsi-dicom-core uses encoding for DICOM character sets. Review by
+    # 2027-01-01 or replacement of encoding, whichever comes first.
     "RUSTSEC-2021-0153",
     # RUSTSEC-2023-0071: the Marvin timing side channel in `rsa` leaks
     # private-key operations (decryption and signing). Digital Signature
@@ -93,4 +92,3 @@ skip = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = ["https://github.com/frames-sg/dicom-rs"]

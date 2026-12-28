@@ -3,9 +3,9 @@
 //! a KOS, Identical and Predecessor Documents, and the Hierarchical SOP
 //! Instance Reference Macro's Display URI and MAC Transfer Syntax.
 
-use dicom_core::VR;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Vr;
 
 use super::fixtures::*;
 use super::{assert_fails, assert_passes};
@@ -20,20 +20,20 @@ fn withheld(value: &str) -> String {
     )
 }
 
-fn report() -> InMemDicomObject {
+fn report() -> Dataset {
     measurement_report(COMPREHENSIVE_SR)
 }
 
 #[test]
 fn verified_documents_are_complete() {
     let mut object = report();
-    object.put(text(tags::VERIFICATION_FLAG, VR::CS, "VERIFIED"));
+    object.put(text(tags::VERIFICATION_FLAG, Vr::CS, "VERIFIED"));
     object.put(sq(
         tags::VERIFYING_OBSERVER_SEQUENCE,
         vec![item(vec![
-            text(tags::VERIFYING_ORGANIZATION, VR::LO, "Pathology"),
-            text(tags::VERIFICATION_DATE_TIME, VR::DT, "20261024120000"),
-            text(tags::VERIFYING_OBSERVER_NAME, VR::PN, "Pathologist^Test"),
+            text(tags::VERIFYING_ORGANIZATION, Vr::LO, "Pathology"),
+            text(tags::VERIFICATION_DATE_TIME, Vr::DT, "20261024120000"),
+            text(tags::VERIFYING_OBSERVER_NAME, Vr::PN, "Pathologist^Test"),
             sq(
                 tags::VERIFYING_OBSERVER_IDENTIFICATION_CODE_SEQUENCE,
                 vec![],
@@ -41,7 +41,7 @@ fn verified_documents_are_complete() {
         ])],
     ));
     assert_passes(object.clone());
-    object.put(text(tags::COMPLETION_FLAG, VR::CS, "PARTIAL"));
+    object.put(text(tags::COMPLETION_FLAG, Vr::CS, "PARTIAL"));
     assert_fails(
         object,
         "Verification Flag (0040,A493) is VERIFIED but Completion Flag (0040,A491) is PARTIAL; a Value of \"VERIFIED\" shall be used only when the Value of Completion Flag is \"COMPLETE\" (PS3.3 2026e Table C.17-2)",
@@ -52,10 +52,10 @@ fn verified_documents_are_complete() {
 fn a_verifying_observer_is_not_also_an_attestor() {
     let participant = |kind: &str| {
         item(vec![
-            text(tags::PARTICIPATION_TYPE, VR::CS, kind),
-            text(tags::OBSERVER_TYPE, VR::CS, "PSN"),
-            text(tags::PERSON_NAME, VR::PN, "Pathologist^Test"),
-            text(tags::PARTICIPATION_DATE_TIME, VR::DT, "20261024120000"),
+            text(tags::PARTICIPATION_TYPE, Vr::CS, kind),
+            text(tags::OBSERVER_TYPE, Vr::CS, "PSN"),
+            text(tags::PERSON_NAME, Vr::PN, "Pathologist^Test"),
+            text(tags::PARTICIPATION_DATE_TIME, Vr::DT, "20261024120000"),
         ])
     };
     let mut object = report();
@@ -63,7 +63,7 @@ fn a_verifying_observer_is_not_also_an_attestor() {
         tags::VERIFYING_OBSERVER_SEQUENCE,
         vec![item(vec![text(
             tags::VERIFYING_OBSERVER_NAME,
-            VR::PN,
+            Vr::PN,
             "Pathologist^Test^^",
         )])],
     ));
@@ -196,7 +196,7 @@ fn the_tree_and_the_evidence_name_an_instance_by_one_sop_class() {
 }
 
 /// A KOS referencing the slide image and one in `study`.
-fn two_studies(study: &str) -> InMemDicomObject {
+fn two_studies(study: &str) -> Dataset {
     let mut object = key_object_selection();
     push_child(
         &mut object,
@@ -279,16 +279,16 @@ fn a_manifest_with_description_references_its_own_study() {
 #[test]
 fn a_manifest_title_is_read_from_any_code_value_attribute() {
     for (identifier, vr) in [
-        (tags::LONG_CODE_VALUE, VR::UC),
-        (tags::URN_CODE_VALUE, VR::UR),
+        (tags::LONG_CODE_VALUE, Vr::UC),
+        (tags::URN_CODE_VALUE, Vr::UR),
     ] {
         let mut object = two_studies(OTHER_STUDY);
         object.put(sq(
             tags::CONCEPT_NAME_CODE_SEQUENCE,
             vec![item(vec![
                 text(identifier, vr, "131560"),
-                text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "DCM"),
-                text(tags::CODE_MEANING, VR::LO, "Manifest with Description"),
+                text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, "DCM"),
+                text(tags::CODE_MEANING, Vr::LO, "Manifest with Description"),
             ])],
         ));
         object.put(sq(
@@ -314,16 +314,16 @@ fn a_manifest_title_is_read_from_any_code_value_attribute() {
 fn a_verifying_observer_is_recognised_by_a_urn_identification_code() {
     let identification = || {
         item(vec![
-            text(tags::URN_CODE_VALUE, VR::UR, "urn:example:staff:17"),
-            text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "99STAFF"),
-            text(tags::CODE_MEANING, VR::LO, "Staff"),
+            text(tags::URN_CODE_VALUE, Vr::UR, "urn:example:staff:17"),
+            text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, "99STAFF"),
+            text(tags::CODE_MEANING, Vr::LO, "Staff"),
         ])
     };
     let mut object = report();
     object.put(sq(
         tags::VERIFYING_OBSERVER_SEQUENCE,
         vec![item(vec![
-            text(tags::VERIFYING_OBSERVER_NAME, VR::PN, "Pathologist^Test"),
+            text(tags::VERIFYING_OBSERVER_NAME, Vr::PN, "Pathologist^Test"),
             sq(
                 tags::VERIFYING_OBSERVER_IDENTIFICATION_CODE_SEQUENCE,
                 vec![identification()],
@@ -333,10 +333,10 @@ fn a_verifying_observer_is_recognised_by_a_urn_identification_code() {
     object.put(sq(
         tags::PARTICIPANT_SEQUENCE,
         vec![item(vec![
-            text(tags::PARTICIPATION_TYPE, VR::CS, "ATTEST"),
-            text(tags::OBSERVER_TYPE, VR::CS, "PSN"),
-            text(tags::PERSON_NAME, VR::PN, "Pathologist^T"),
-            text(tags::PARTICIPATION_DATE_TIME, VR::DT, "20261024120000"),
+            text(tags::PARTICIPATION_TYPE, Vr::CS, "ATTEST"),
+            text(tags::OBSERVER_TYPE, Vr::CS, "PSN"),
+            text(tags::PERSON_NAME, Vr::PN, "Pathologist^T"),
+            text(tags::PARTICIPATION_DATE_TIME, Vr::DT, "20261024120000"),
             sq(
                 tags::PERSON_IDENTIFICATION_CODE_SEQUENCE,
                 vec![identification()],
@@ -350,7 +350,7 @@ fn a_verifying_observer_is_recognised_by_a_urn_identification_code() {
 }
 
 /// A TID 1600 Image Library with an entry for each image.
-pub(super) fn image_library(images: &[&str]) -> InMemDicomObject {
+pub(super) fn image_library(images: &[&str]) -> Dataset {
     let entries = images
         .iter()
         .map(|uid| {
@@ -444,7 +444,7 @@ fn a_display_uri_has_a_scheme_authority_path_and_query() {
     let with_uri = |uri: &str| {
         let mut object = report();
         let mut study = evidence(STUDY, IMAGE_SERIES, WSI, IMAGE);
-        study.put(text(dicom_core::Tag(0x0040, 0xE012), VR::UR, uri));
+        study.put(text(wsi_dicom_core::Tag(0x0040, 0xE012), Vr::UR, uri));
         object.put(sq(
             tags::CURRENT_REQUESTED_PROCEDURE_EVIDENCE_SEQUENCE,
             vec![study],
@@ -482,8 +482,8 @@ fn a_mac_is_computed_in_an_explicit_vr_little_endian_syntax() {
         sops.items_mut().unwrap()[0].put(sq(
             tags::REFERENCED_SOP_INSTANCE_MAC_SEQUENCE,
             vec![item(vec![
-                text(tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID, VR::UI, syntax),
-                text(tags::MAC_ALGORITHM, VR::CS, "SHA256"),
+                text(tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID, Vr::UI, syntax),
+                text(tags::MAC_ALGORITHM, Vr::CS, "SHA256"),
             ])],
         ));
         sop.put(sops);

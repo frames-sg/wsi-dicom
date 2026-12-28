@@ -2,13 +2,13 @@
 //! two-object set made from one export.
 
 use super::*;
-use dicom_object::DefaultDicomObject;
+use wsi_dicom_core::DicomFile;
 
 const SERIES_SET: &str = "intrinsic-wsi-dicom-series-set";
 
 /// A directory with an exported WSI and a copy that is another SOP Instance
 /// of the same Series, with `edit` applied to the copy.
-fn pair(root: &Path, name: &str, edit: impl FnOnce(&mut DefaultDicomObject)) -> PathBuf {
+fn pair(root: &Path, name: &str, edit: impl FnOnce(&mut DicomFile)) -> PathBuf {
     let directory = root.join(name);
     std::fs::create_dir_all(&directory).unwrap();
     let original = export_valid_color_wsi_for_validation(root, name);
@@ -24,9 +24,9 @@ fn pair(root: &Path, name: &str, edit: impl FnOnce(&mut DefaultDicomObject)) -> 
             .to_string();
         let last = uid.pop().unwrap();
         uid.push(if last == '0' { '1' } else { '0' });
-        object.put(text(tags::SOP_INSTANCE_UID, VR::UI, &uid));
+        object.put(text(tags::SOP_INSTANCE_UID, Vr::UI, &uid));
         object.meta_mut().media_storage_sop_instance_uid = uid;
-        object.put(text(tags::INSTANCE_NUMBER, VR::IS, "77"));
+        object.put(text(tags::INSTANCE_NUMBER, Vr::IS, "77"));
         edit(object);
     });
     directory
@@ -36,34 +36,29 @@ fn series_set(path: &Path) -> (ValidationStatus, String) {
     rule_result(path, SERIES_SET)
 }
 
-fn set_concatenation_member(
-    object: &mut DefaultDicomObject,
-    number: u16,
-    offset: u32,
-    frames: i64,
-) {
+fn set_concatenation_member(object: &mut DicomFile, number: u16, offset: u32, frames: i64) {
     object.put(text(
         tags::CONCATENATION_UID,
-        VR::UI,
+        Vr::UI,
         "1.2.826.0.1.3680043.10.999.906",
     ));
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::IN_CONCATENATION_NUMBER,
-        VR::US,
+        Vr::US,
         PrimitiveValue::from(number),
     ));
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::IN_CONCATENATION_TOTAL_NUMBER,
-        VR::US,
+        Vr::US,
         PrimitiveValue::from(4u16),
     ));
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::CONCATENATION_FRAME_OFFSET_NUMBER,
-        VR::UL,
+        Vr::UL,
         PrimitiveValue::from(offset),
     ));
-    object.put(text(tags::NUMBER_OF_FRAMES, VR::IS, &frames.to_string()));
-    object.put(text(tags::INSTANCE_NUMBER, VR::IS, "1"));
+    object.put(text(tags::NUMBER_OF_FRAMES, Vr::IS, &frames.to_string()));
+    object.put(text(tags::INSTANCE_NUMBER, Vr::IS, "1"));
 }
 
 fn concatenation_pair(root: &Path, name: &str, members: [(u16, u32, i64); 2]) -> PathBuf {
@@ -92,22 +87,22 @@ fn an_individual_later_concatenation_member_passes_the_series_set_rule() {
     edited(object.clone(), |object| {
         object.put(text(
             tags::CONCATENATION_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.905",
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::IN_CONCATENATION_NUMBER,
-            VR::US,
+            Vr::US,
             PrimitiveValue::from(2u16),
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::IN_CONCATENATION_TOTAL_NUMBER,
-            VR::US,
+            Vr::US,
             PrimitiveValue::from(2u16),
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::CONCATENATION_FRAME_OFFSET_NUMBER,
-            VR::UL,
+            Vr::UL,
             PrimitiveValue::from(1u32),
         ));
     });
@@ -174,7 +169,7 @@ fn series_set_relations_fail_their_violations() {
             |object| {
                 object.put(text(
                     tags::FRAME_OF_REFERENCE_UID,
-                    VR::UI,
+                    Vr::UI,
                     "1.2.826.0.1.3680043.10.999.901",
                 ));
             },
@@ -183,7 +178,7 @@ fn series_set_relations_fail_their_violations() {
         (
             "slide",
             |object| {
-                object.put(text(tags::CONTAINER_IDENTIFIER, VR::LO, "OTHER-SLIDE"));
+                object.put(text(tags::CONTAINER_IDENTIFIER, Vr::LO, "OTHER-SLIDE"));
             },
             "are spatially related to one slide",
         ),
@@ -196,14 +191,14 @@ fn series_set_relations_fail_their_violations() {
                     .to_str()
                     .unwrap()
                     .to_string();
-                object.put(text(tags::FRAME_OF_REFERENCE_UID, VR::UI, &study));
+                object.put(text(tags::FRAME_OF_REFERENCE_UID, Vr::UI, &study));
             },
             "is both a Study Instance UID",
         ),
         (
             "instance-number",
             |object| {
-                object.put(text(tags::INSTANCE_NUMBER, VR::IS, "1"));
+                object.put(text(tags::INSTANCE_NUMBER, Vr::IS, "1"));
             },
             "it is shared only within a Concatenation",
         ),
@@ -222,7 +217,7 @@ fn series_set_relations_fail_their_violations() {
                 let mut specimens = object.take(tags::SPECIMEN_DESCRIPTION_SEQUENCE).unwrap();
                 specimens.items_mut().unwrap()[0].put(text(
                     tags::SPECIMEN_UID,
-                    VR::UI,
+                    Vr::UI,
                     "1.2.826.0.1.3680043.10.999.902",
                 ));
                 object.put(specimens);
@@ -234,12 +229,12 @@ fn series_set_relations_fail_their_violations() {
             |object| {
                 object.put(text(
                     tags::CONCATENATION_UID,
-                    VR::UI,
+                    Vr::UI,
                     "1.2.826.0.1.3680043.10.999.903",
                 ));
-                object.put(DataElement::new(
+                object.put(Element::new(
                     tags::IN_CONCATENATION_TOTAL_NUMBER,
-                    VR::US,
+                    Vr::US,
                     PrimitiveValue::from(1u16),
                 ));
             },
@@ -260,38 +255,38 @@ fn concatenation_members_must_agree_and_number_in_frame_order() {
     let directory = pair(tmp.path(), "concatenation", |object| {
         object.put(text(
             tags::CONCATENATION_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.904",
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::IN_CONCATENATION_NUMBER,
-            VR::US,
+            Vr::US,
             PrimitiveValue::from(1u16),
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::CONCATENATION_FRAME_OFFSET_NUMBER,
-            VR::UL,
+            Vr::UL,
             PrimitiveValue::from(0u32),
         ));
-        object.put(text(tags::INSTANCE_NUMBER, VR::IS, "1"));
+        object.put(text(tags::INSTANCE_NUMBER, Vr::IS, "1"));
     });
     edited(directory.join("a.dcm"), |object| {
         object.put(text(
             tags::CONCATENATION_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.904",
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::IN_CONCATENATION_NUMBER,
-            VR::US,
+            Vr::US,
             PrimitiveValue::from(1u16),
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::CONCATENATION_FRAME_OFFSET_NUMBER,
-            VR::UL,
+            Vr::UL,
             PrimitiveValue::from(1u32),
         ));
-        object.put(text(tags::SERIES_DESCRIPTION, VR::LO, "changed"));
+        object.put(text(tags::SERIES_DESCRIPTION, Vr::LO, "changed"));
     });
     let (status, message) = series_set(&directory);
     assert_eq!(status, ValidationStatus::Failed, "{message}");
@@ -307,21 +302,21 @@ fn concatenation_members_must_agree_and_number_in_frame_order() {
 fn a_derived_wsi_image_of_a_lossy_source_is_an_advisory_not_a_failure() {
     let tmp = tempfile::tempdir().unwrap();
     let directory = pair(tmp.path(), "lossy-source", |object| {
-        object.put(text(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "00"));
+        object.put(text(tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "00"));
         object.remove_element(tags::LOSSY_IMAGE_COMPRESSION_METHOD);
         object.remove_element(tags::LOSSY_IMAGE_COMPRESSION_RATIO);
     });
     let source = directory.join("a.dcm");
     edited(source, |object| {
-        object.put(text(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01"));
+        object.put(text(tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "01"));
         object.put(text(
             tags::LOSSY_IMAGE_COMPRESSION_METHOD,
-            VR::CS,
+            Vr::CS,
             "ISO_10918_1",
         ));
-        object.put(text(tags::LOSSY_IMAGE_COMPRESSION_RATIO, VR::DS, "10"));
+        object.put(text(tags::LOSSY_IMAGE_COMPRESSION_RATIO, Vr::DS, "10"));
     });
-    let uid = dicom_object::open_file(directory.join("a.dcm"))
+    let uid = wsi_dicom_core::open_file(directory.join("a.dcm"))
         .unwrap()
         .element(tags::SOP_INSTANCE_UID)
         .unwrap()
@@ -329,16 +324,16 @@ fn a_derived_wsi_image_of_a_lossy_source_is_an_advisory_not_a_failure() {
         .unwrap()
         .to_string();
     edited(directory.join("b.dcm"), move |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::SOURCE_IMAGE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![item(vec![
+            Vr::SQ,
+            Sequence::from(vec![item(vec![
                 text(
                     tags::REFERENCED_SOP_CLASS_UID,
-                    VR::UI,
+                    Vr::UI,
                     crate::VL_WSI_SOP_CLASS_UID,
                 ),
-                text(tags::REFERENCED_SOP_INSTANCE_UID, VR::UI, &uid),
+                text(tags::REFERENCED_SOP_INSTANCE_UID, Vr::UI, &uid),
             ])]),
         ));
     });

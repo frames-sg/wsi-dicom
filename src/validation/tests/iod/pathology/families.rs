@@ -2,8 +2,8 @@
 //! passes its family's check, and breaking one requirement fails it.
 
 use super::*;
-use dicom_core::value::{PixelFragmentSequence, Value};
-use dicom_object::DefaultDicomObject;
+use wsi_dicom_core::DicomFile;
+use wsi_dicom_core::{PixelSequence, Value};
 
 mod bulk_annotations;
 mod parametric_map;
@@ -18,11 +18,7 @@ const SYNCHRONIZATION: &str = "intrinsic-wsi-dicom-synchronization";
 
 /// The per-object check `rule` of fixture `name` after `edit`, validated
 /// from a file.
-fn family_check(
-    name: &str,
-    rule: &str,
-    edit: impl FnOnce(&mut InMemDicomObject),
-) -> ValidationCheck {
+fn family_check(name: &str, rule: &str, edit: impl FnOnce(&mut Dataset)) -> ValidationCheck {
     let tmp = tempfile::tempdir().unwrap();
     let path = broken(tmp.path(), name, "family", edit);
     iod_report(&path, ValidationProfile::General)
@@ -33,7 +29,7 @@ fn family_check(
 }
 
 #[track_caller]
-fn assert_family_passes(name: &str, rule: &str, edit: impl FnOnce(&mut InMemDicomObject)) {
+fn assert_family_passes(name: &str, rule: &str, edit: impl FnOnce(&mut Dataset)) {
     let check = family_check(name, rule, edit);
     assert_eq!(
         check.status,
@@ -44,12 +40,7 @@ fn assert_family_passes(name: &str, rule: &str, edit: impl FnOnce(&mut InMemDico
 }
 
 #[track_caller]
-fn assert_family_fails(
-    name: &str,
-    rule: &str,
-    expected: &str,
-    edit: impl FnOnce(&mut InMemDicomObject),
-) {
+fn assert_family_fails(name: &str, rule: &str, expected: &str, edit: impl FnOnce(&mut Dataset)) {
     let check = family_check(name, rule, edit);
     assert_eq!(
         check.status,
@@ -65,24 +56,20 @@ fn assert_family_fails(
 }
 
 /// Fixture `name` after `edit`, with File Meta Information naming `syntax`.
-fn in_syntax(
-    name: &str,
-    syntax: &str,
-    edit: impl FnOnce(&mut InMemDicomObject),
-) -> DefaultDicomObject {
+fn in_syntax(name: &str, syntax: &str, edit: impl FnOnce(&mut Dataset)) -> DicomFile {
     let mut object = fixture(name);
     edit(&mut object);
     object
-        .with_meta(FileMetaTableBuilder::new().transfer_syntax(syntax))
+        .with_meta(FileMetaBuilder::new().transfer_syntax(syntax))
         .expect("file meta")
 }
 
 /// Encapsulated Pixel Data of one Fragment per Frame.
-fn encapsulated(frames: Vec<Vec<u8>>) -> InMemElement {
-    DataElement::new(
+fn encapsulated(frames: Vec<Vec<u8>>) -> Element {
+    Element::new(
         tags::PIXEL_DATA,
-        VR::OB,
-        Value::PixelSequence(PixelFragmentSequence::new(Vec::<u32>::new(), frames)),
+        Vr::OB,
+        Value::PixelSequence(PixelSequence::new(Vec::<u32>::new(), frames)),
     )
 }
 
@@ -191,17 +178,17 @@ fn every_check_validates_an_object_as_one_sop_class() {
     // An object whose Data Set holds SOP Class UID Values `data_set` and
     // whose File Meta Information names `meta`.
     let object = |data_set: &[&str], meta: &str| {
-        let mut root = InMemDicomObject::new_empty();
+        let mut root = Dataset::new();
         if !data_set.is_empty() {
-            root.put(DataElement::new(
+            root.put(Element::new(
                 tags::SOP_CLASS_UID,
-                VR::UI,
+                Vr::UI,
                 PrimitiveValue::Strs(data_set.iter().map(|uid| uid.to_string()).collect()),
             ));
         }
         // `with_meta` would name the Data Set's SOP Class instead.
         root.with_exact_meta(
-            FileMetaTableBuilder::new()
+            FileMetaBuilder::new()
                 .media_storage_sop_class_uid(meta)
                 .media_storage_sop_instance_uid("1.2.826.0.1.3680043.10.999.901")
                 .transfer_syntax(EXPLICIT_VR_LITTLE_ENDIAN)
@@ -214,7 +201,7 @@ fn every_check_validates_an_object_as_one_sop_class() {
         file_meta: Some("built in memory".into()),
         pixel_data: true,
     };
-    let validated_as = |object: &DefaultDicomObject, expected: Option<&str>, case: &str| {
+    let validated_as = |object: &DicomFile, expected: Option<&str>, case: &str| {
         assert_eq!(validated_sop_class(object), expected, "{case}");
         let expected = expected.map(|uid| {
             classes

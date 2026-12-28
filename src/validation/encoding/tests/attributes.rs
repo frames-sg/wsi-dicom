@@ -2,15 +2,15 @@
 
 use std::path::Path;
 
-use dicom_core::value::DataSetSequence;
-use dicom_core::{DataElement, PrimitiveValue, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Sequence;
+use wsi_dicom_core::{Element, PrimitiveValue, Vr};
 
 use super::super::attributes::Attributes;
 use crate::validation::iod::Family;
 
-fn message(object: &InMemDicomObject, little_endian: Option<&'static str>) -> String {
+fn message(object: &Dataset, little_endian: Option<&'static str>) -> String {
     let mut findings = Family::default();
     Attributes {
         findings: &mut findings,
@@ -25,15 +25,15 @@ fn message(object: &InMemDicomObject, little_endian: Option<&'static str>) -> St
 
 #[test]
 fn lut_descriptors_are_little_endian_in_every_little_endian_syntax() {
-    let voi = InMemDicomObject::from_element_iter([DataElement::new(
+    let voi = Dataset::from_element_iter([Element::new(
         tags::LUT_DESCRIPTOR,
-        VR::US,
-        PrimitiveValue::U16(vec![256, 0, 0x0800].into()),
+        Vr::US,
+        PrimitiveValue::U16(vec![256, 0, 0x0800]),
     )]);
-    let object = InMemDicomObject::from_element_iter([DataElement::new(
+    let object = Dataset::from_element_iter([Element::new(
         tags::VOILUT_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![voi]),
+        Vr::SQ,
+        Sequence::from(vec![voi]),
     )]);
     for annex in ["A.1", "A.2", "A.4"] {
         let message = message(&object, Some(annex));
@@ -46,52 +46,52 @@ fn lut_descriptors_are_little_endian_in_every_little_endian_syntax() {
     }
     // Big Endian syntaxes keep their own byte order rules.
     assert_eq!(message(&object, None), "citation: conformant");
-    let little = InMemDicomObject::from_element_iter([DataElement::new(
+    let little = Dataset::from_element_iter([Element::new(
         tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
-        VR::US,
-        PrimitiveValue::U16(vec![256, 0, 16].into()),
+        Vr::US,
+        PrimitiveValue::U16(vec![256, 0, 16]),
     )]);
     assert_eq!(message(&little, Some("A.1")), "citation: conformant");
 }
 
 /// A Waveform Sequence Item with Waveform Data of `vr`, its padding value
 /// and one channel's limits of `related`.
-fn waveform(bits: u16, vr: VR, related: VR) -> InMemDicomObject {
-    let binary = |tag, vr| DataElement::new(tag, vr, PrimitiveValue::U8(vec![0, 0].into()));
-    let channel = InMemDicomObject::from_element_iter([
+fn waveform(bits: u16, vr: Vr, related: Vr) -> Dataset {
+    let binary = |tag, vr| Element::new(tag, vr, PrimitiveValue::U8(vec![0, 0]));
+    let channel = Dataset::from_element_iter([
         binary(tags::CHANNEL_MINIMUM_VALUE, related),
         binary(tags::CHANNEL_MAXIMUM_VALUE, related),
     ]);
-    let item = InMemDicomObject::from_element_iter([
-        DataElement::new(
+    let item = Dataset::from_element_iter([
+        Element::new(
             tags::WAVEFORM_BITS_ALLOCATED,
-            VR::US,
+            Vr::US,
             PrimitiveValue::from(bits),
         ),
         binary(tags::WAVEFORM_PADDING_VALUE, related),
-        DataElement::new(
+        Element::new(
             tags::CHANNEL_DEFINITION_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![channel]),
+            Vr::SQ,
+            Sequence::from(vec![channel]),
         ),
         binary(tags::WAVEFORM_DATA, vr),
     ]);
-    InMemDicomObject::from_element_iter([DataElement::new(
+    Dataset::from_element_iter([Element::new(
         tags::WAVEFORM_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![item]),
+        Vr::SQ,
+        Sequence::from(vec![item]),
     )])
 }
 
 #[test]
 fn waveform_data_is_ow_or_ob_for_eight_bit_samples_with_related_values_alike() {
-    for (bits, vr) in [(16, VR::OW), (8, VR::OB), (32, VR::OW)] {
+    for (bits, vr) in [(16, Vr::OW), (8, Vr::OB), (32, Vr::OW)] {
         assert_eq!(
             message(&waveform(bits, vr, vr), Some("A.2")),
             "citation: conformant"
         );
     }
-    for (bits, vr) in [(16, VR::OB), (8, VR::OW)] {
+    for (bits, vr) in [(16, Vr::OB), (8, Vr::OW)] {
         let message = message(&waveform(bits, vr, vr), Some("A.2"));
         assert!(
             message.contains(&format!(
@@ -100,7 +100,7 @@ fn waveform_data_is_ow_or_ob_for_eight_bit_samples_with_related_values_alike() {
             "{message}"
         );
     }
-    let related = message(&waveform(16, VR::OW, VR::OB), Some("A.2"));
+    let related = message(&waveform(16, Vr::OW, Vr::OB), Some("A.2"));
     for expected in [
         "WaveformSequence (5400,0100)[1] > WaveformPaddingValue (5400,100A): VR OB where Waveform Data (5400,1010) is OW; it shall be encoded with the same VR as Waveform Data (PS3.5 8.3)",
         "WaveformSequence (5400,0100)[1] > ChannelDefinitionSequence (003A,0200)[1] > ChannelMinimumValue (5400,0110): VR OB where Waveform Data (5400,1010) is OW",
@@ -109,11 +109,11 @@ fn waveform_data_is_ow_or_ob_for_eight_bit_samples_with_related_values_alike() {
         assert!(related.contains(expected), "{expected}: {related}");
     }
     // A zero-length Value is absent (PS3.5 7.4.5).
-    let mut empty = waveform(16, VR::OW, VR::OW);
+    let mut empty = waveform(16, Vr::OW, Vr::OW);
     let mut items = empty.take(tags::WAVEFORM_SEQUENCE).unwrap();
-    items.items_mut().unwrap()[0].put(DataElement::new(
+    items.items_mut().unwrap()[0].put(Element::new(
         tags::WAVEFORM_PADDING_VALUE,
-        VR::OB,
+        Vr::OB,
         PrimitiveValue::Empty,
     ));
     empty.put(items);
@@ -125,6 +125,6 @@ fn waveform_data_is_ow_or_ob_for_eight_bit_samples_with_related_values_alike() {
         little_endian: Some("A.1"),
         explicit_vr: false,
     }
-    .check(&waveform(16, VR::OB, VR::OW));
+    .check(&waveform(16, Vr::OB, Vr::OW));
     assert!(findings.is_empty());
 }

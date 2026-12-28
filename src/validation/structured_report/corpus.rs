@@ -18,9 +18,9 @@ use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use dicom_core::value::Value;
-use dicom_dictionary_std::tags;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::tree::{with_accompanying, Tree, MAX_ITEMS};
 use super::{
@@ -102,8 +102,8 @@ struct Document {
 
 impl StructuredReportCorpus {
     /// Records the facts of one validated object.
-    pub(in crate::validation) fn observe(&mut self, path: &Path, object: &DefaultDicomObject) {
-        let root: &InMemDicomObject = object;
+    pub(in crate::validation) fn observe(&mut self, path: &Path, object: &DicomFile) {
+        let root: &Dataset = object;
         let instance = string_value(root, tags::SOP_INSTANCE_UID, 1);
         if let Some(uid) = &instance {
             self.instances
@@ -147,9 +147,9 @@ impl StructuredReportCorpus {
 }
 
 fn pair(
-    object: &InMemDicomObject,
-    first: dicom_core::Tag,
-    second: dicom_core::Tag,
+    object: &Dataset,
+    first: wsi_dicom_core::Tag,
+    second: wsi_dicom_core::Tag,
 ) -> Option<(i64, i64)> {
     Some((integer(object, first)?, integer(object, second)?))
 }
@@ -181,7 +181,7 @@ fn content_references(tree: &Tree<'_>) -> Vec<Reference> {
     found
 }
 
-fn evidence_references(root: &InMemDicomObject) -> Vec<Reference> {
+fn evidence_references(root: &Dataset) -> Vec<Reference> {
     let mut found = Vec::new();
     for (tag, name) in HIERARCHICAL_SEQUENCES {
         for sop in listed_instances(root, tag) {
@@ -244,7 +244,7 @@ fn regions(tree: &Tree<'_>) -> Vec<Region> {
 /// A hash of the Document Title and the Content Sequence: the content an
 /// identical copy duplicates, apart from the identifying Attributes it
 /// changes.
-fn content_digest(root: &InMemDicomObject) -> u64 {
+fn content_digest(root: &Dataset) -> u64 {
     let mut hasher = DefaultHasher::new();
     let mut budget = MAX_ITEMS;
     for tag in [tags::CONCEPT_NAME_CODE_SEQUENCE, tags::CONTENT_SEQUENCE] {
@@ -255,12 +255,7 @@ fn content_digest(root: &InMemDicomObject) -> u64 {
     hasher.finish()
 }
 
-fn hash_data_set(
-    object: &InMemDicomObject,
-    depth: usize,
-    budget: &mut usize,
-    hasher: &mut DefaultHasher,
-) {
+fn hash_data_set(object: &Dataset, depth: usize, budget: &mut usize, hasher: &mut DefaultHasher) {
     if depth >= MAX_NESTING || *budget == 0 {
         return;
     }
@@ -278,7 +273,9 @@ fn hash_data_set(
                 }
             }
             Value::Primitive(primitive) => {
-                unpadded(&primitive.to_str()).hash(hasher);
+                if let Ok(value) = primitive.to_str() {
+                    unpadded(&value).hash(hasher);
+                }
             }
             Value::PixelSequence(_) => {}
         }

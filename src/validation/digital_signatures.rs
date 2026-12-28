@@ -20,11 +20,11 @@ mod timestamp;
 use std::borrow::Cow;
 use std::path::Path;
 
-use dicom_core::{Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_encoding::text::SpecificCharacterSet;
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::CharacterSet;
+use wsi_dicom_core::Element;
+use wsi_dicom_core::{Dataset, DicomFile};
+use wsi_dicom_core::{Tag, Vr};
 
 use super::disclosure::shown_or;
 use super::encoding::explicit_little_endian;
@@ -52,10 +52,7 @@ fn citation() -> String {
 
 /// The Digital Signatures check of one object. An object without Digital
 /// Signatures passes with nothing to verify.
-pub(super) fn run_digital_signatures_check(
-    path: &Path,
-    object: &DefaultDicomObject,
-) -> ValidationCheck {
+pub(super) fn run_digital_signatures_check(path: &Path, object: &DicomFile) -> ValidationCheck {
     let citation = citation();
     let mut verifier = Verifier {
         file_syntax: unpadded(object.meta().transfer_syntax()),
@@ -64,7 +61,7 @@ pub(super) fn run_digital_signatures_check(
         timestamps: 0,
         notes: Vec::new(),
     };
-    verifier.data_set(object, &SpecificCharacterSet::default(), &mut Vec::new());
+    verifier.data_set(object, &CharacterSet::default(), &mut Vec::new());
     if !verifier.findings.is_empty() {
         return verifier
             .findings
@@ -81,10 +78,7 @@ pub(super) fn run_digital_signatures_check(
 /// PS3.3 C.12.1.1.3.1.1: whether, and why, a Data Element is left out of
 /// every MAC, whether Data Elements Signed lists it or a signed Sequence holds
 /// it.
-pub(super) fn excluded_from_signature(
-    tag: Tag,
-    element: Option<&InMemElement>,
-) -> Option<&'static str> {
+pub(super) fn excluded_from_signature(tag: Tag, element: Option<&Element>) -> Option<&'static str> {
     if tag == LENGTH_TO_END || tag.element() == 0x0000 {
         return Some("Length to End and group lengths");
     }
@@ -106,8 +100,8 @@ pub(super) fn excluded_from_signature(
         .then_some("a Data Element whose VR is UN, or a Sequence holding one,")
 }
 
-fn contains_unknown(element: &InMemElement) -> bool {
-    element.vr() == VR::UN
+fn contains_unknown(element: &Element) -> bool {
+    element.vr() == Vr::UN
         || element
             .items()
             .is_some_and(|items| items.iter().any(|item| item.iter().any(contains_unknown)))
@@ -131,13 +125,8 @@ struct Verifier<'o> {
 impl Verifier<'_> {
     /// Verifies the signatures of `data_set` and, recursively, of every Item
     /// of its Sequences.
-    fn data_set(
-        &mut self,
-        data_set: &InMemDicomObject,
-        inherited: &SpecificCharacterSet,
-        trail: &mut Trail,
-    ) {
-        let charset = character_set(data_set).unwrap_or_else(|| inherited.clone());
+    fn data_set(&mut self, data_set: &Dataset, inherited: &CharacterSet, trail: &mut Trail) {
+        let charset = character_set(data_set).unwrap_or(*inherited);
         for (index, signature) in items(data_set, tags::DIGITAL_SIGNATURES_SEQUENCE)
             .iter()
             .enumerate()
@@ -184,9 +173,9 @@ impl Verifier<'_> {
     /// its Signature, then its Certified Timestamp.
     fn verify(
         &self,
-        data_set: &InMemDicomObject,
-        signature: &InMemDicomObject,
-        charset: &SpecificCharacterSet,
+        data_set: &Dataset,
+        signature: &Dataset,
+        charset: &CharacterSet,
     ) -> Result<Timestamp, String> {
         let parameters = mac_parameters(data_set, signature)?;
         let syntax = mac_syntax(parameters, self.file_syntax)?;
@@ -244,10 +233,7 @@ fn path(trail: &Trail) -> String {
 
 /// The MAC Parameters Sequence Item that a signature's MAC ID Number
 /// identifies, among those at the signature's level (PS3.3 Table C.12-6).
-fn mac_parameters<'d>(
-    data_set: &'d InMemDicomObject,
-    signature: &InMemDicomObject,
-) -> Result<&'d InMemDicomObject, String> {
+fn mac_parameters<'d>(data_set: &'d Dataset, signature: &Dataset) -> Result<&'d Dataset, String> {
     let Some(id) = integer_value(signature, tags::MACID_NUMBER) else {
         return Err(format!(
             "MAC ID Number (0400,0005) is absent, so no MAC Parameters Sequence (4FFE,0001) Item says how its MAC was calculated (PS3.3 {EDITION} Table C.12-6)"
@@ -269,7 +255,7 @@ fn mac_parameters<'d>(
 
 /// MAC Calculation Transfer Syntax UID (0400,0010): an Explicit VR Little
 /// Endian Transfer Syntax (PS3.3 C.12.1.1.3.1.2 and Table C.12-6).
-fn mac_syntax<'f>(parameters: &InMemDicomObject, file: &'f str) -> Result<MacSyntax<'f>, String> {
+fn mac_syntax<'f>(parameters: &Dataset, file: &'f str) -> Result<MacSyntax<'f>, String> {
     let Some(uid) = string_value(parameters, tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID, 1) else {
         return Err(format!(
             "its MAC Parameters Sequence (4FFE,0001) Item has no MAC Calculation Transfer Syntax UID (0400,0010), so its MAC cannot be encoded (PS3.3 {EDITION} C.12.1.1.3.1.2)"
@@ -289,7 +275,7 @@ fn mac_syntax<'f>(parameters: &InMemDicomObject, file: &'f str) -> Result<MacSyn
 
 /// MAC Algorithm (0400,0015), a Defined Term of PS3.3 Table
 /// C.12.1.1.3.1.2-1.
-fn mac_algorithm(parameters: &InMemDicomObject) -> Result<MacAlgorithm, String> {
+fn mac_algorithm(parameters: &Dataset) -> Result<MacAlgorithm, String> {
     let term = string_value(parameters, tags::MAC_ALGORITHM, 1);
     term.as_deref().and_then(MacAlgorithm::of_term).ok_or_else(|| {
         format!(
@@ -301,12 +287,12 @@ fn mac_algorithm(parameters: &InMemDicomObject) -> Result<MacAlgorithm, String> 
 
 /// The character set a Data Set's own Specific Character Set (0008,0005)
 /// declares by its first Value, which is how the parser decodes its text.
-fn character_set(data_set: &InMemDicomObject) -> Option<SpecificCharacterSet> {
+fn character_set(data_set: &Dataset) -> Option<CharacterSet> {
     string_value(data_set, tags::SPECIFIC_CHARACTER_SET, 1)
-        .and_then(|term| SpecificCharacterSet::from_code(&term))
+        .and_then(|term| CharacterSet::from_bytes(term.as_bytes()).ok())
 }
 
 /// The bytes of a binary Attribute's Value.
-fn bytes(object: &InMemDicomObject, tag: Tag) -> Option<Cow<'_, [u8]>> {
+fn bytes(object: &Dataset, tag: Tag) -> Option<Cow<'_, [u8]>> {
     object.get(tag).and_then(|element| element.to_bytes().ok())
 }

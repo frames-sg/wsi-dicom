@@ -4,9 +4,9 @@
 //! Matching Attributes of Table 10.6.1-5 one at a time, and the Mandatory
 //! Search resources of Tables 10.3-2 and 10.6.1-1.
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Tag;
 
 use super::capabilities;
 use super::client::Exchange;
@@ -56,7 +56,7 @@ const STUDY_OPTIONAL_KEYS: [(Tag, &str); 8] = [
 /// Runs the Search Query Parameter, matching Attribute and resource checks;
 /// `held` is the target's Metadata, whose Study Attributes an includefield
 /// asks for.
-pub(super) fn run(session: &mut Session<'_>, target: &Target, held: Option<&InMemDicomObject>) {
+pub(super) fn run(session: &mut Session<'_>, target: &Target, held: Option<&Dataset>) {
     let names = [
         (PARAMETERS_NAME, PARAMETERS_SECTIONS),
         (ATTRIBUTES_NAME, ATTRIBUTES_SECTIONS),
@@ -77,7 +77,7 @@ pub(super) fn run(session: &mut Session<'_>, target: &Target, held: Option<&InMe
 }
 
 /// The results' values of `key`.
-fn uids(results: &[InMemDicomObject], key: Tag) -> Vec<String> {
+fn uids(results: &[Dataset], key: Tag) -> Vec<String> {
     results
         .iter()
         .filter_map(|result| text(result, key))
@@ -154,11 +154,7 @@ fn claimed(session: &Session<'_>, verdict: &mut Verdict, line: &str, flag: &Flag
 /// Table 8.3.4-1 (all Mandatory for the origin server), then each matching
 /// parameter "false" and "true" on a value whose literal and extended
 /// matching differ.
-fn matching_parameters(
-    session: &mut Session<'_>,
-    target: &Target,
-    held: Option<&InMemDicomObject>,
-) {
+fn matching_parameters(session: &mut Session<'_>, target: &Target, held: Option<&Dataset>) {
     let mut verdict = Verdict::default();
     let study = target.study.clone().unwrap_or_default();
     includefields(session, &mut verdict, &study, held);
@@ -205,7 +201,7 @@ fn includefields(
     session: &mut Session<'_>,
     verdict: &mut Verdict,
     study: &str,
-    held: Option<&InMemDicomObject>,
+    held: Option<&Dataset>,
 ) {
     let Some((tag, keyword)) = held.and_then(|object| {
         STUDY_OPTIONAL_KEYS
@@ -243,7 +239,7 @@ fn includefields(
 
 /// The Study's Patient's Name, else its Referring Physician's Name: the
 /// Attribute and the Alphabetic component group.
-fn person_name(result: &InMemDicomObject) -> Option<((Tag, &'static str), String)> {
+fn person_name(result: &Dataset) -> Option<((Tag, &'static str), String)> {
     [
         (tags::PATIENT_NAME, "PatientName"),
         (tags::REFERRING_PHYSICIAN_NAME, "ReferringPhysicianName"),
@@ -291,7 +287,7 @@ fn fuzzy(
 
 /// A Study Level Attribute of Table 10.6.1-5 the result holds empty, of a
 /// VR for which Empty Value Matching is defined (PS3.4 C.2.2.2.7).
-fn empty_attribute(result: &InMemDicomObject) -> Option<&'static str> {
+fn empty_attribute(result: &Dataset) -> Option<&'static str> {
     [
         (tags::ACCESSION_NUMBER, "AccessionNumber"),
         (tags::REFERRING_PHYSICIAN_NAME, "ReferringPhysicianName"),
@@ -377,7 +373,7 @@ struct Level {
     /// The Unique Key that confines the search to the target.
     unique: (&'static str, String),
     /// The target's search result.
-    result: Option<InMemDicomObject>,
+    result: Option<Dataset>,
     attributes: &'static [(Tag, &'static str, Kind)],
 }
 
@@ -456,7 +452,7 @@ fn no_match(kind: Kind, held: &str) -> String {
 
 /// The first Value of `tag` in a top-level Attribute or, for the Request
 /// Attributes Sequence keys, in its first Item.
-fn held_value(result: &InMemDicomObject, tag: Tag) -> Option<String> {
+fn held_value(result: &Dataset, tag: Tag) -> Option<String> {
     let value = match result.get(tag) {
         Some(_) => text(result, tag),
         None => result

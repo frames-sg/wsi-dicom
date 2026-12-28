@@ -727,7 +727,7 @@ fn holding(slide: &Slide, held: &str, request: &MockRequest) -> MockResponse {
 /// one.
 #[test]
 fn a_406_for_uncompressed_pixel_data_is_tolerated_for_every_lossy_transfer_syntax_and_no_other() {
-    use dicom_dictionary_std::uids;
+    use wsi_dicom_core::uids;
 
     // Always lossy, then lossy or lossless as the codestream shows. JPEG
     // Baseline, JPEG 2000 and HTJ2K are the syntaxes the exporter writes.
@@ -877,28 +877,28 @@ fn the_slide_is_targeted_alike_whether_search_or_series_metadata_chooses_it() {
 /// fewest Frames beyond one, else any such Instance, else the first.
 #[test]
 fn the_default_instance_is_the_smallest_multiframe_slide_then_any_slide_then_the_first() {
-    use dicom_core::{DataElement, PrimitiveValue, VR};
-    use dicom_dictionary_std::tags;
-    use dicom_object::InMemDicomObject;
+    use wsi_dicom_core::tags;
+    use wsi_dicom_core::Dataset;
+    use wsi_dicom_core::{Element, PrimitiveValue, Vr};
 
     const ANNOTATION: &str = "1.2.840.10008.5.1.4.1.1.91.1";
     let instance = |uid: &str, class: &str, frames: Option<&str>| {
-        let mut object = InMemDicomObject::new_empty();
-        object.put(DataElement::new(
+        let mut object = Dataset::new();
+        object.put(Element::new(
             tags::SOP_CLASS_UID,
-            VR::UI,
+            Vr::UI,
             PrimitiveValue::from(class),
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::SOP_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             PrimitiveValue::from(uid),
         ));
         if let Some(frames) = frames {
-            object.put(DataElement::new(
+            object.put(Element::new(
                 tags::NUMBER_OF_FRAMES,
-                VR::IS,
-                PrimitiveValue::from(frames),
+                Vr::IS,
+                PrimitiveValue::from(frames.to_string()),
             ));
         }
         object

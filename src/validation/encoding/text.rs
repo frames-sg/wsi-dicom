@@ -6,8 +6,8 @@
 
 use std::collections::BTreeMap;
 
-use dicom_core::VR;
-use dicom_encoding::text::{SpecificCharacterSet, TextCodec};
+use wsi_dicom_core::CharacterSet;
+use wsi_dicom_core::Vr;
 
 use super::charset::{Element, Repertoire, Set, Unextendable};
 use crate::validation::disclosure::WITHHELD;
@@ -43,15 +43,15 @@ enum Kind {
 
 /// The text VRs whose repertoire Specific Character Set governs, with each
 /// Value's (or PN component group's) character maximum.
-fn kind(vr: VR) -> Option<(Kind, Option<usize>)> {
+fn kind(vr: Vr) -> Option<(Kind, Option<usize>)> {
     Some(match vr {
-        VR::SH => (Kind::Strings, Some(16)),
-        VR::LO => (Kind::Strings, Some(64)),
-        VR::UC => (Kind::Strings, None),
-        VR::ST => (Kind::Paragraphs, Some(1024)),
-        VR::LT => (Kind::Paragraphs, Some(10240)),
-        VR::UT => (Kind::Paragraphs, None),
-        VR::PN => (Kind::PersonName, Some(64)),
+        Vr::SH => (Kind::Strings, Some(16)),
+        Vr::LO => (Kind::Strings, Some(64)),
+        Vr::UC => (Kind::Strings, None),
+        Vr::ST => (Kind::Paragraphs, Some(1024)),
+        Vr::LT => (Kind::Paragraphs, Some(10240)),
+        Vr::UT => (Kind::Paragraphs, None),
+        Vr::PN => (Kind::PersonName, Some(64)),
         _ => return None,
     })
 }
@@ -254,7 +254,7 @@ pub(super) struct TextScanner<'r> {
 impl<'r> TextScanner<'r> {
     /// A scanner for an element of `vr`, or `None` when the VR's repertoire
     /// is not Specific Character Set's or the repertoire cannot be read.
-    pub(super) fn new(repertoire: &'r Repertoire, vr: VR) -> Option<Self> {
+    pub(super) fn new(repertoire: &'r Repertoire, vr: Vr) -> Option<Self> {
         let (kind, limit) = kind(vr)?;
         if *repertoire == Repertoire::Unknown {
             return None;
@@ -756,8 +756,9 @@ impl<'r> TextScanner<'r> {
         if *code == Unextendable::Utf8 || bytes.is_empty() {
             return;
         }
-        let decoded =
-            SpecificCharacterSet::from_code(code.term()).and_then(|set| set.decode(&bytes).ok());
+        let decoded = CharacterSet::from_bytes(code.term().as_bytes())
+            .ok()
+            .and_then(|set| set.decode(&bytes).ok());
         for character in decoded.unwrap_or_default().chars() {
             self.alphabetic_code_point(u32::from(character));
         }

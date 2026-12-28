@@ -12,10 +12,10 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
-use dicom_core::value::Value;
-use dicom_core::{PrimitiveValue, Tag};
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile};
+use wsi_dicom_core::{PrimitiveValue, Tag};
 
 use super::disclosure::shown;
 use super::iod::{
@@ -38,7 +38,7 @@ pub(super) const PARAMETRIC_MAP_RULE: &str = "intrinsic-wsi-dicom-parametric-map
 pub(super) const SYNCHRONIZATION_RULE: &str = "intrinsic-wsi-dicom-synchronization";
 
 /// Whether the object's IOD includes the Synchronization Module.
-pub(super) fn includes_synchronization(object: &DefaultDicomObject) -> bool {
+pub(super) fn includes_synchronization(object: &DicomFile) -> bool {
     iod_of(object).is_some_and(|iod| SYNCHRONIZATION_IODS.contains(&iod))
 }
 
@@ -48,7 +48,7 @@ pub(super) fn includes_synchronization(object: &DefaultDicomObject) -> bool {
 /// set-level part, in `run_family_set_checks`.
 pub(super) fn run_synchronization_check(
     path: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
 ) -> Option<ValidationCheck> {
     if !includes_synchronization(object) {
         return None;
@@ -75,7 +75,7 @@ impl Iod {
     /// The IOD of the SOP Class the object is validated as
     /// (`validated_sop_class`), as the IOD checks select it; `None` for an
     /// object of an IOD without a family check here.
-    pub(super) fn of(object: &DefaultDicomObject) -> Option<Self> {
+    pub(super) fn of(object: &DicomFile) -> Option<Self> {
         validated_sop_class(object).and_then(Self::of_sop_class)
     }
 
@@ -151,7 +151,7 @@ impl Occurrences {
 
 /// A string Attribute's Values, empty ones kept, whether the Data Set holds
 /// them split or as one backslash-delimited string; `None` when absent.
-pub(super) fn strings(object: &InMemDicomObject, tag: Tag) -> Option<Vec<String>> {
+pub(super) fn strings(object: &Dataset, tag: Tag) -> Option<Vec<String>> {
     let element = object.get(tag)?;
     let values = element.to_multi_str().ok()?;
     Some(
@@ -163,11 +163,11 @@ pub(super) fn strings(object: &InMemDicomObject, tag: Tag) -> Option<Vec<String>
     )
 }
 
-pub(super) fn string(object: &InMemDicomObject, tag: Tag) -> Option<String> {
+pub(super) fn string(object: &Dataset, tag: Tag) -> Option<String> {
     string_value(object, tag, 1)
 }
 
-fn is_text(object: &InMemDicomObject, tag: Tag) -> Option<bool> {
+fn is_text(object: &Dataset, tag: Tag) -> Option<bool> {
     Some(matches!(
         object.get(tag)?.value(),
         Value::Primitive(PrimitiveValue::Str(_) | PrimitiveValue::Strs(_))
@@ -176,7 +176,7 @@ fn is_text(object: &InMemDicomObject, tag: Tag) -> Option<bool> {
 
 /// A numeric Attribute's Values, of a text (DS, IS) or binary VR; `None`
 /// when absent or any Value is not a number.
-pub(super) fn numbers(object: &InMemDicomObject, tag: Tag) -> Option<Vec<f64>> {
+pub(super) fn numbers(object: &Dataset, tag: Tag) -> Option<Vec<f64>> {
     if is_text(object, tag)? {
         return strings(object, tag)?
             .iter()
@@ -186,7 +186,7 @@ pub(super) fn numbers(object: &InMemDicomObject, tag: Tag) -> Option<Vec<f64>> {
     object.get(tag)?.to_multi_float64().ok()
 }
 
-pub(super) fn integers(object: &InMemDicomObject, tag: Tag) -> Option<Vec<i64>> {
+pub(super) fn integers(object: &Dataset, tag: Tag) -> Option<Vec<i64>> {
     if is_text(object, tag)? {
         return strings(object, tag)?
             .iter()
@@ -196,12 +196,12 @@ pub(super) fn integers(object: &InMemDicomObject, tag: Tag) -> Option<Vec<i64>> 
     object.get(tag)?.to_multi_int::<i64>().ok()
 }
 
-pub(super) fn integer(object: &InMemDicomObject, tag: Tag) -> Option<i64> {
+pub(super) fn integer(object: &Dataset, tag: Tag) -> Option<i64> {
     integers(object, tag)?.first().copied()
 }
 
 /// The number of Values of a primitive Attribute.
-pub(super) fn multiplicity(object: &InMemDicomObject, tag: Tag) -> Option<u32> {
+pub(super) fn multiplicity(object: &Dataset, tag: Tag) -> Option<u32> {
     if is_text(object, tag)? {
         return strings(object, tag).map(|values| u32::try_from(values.len()).unwrap_or(u32::MAX));
     }
@@ -283,13 +283,13 @@ pub(super) fn label(tag: Tag) -> String {
 /// The Functional Group Items of a multi-frame image.
 #[derive(Clone, Copy)]
 pub(super) struct FunctionalGroups<'a> {
-    shared: Option<&'a InMemDicomObject>,
-    per_frame: &'a [InMemDicomObject],
+    shared: Option<&'a Dataset>,
+    per_frame: &'a [Dataset],
     frames: usize,
 }
 
 impl<'a> FunctionalGroups<'a> {
-    pub(super) fn of(object: &'a InMemDicomObject) -> Self {
+    pub(super) fn of(object: &'a Dataset) -> Self {
         let per_frame = items(object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
         let declared = integer(object, tags::NUMBER_OF_FRAMES)
             .and_then(|frames| usize::try_from(frames).ok())
@@ -315,11 +315,7 @@ impl<'a> FunctionalGroups<'a> {
 
     /// The first Item of `macro_sequence` that describes Frame `index`
     /// (0-based), from its Per-Frame Item or else the Shared Item.
-    pub(super) fn macro_item(
-        &self,
-        index: usize,
-        macro_sequence: Tag,
-    ) -> Option<&'a InMemDicomObject> {
+    pub(super) fn macro_item(&self, index: usize, macro_sequence: Tag) -> Option<&'a Dataset> {
         self.per_frame
             .get(index)
             .and_then(|item| items(item, macro_sequence).first())
@@ -330,7 +326,7 @@ impl<'a> FunctionalGroups<'a> {
     }
 
     /// Every Functional Group Item, with where it lies.
-    pub(super) fn all(&self) -> impl Iterator<Item = (ItemPath, &'a InMemDicomObject)> + 'a {
+    pub(super) fn all(&self) -> impl Iterator<Item = (ItemPath, &'a Dataset)> + 'a {
         let shared = self.shared.map(|item| (ItemPath::shared(0), item));
         let per_frame = self
             .per_frame
@@ -345,7 +341,7 @@ impl<'a> FunctionalGroups<'a> {
     pub(super) fn macro_items(
         &self,
         macro_sequence: Tag,
-    ) -> impl Iterator<Item = (ItemPath, &'a InMemDicomObject)> + 'a {
+    ) -> impl Iterator<Item = (ItemPath, &'a Dataset)> + 'a {
         self.all().flat_map(move |(path, group)| {
             items(group, macro_sequence)
                 .iter()
@@ -417,7 +413,7 @@ impl std::fmt::Display for ItemPath {
 /// C.11.2.1.2 and C.11.2.1.3: the Window Center, Window Width and VOI LUT
 /// Function of one Data Set or Frame VOI LUT Item.
 pub(super) fn voi_window(
-    item: &InMemDicomObject,
+    item: &Dataset,
     path: impl std::fmt::Display,
     photometric: Option<&str>,
     findings: &mut Findings,
@@ -476,7 +472,7 @@ enum Bound {
 
 /// Table C.7-7: NTP Source Address is an IPv4 address in dotted decimal or
 /// an IPv6 address in colon separated hexadecimal.
-fn ntp_source_address(object: &InMemDicomObject, findings: &mut Findings) {
+fn ntp_source_address(object: &Dataset, findings: &mut Findings) {
     let Some(address) = string(object, tags::NTP_SOURCE_ADDRESS) else {
         return;
     };
@@ -505,7 +501,7 @@ const LATERALITY_CODES: [(&str, &str, &str); 6] = [
 
 /// The lateralities that the modifier codes of `modifiers` mean.
 pub(super) fn modifier_lateralities(
-    modifiers: &[InMemDicomObject],
+    modifiers: &[Dataset],
 ) -> impl Iterator<Item = &'static str> + '_ {
     modifiers.iter().filter_map(|code| {
         LATERALITY_CODES
@@ -541,7 +537,7 @@ pub(super) fn frame_laterality(groups: &FunctionalGroups<'_>, findings: &mut Fin
 
 /// Tables C.11.15-1 and C.8.32-2: Color Space names the space the ICC
 /// Profile of the same Data Set defines.
-pub(super) fn color_space(object: &InMemDicomObject, table: &str, findings: &mut Findings) {
+pub(super) fn color_space(object: &Dataset, table: &str, findings: &mut Findings) {
     let (Some(term), Some(profile)) = (
         string(object, tags::COLOR_SPACE),
         object.get(tags::ICC_PROFILE),
@@ -593,7 +589,7 @@ pub(super) const PALETTE: [(&str, Tag, Tag, Tag); 3] = [
 /// Table Data and Segmented Data. A Segmentation uses the Data and never the
 /// Segmented Data, and its Descriptors' third Value is 8 or 16 (C.7.6.3.1.5);
 /// another Image IOD uses exactly one of the two.
-pub(super) fn palette(object: &InMemDicomObject, segmentation: bool, findings: &mut Findings) {
+pub(super) fn palette(object: &Dataset, segmentation: bool, findings: &mut Findings) {
     let present = PALETTE.iter().any(|(_, descriptor, data, segmented)| {
         [descriptor, data, segmented]
             .iter()
@@ -683,7 +679,7 @@ const COSINE_TOLERANCE: f64 = 1e-4;
 /// (Patient) of each Frame are a pair, the direction cosines are orthogonal
 /// unit vectors, and Patient Orientation agrees with them.
 pub(super) fn patient_planes(
-    object: &InMemDicomObject,
+    object: &Dataset,
     groups: &FunctionalGroups<'_>,
     findings: &mut Findings,
 ) {
@@ -835,7 +831,7 @@ fn split_abbreviations<'a>(
 }
 
 /// Whether Pixel Data is encapsulated in a Standard Transfer Syntax.
-pub(super) fn encapsulated(object: &DefaultDicomObject) -> bool {
+pub(super) fn encapsulated(object: &DicomFile) -> bool {
     matches!(
         super::transfer_syntaxes::pixel_encoding(object.meta().transfer_syntax()),
         super::transfer_syntaxes::PixelEncoding::Encapsulated(_)

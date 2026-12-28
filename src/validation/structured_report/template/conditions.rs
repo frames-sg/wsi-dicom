@@ -1,8 +1,8 @@
 //! The Requirement Types and conditions of Template rows (PS3.16 6.1.7 and
 //! 6.1.8), evaluated over the Content Items one level matched.
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Tag;
 
 use super::matcher::{Level, Matching, Slot};
 use super::{code_is, prefix, Report};

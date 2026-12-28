@@ -6,11 +6,10 @@ mod fixtures;
 
 use std::path::Path;
 
-use dicom_core::value::DataSetSequence;
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject};
+use wsi_dicom_core::Sequence;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile, FileMetaBuilder};
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
 
 use super::run_deidentification_check;
 use crate::validation::{ValidationCheck, ValidationStatus};
@@ -25,39 +24,39 @@ const MODIFIED_DATES: &str = "113107";
 const RETAIN_UIDS: &str = "113110";
 const RETAIN_SAFE_PRIVATE: &str = "113111";
 
-fn text(tag: Tag, vr: VR, value: &str) -> InMemElement {
-    DataElement::new(tag, vr, PrimitiveValue::from(value))
+fn text(tag: Tag, vr: Vr, value: &str) -> Element {
+    Element::new(tag, vr, PrimitiveValue::from(value))
 }
 
-fn values(tag: Tag, vr: VR, values: &[&str]) -> InMemElement {
-    DataElement::new(
+fn values(tag: Tag, vr: Vr, values: &[&str]) -> Element {
+    Element::new(
         tag,
         vr,
         PrimitiveValue::Strs(values.iter().map(|value| value.to_string()).collect()),
     )
 }
 
-fn empty(tag: Tag, vr: VR) -> InMemElement {
-    DataElement::new(tag, vr, PrimitiveValue::Empty)
+fn empty(tag: Tag, vr: Vr) -> Element {
+    Element::new(tag, vr, PrimitiveValue::Empty)
 }
 
-fn sequence(tag: Tag, items: Vec<InMemDicomObject>) -> InMemElement {
-    DataElement::new(tag, VR::SQ, DataSetSequence::from(items))
+fn sequence(tag: Tag, items: Vec<Dataset>) -> Element {
+    Element::new(tag, Vr::SQ, Sequence::from(items))
 }
 
-fn item(elements: Vec<InMemElement>) -> InMemDicomObject {
-    InMemDicomObject::from_element_iter(elements)
+fn item(elements: Vec<Element>) -> Dataset {
+    Dataset::from_element_iter(elements)
 }
 
-fn code(value: &str, scheme: &str, meaning: &str) -> InMemDicomObject {
+fn code(value: &str, scheme: &str, meaning: &str) -> Dataset {
     item(vec![
-        text(tags::CODE_VALUE, VR::SH, value),
-        text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, scheme),
-        text(tags::CODE_MEANING, VR::LO, meaning),
+        text(tags::CODE_VALUE, Vr::SH, value),
+        text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, scheme),
+        text(tags::CODE_MEANING, Vr::LO, meaning),
     ])
 }
 
-fn methods(codes: &[&str]) -> InMemElement {
+fn methods(codes: &[&str]) -> Element {
     sequence(
         tags::DEIDENTIFICATION_METHOD_CODE_SEQUENCE,
         codes
@@ -69,7 +68,7 @@ fn methods(codes: &[&str]) -> InMemElement {
 
 /// A VL WSI object de-identified with the Basic Profile and the Options
 /// `codes` name, conformant to them.
-fn deidentified(codes: &[&str]) -> InMemDicomObject {
+fn deidentified(codes: &[&str]) -> Dataset {
     let temporal = if codes.contains(&FULL_DATES) {
         "UNMODIFIED"
     } else if codes.contains(&MODIFIED_DATES) {
@@ -80,48 +79,44 @@ fn deidentified(codes: &[&str]) -> InMemDicomObject {
     item(vec![
         text(
             tags::SOP_CLASS_UID,
-            VR::UI,
+            Vr::UI,
             uids::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE,
         ),
-        text(tags::SOP_INSTANCE_UID, VR::UI, "2.25.1001"),
+        text(tags::SOP_INSTANCE_UID, Vr::UI, "2.25.1001"),
         values(
             tags::IMAGE_TYPE,
-            VR::CS,
+            Vr::CS,
             &["DERIVED", "PRIMARY", "VOLUME", "NONE"],
         ),
-        empty(tags::PATIENT_NAME, VR::PN),
-        text(tags::PATIENT_ID, VR::LO, "PSEUDO-1"),
-        text(tags::STUDY_INSTANCE_UID, VR::UI, "2.25.2001"),
-        text(tags::FRAME_OF_REFERENCE_UID, VR::UI, "2.25.3001"),
-        text(tags::PATIENT_IDENTITY_REMOVED, VR::CS, "YES"),
+        empty(tags::PATIENT_NAME, Vr::PN),
+        text(tags::PATIENT_ID, Vr::LO, "PSEUDO-1"),
+        text(tags::STUDY_INSTANCE_UID, Vr::UI, "2.25.2001"),
+        text(tags::FRAME_OF_REFERENCE_UID, Vr::UI, "2.25.3001"),
+        text(tags::PATIENT_IDENTITY_REMOVED, Vr::CS, "YES"),
         methods(codes),
-        text(tags::BURNED_IN_ANNOTATION, VR::CS, "NO"),
-        text(tags::RECOGNIZABLE_VISUAL_FEATURES, VR::CS, "NO"),
+        text(tags::BURNED_IN_ANNOTATION, Vr::CS, "NO"),
+        text(tags::RECOGNIZABLE_VISUAL_FEATURES, Vr::CS, "NO"),
         text(
             tags::LONGITUDINAL_TEMPORAL_INFORMATION_MODIFIED,
-            VR::CS,
+            Vr::CS,
             temporal,
         ),
-        text(tags::CONTAINER_IDENTIFIER, VR::LO, "DUMMY-SLIDE"),
-        DataElement::new(
-            tags::PIXEL_DATA,
-            VR::OB,
-            PrimitiveValue::U8(vec![0; 12].into()),
-        ),
+        text(tags::CONTAINER_IDENTIFIER, Vr::LO, "DUMMY-SLIDE"),
+        Element::new(tags::PIXEL_DATA, Vr::OB, PrimitiveValue::U8(vec![0; 12])),
         sequence(
             tags::SPECIMEN_DESCRIPTION_SEQUENCE,
             vec![item(vec![
-                text(tags::SPECIMEN_IDENTIFIER, VR::LO, "DUMMY-SPECIMEN"),
-                text(tags::SPECIMEN_UID, VR::UI, "2.25.4001"),
+                text(tags::SPECIMEN_IDENTIFIER, Vr::LO, "DUMMY-SPECIMEN"),
+                text(tags::SPECIMEN_UID, Vr::UI, "2.25.4001"),
             ])],
         ),
     ])
 }
 
-fn file(data_set: InMemDicomObject) -> DefaultDicomObject {
+fn file(data_set: Dataset) -> DicomFile {
     data_set
         .with_meta(
-            FileMetaTableBuilder::new()
+            FileMetaBuilder::new()
                 .media_storage_sop_class_uid(uids::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE)
                 .media_storage_sop_instance_uid("2.25.1001")
                 .transfer_syntax(uids::EXPLICIT_VR_LITTLE_ENDIAN),
@@ -129,16 +124,16 @@ fn file(data_set: InMemDicomObject) -> DefaultDicomObject {
         .expect("file meta")
 }
 
-fn check(data_set: InMemDicomObject) -> ValidationCheck {
+fn check(data_set: Dataset) -> ValidationCheck {
     run_deidentification_check(Path::new("deid.dcm"), &file(data_set))
 }
 
-fn with(mut data_set: InMemDicomObject, element: InMemElement) -> InMemDicomObject {
+fn with(mut data_set: Dataset, element: Element) -> Dataset {
     data_set.put(element);
     data_set
 }
 
-fn without(mut data_set: InMemDicomObject, tag: Tag) -> InMemDicomObject {
+fn without(mut data_set: Dataset, tag: Tag) -> Dataset {
     data_set.remove_element(tag);
     data_set
 }
@@ -191,7 +186,7 @@ fn patient_identity_removed_must_be_yes_when_a_method_is_named() {
     assert_fails(
         &check(with(
             data_set,
-            text(tags::PATIENT_IDENTITY_REMOVED, VR::CS, "NO"),
+            text(tags::PATIENT_IDENTITY_REMOVED, Vr::CS, "NO"),
         )),
         "E.1.2",
     );
@@ -208,7 +203,7 @@ fn a_method_must_be_named_by_code_or_text() {
         bare,
         text(
             tags::DEIDENTIFICATION_METHOD,
-            VR::LO,
+            Vr::LO,
             "PS3.15 2026e Basic Profile",
         ),
     );
@@ -236,11 +231,11 @@ fn a_code_outside_cid_7050_is_named_by_its_identifier_in_any_code_value_attribut
     let long_coded = item(vec![
         text(
             tags::LONG_CODE_VALUE,
-            VR::UC,
+            Vr::UC,
             "SITE-METHOD-OF-MORE-THAN-16-CHARACTERS",
         ),
-        text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "99LOCAL"),
-        text(tags::CODE_MEANING, VR::LO, "Site method"),
+        text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, "99LOCAL"),
+        text(tags::CODE_MEANING, Vr::LO, "Site method"),
     ]);
     let data_set = with(
         deidentified(&[BASIC]),
@@ -267,7 +262,7 @@ fn a_code_outside_cid_7050_is_named_by_its_identifier_in_any_code_value_attribut
 fn clean_pixel_data_requires_burned_in_annotation_no() {
     let data_set = with(
         deidentified(&[BASIC, CLEAN_PIXEL]),
-        text(tags::BURNED_IN_ANNOTATION, VR::CS, "YES"),
+        text(tags::BURNED_IN_ANNOTATION, Vr::CS, "YES"),
     );
     assert_fails(
         &check(data_set),
@@ -285,13 +280,13 @@ fn clean_pixel_data_binds_a_float_parametric_map() {
     );
     data_set.put(text(
         tags::SOP_CLASS_UID,
-        VR::UI,
+        Vr::UI,
         uids::PARAMETRIC_MAP_STORAGE,
     ));
-    data_set.put(DataElement::new(
+    data_set.put(Element::new(
         tags::FLOAT_PIXEL_DATA,
-        VR::OF,
-        PrimitiveValue::F32(vec![0.5; 4].into()),
+        Vr::OF,
+        PrimitiveValue::F32(vec![0.5; 4]),
     ));
     assert_fails(
         &check(data_set),
@@ -317,7 +312,7 @@ fn longitudinal_temporal_information_follows_the_date_options() {
         deidentified(&[BASIC]),
         text(
             tags::LONGITUDINAL_TEMPORAL_INFORMATION_MODIFIED,
-            VR::CS,
+            Vr::CS,
             "MODIFIED",
         ),
     );
@@ -326,7 +321,7 @@ fn longitudinal_temporal_information_follows_the_date_options() {
         deidentified(&[BASIC, FULL_DATES]),
         text(
             tags::LONGITUDINAL_TEMPORAL_INFORMATION_MODIFIED,
-            VR::CS,
+            Vr::CS,
             "REMOVED",
         ),
     );
@@ -344,7 +339,7 @@ fn longitudinal_temporal_information_follows_the_date_options() {
 fn group_0004_is_removed() {
     let data_set = with(
         deidentified(&[BASIC]),
-        text(Tag(0x0004, 0x1130), VR::CS, "FILESET"),
+        text(Tag(0x0004, 0x1130), Vr::CS, "FILESET"),
     );
     assert_fails(&check(data_set), "group 0004");
 }
@@ -353,8 +348,8 @@ fn group_0004_is_removed() {
 fn private_attributes_are_removed_unless_retain_safe_private() {
     let private = |data_set| {
         with(
-            with(data_set, text(Tag(0x0009, 0x0010), VR::LO, "SCANNER")),
-            text(Tag(0x0009, 0x1001), VR::LO, "slide 12"),
+            with(data_set, text(Tag(0x0009, 0x0010), Vr::LO, "SCANNER")),
+            text(Tag(0x0009, 0x1001), Vr::LO, "slide 12"),
         )
     };
     assert_fails(
@@ -364,7 +359,7 @@ fn private_attributes_are_removed_unless_retain_safe_private() {
     assert_passes(&check(private(deidentified(&[BASIC, RETAIN_SAFE_PRIVATE]))));
     let orphan = with(
         deidentified(&[BASIC, RETAIN_SAFE_PRIVATE]),
-        text(Tag(0x0009, 0x1001), VR::LO, "slide 12"),
+        text(Tag(0x0009, 0x1001), Vr::LO, "slide 12"),
     );
     assert_fails(&check(orphan), "without its Private Creator (0009,0010)");
 }
@@ -391,9 +386,9 @@ fn a_nested_attribute_is_held_to_its_action() {
             sequence(
                 tags::SPECIMEN_DESCRIPTION_SEQUENCE,
                 vec![item(vec![
-                    text(tags::SPECIMEN_IDENTIFIER, VR::LO, "DUMMY-SPECIMEN"),
-                    text(tags::SPECIMEN_UID, VR::UI, "2.25.4001"),
-                    text(tags::SPECIMEN_SHORT_DESCRIPTION, VR::LO, "left breast core"),
+                    text(tags::SPECIMEN_IDENTIFIER, Vr::LO, "DUMMY-SPECIMEN"),
+                    text(tags::SPECIMEN_UID, Vr::UI, "2.25.4001"),
+                    text(tags::SPECIMEN_SHORT_DESCRIPTION, Vr::LO, "left breast core"),
                 ])],
             ),
         )
@@ -409,7 +404,7 @@ fn a_nested_attribute_is_held_to_its_action() {
 fn an_attribute_whose_action_is_d_has_a_value() {
     let data_set = with(
         deidentified(&[BASIC]),
-        empty(tags::CONTAINER_IDENTIFIER, VR::LO),
+        empty(tags::CONTAINER_IDENTIFIER, Vr::LO),
     );
     assert_fails(
         &check(data_set),
@@ -419,7 +414,7 @@ fn an_attribute_whose_action_is_d_has_a_value() {
 
 #[test]
 fn a_uid_whose_action_is_u_has_a_value_unless_retained() {
-    let data_set = |codes: &[&str]| with(deidentified(codes), empty(tags::PYRAMID_UID, VR::UI));
+    let data_set = |codes: &[&str]| with(deidentified(codes), empty(tags::PYRAMID_UID, Vr::UI));
     assert_fails(
         &check(data_set(&[BASIC])),
         "PyramidUID (0008,0019) has no Value",
@@ -435,28 +430,23 @@ fn barcode_and_label_text_may_hold_dummies() {
     let data_set = with(
         with(
             deidentified(&[BASIC]),
-            text(tags::BARCODE_VALUE, VR::LT, "DUMMY-BARCODE"),
+            text(tags::BARCODE_VALUE, Vr::LT, "DUMMY-BARCODE"),
         ),
-        text(tags::LABEL_TEXT, VR::UT, "DUMMY"),
+        text(tags::LABEL_TEXT, Vr::UT, "DUMMY"),
     );
     assert_passes(&check(data_set));
 }
 
-fn preparation_step(content: Vec<InMemDicomObject>) -> InMemDicomObject {
+fn preparation_step(content: Vec<Dataset>) -> Dataset {
     item(vec![sequence(
         tags::SPECIMEN_PREPARATION_STEP_CONTENT_ITEM_SEQUENCE,
         content,
     )])
 }
 
-fn content_item(
-    value: &str,
-    meaning: &str,
-    value_type: &str,
-    element: InMemElement,
-) -> InMemDicomObject {
+fn content_item(value: &str, meaning: &str, value_type: &str, element: Element) -> Dataset {
     item(vec![
-        text(tags::VALUE_TYPE, VR::CS, value_type),
+        text(tags::VALUE_TYPE, Vr::CS, value_type),
         sequence(
             tags::CONCEPT_NAME_CODE_SEQUENCE,
             vec![code(value, "DCM", meaning)],
@@ -465,14 +455,14 @@ fn content_item(
     ])
 }
 
-fn with_preparation(codes: &[&str], steps: Vec<InMemDicomObject>) -> InMemDicomObject {
+fn with_preparation(codes: &[&str], steps: Vec<Dataset>) -> Dataset {
     with(
         deidentified(codes),
         sequence(
             tags::SPECIMEN_DESCRIPTION_SEQUENCE,
             vec![item(vec![
-                text(tags::SPECIMEN_IDENTIFIER, VR::LO, "DUMMY-SPECIMEN"),
-                text(tags::SPECIMEN_UID, VR::UI, "2.25.4001"),
+                text(tags::SPECIMEN_IDENTIFIER, Vr::LO, "DUMMY-SPECIMEN"),
+                text(tags::SPECIMEN_UID, Vr::UI, "2.25.4001"),
                 sequence(tags::SPECIMEN_PREPARATION_SEQUENCE, steps),
             ])],
         ),
@@ -485,7 +475,7 @@ fn clean_structured_content_removes_specimen_identifier_items() {
         "121041",
         "Specimen Identifier",
         "TEXT",
-        text(tags::TEXT_VALUE, VR::UT, "S26-1234 A1"),
+        text(tags::TEXT_VALUE, Vr::UT, "S26-1234 A1"),
     );
     let data_set = with_preparation(
         &[BASIC, CLEAN_STRUCTURED],
@@ -504,18 +494,18 @@ fn clean_structured_content_removes_specimen_identifier_items() {
 #[test]
 fn an_identifying_content_item_is_recognised_in_any_code_value_attribute() {
     for (identifier, vr) in [
-        (tags::LONG_CODE_VALUE, VR::UC),
-        (tags::URN_CODE_VALUE, VR::UR),
+        (tags::LONG_CODE_VALUE, Vr::UC),
+        (tags::URN_CODE_VALUE, Vr::UR),
     ] {
         let concept = item(vec![
             text(identifier, vr, "121041"),
-            text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "DCM"),
-            text(tags::CODE_MEANING, VR::LO, "Specimen Identifier"),
+            text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, "DCM"),
+            text(tags::CODE_MEANING, Vr::LO, "Specimen Identifier"),
         ]);
         let specimen_identifier = item(vec![
-            text(tags::VALUE_TYPE, VR::CS, "TEXT"),
+            text(tags::VALUE_TYPE, Vr::CS, "TEXT"),
             sequence(tags::CONCEPT_NAME_CODE_SEQUENCE, vec![concept]),
-            text(tags::TEXT_VALUE, VR::UT, "S26-1234 A1"),
+            text(tags::TEXT_VALUE, Vr::UT, "S26-1234 A1"),
         ]);
         let data_set = with_preparation(
             &[BASIC, CLEAN_STRUCTURED],
@@ -541,22 +531,22 @@ fn an_identifying_content_item_is_recognised_in_any_code_value_attribute() {
 fn a_removed_content_item_is_withheld_in_any_code_value_attribute() {
     use crate::validation::disclosure::withholds_item_content;
     // Subject Sex (121032, DCM) CODE is removed (X); Finding (121071, DCM) is not.
-    let subject = |identifier: Tag, vr: VR, value: &str| {
+    let subject = |identifier: Tag, vr: Vr, value: &str| {
         item(vec![
-            text(tags::VALUE_TYPE, VR::CS, "CODE"),
+            text(tags::VALUE_TYPE, Vr::CS, "CODE"),
             sequence(
                 tags::CONCEPT_NAME_CODE_SEQUENCE,
                 vec![item(vec![
                     text(identifier, vr, value),
-                    text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "DCM"),
+                    text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, "DCM"),
                 ])],
             ),
         ])
     };
     for (identifier, vr) in [
-        (tags::CODE_VALUE, VR::SH),
-        (tags::LONG_CODE_VALUE, VR::UC),
-        (tags::URN_CODE_VALUE, VR::UR),
+        (tags::CODE_VALUE, Vr::SH),
+        (tags::LONG_CODE_VALUE, Vr::UC),
+        (tags::URN_CODE_VALUE, Vr::UR),
     ] {
         assert!(
             withholds_item_content(&subject(identifier, vr, "121032")),
@@ -575,7 +565,7 @@ fn the_tid_8001_conflict_is_an_advisory_citing_both() {
         "111703",
         "Processing step description",
         "TEXT",
-        text(tags::TEXT_VALUE, VR::UT, "cleaned"),
+        text(tags::TEXT_VALUE, Vr::UT, "cleaned"),
     );
     let data_set = with_preparation(
         &[BASIC, CLEAN_STRUCTURED, CLEAN_DESCRIPTORS],
@@ -596,7 +586,7 @@ fn label_pixels_without_clean_pixel_data_are_an_advisory() {
         deidentified(&[BASIC]),
         values(
             tags::IMAGE_TYPE,
-            VR::CS,
+            Vr::CS,
             &["ORIGINAL", "PRIMARY", "LABEL", "NONE"],
         ),
     );
@@ -618,19 +608,15 @@ fn label_pixels_without_clean_pixel_data_are_an_advisory() {
     );
 }
 
-fn level(
-    sop_instance_uid: &str,
-    codes: Option<&[&str]>,
-    changes: Vec<InMemElement>,
-) -> DefaultDicomObject {
+fn level(sop_instance_uid: &str, codes: Option<&[&str]>, changes: Vec<Element>) -> DicomFile {
     let mut data_set = deidentified(codes.unwrap_or(&[BASIC]));
     if codes.is_none() {
         data_set.remove_element(tags::PATIENT_IDENTITY_REMOVED);
         data_set.remove_element(tags::DEIDENTIFICATION_METHOD_CODE_SEQUENCE);
     }
-    data_set.put(text(tags::SOP_INSTANCE_UID, VR::UI, sop_instance_uid));
-    data_set.put(text(tags::PYRAMID_UID, VR::UI, "2.25.5001"));
-    data_set.put(text(tags::SERIES_INSTANCE_UID, VR::UI, "2.25.6001"));
+    data_set.put(text(tags::SOP_INSTANCE_UID, Vr::UI, sop_instance_uid));
+    data_set.put(text(tags::PYRAMID_UID, Vr::UI, "2.25.5001"));
+    data_set.put(text(tags::SERIES_INSTANCE_UID, Vr::UI, "2.25.6001"));
     for change in changes {
         data_set.put(change);
     }
@@ -638,7 +624,7 @@ fn level(
 }
 
 fn set_check(
-    objects: &[DefaultDicomObject],
+    objects: &[DicomFile],
 ) -> Option<(ValidationCheck, Vec<(std::path::PathBuf, String)>)> {
     let mut corpus = super::DeidentificationCorpus::default();
     for (index, object) in objects.iter().enumerate() {
@@ -671,25 +657,25 @@ fn a_consistently_deidentified_pyramid_passes_the_set_check() {
 fn dummy_values_stay_consistent_across_a_pyramid() {
     for (change, name) in [
         (
-            text(tags::FRAME_OF_REFERENCE_UID, VR::UI, "2.25.3999"),
+            text(tags::FRAME_OF_REFERENCE_UID, Vr::UI, "2.25.3999"),
             "Frame of Reference UID (0020,0052)",
         ),
         (
-            text(tags::CONTAINER_IDENTIFIER, VR::LO, "OTHER-DUMMY"),
+            text(tags::CONTAINER_IDENTIFIER, Vr::LO, "OTHER-DUMMY"),
             "Container Identifier (0040,0512)",
         ),
         (
             sequence(
                 tags::SPECIMEN_DESCRIPTION_SEQUENCE,
                 vec![item(vec![
-                    text(tags::SPECIMEN_IDENTIFIER, VR::LO, "DUMMY-SPECIMEN"),
-                    text(tags::SPECIMEN_UID, VR::UI, "2.25.4999"),
+                    text(tags::SPECIMEN_IDENTIFIER, Vr::LO, "DUMMY-SPECIMEN"),
+                    text(tags::SPECIMEN_UID, Vr::UI, "2.25.4999"),
                 ])],
             ),
             "the Specimen UIDs (0040,0554)",
         ),
         (
-            text(tags::PATIENT_ID, VR::LO, "PSEUDO-2"),
+            text(tags::PATIENT_ID, Vr::LO, "PSEUDO-2"),
             "Patient ID (0010,0020)",
         ),
     ] {
@@ -732,24 +718,24 @@ fn a_retained_private_sequence_is_parsed_and_its_attributes_held() {
     // E.3.10: a retained Private Sequence is walked, and each nested
     // Attribute handled on its own merits (Table E.1-1: Other Patient IDs
     // Sequence X).
-    let nested = |inner: Vec<InMemElement>| {
+    let nested = |inner: Vec<Element>| {
         with(
             with(
                 deidentified(&[BASIC, RETAIN_SAFE_PRIVATE]),
-                text(Tag(0x0009, 0x0010), VR::LO, "SCANNER"),
+                text(Tag(0x0009, 0x0010), Vr::LO, "SCANNER"),
             ),
             sequence(Tag(0x0009, 0x1002), vec![item(inner)]),
         )
     };
     assert_passes(&check(nested(vec![text(
         Tag(0x0009, 0x0010),
-        VR::LO,
+        Vr::LO,
         "SCANNER",
     )])));
     assert_fails(
         &check(nested(vec![sequence(
             tags::OTHER_PATIENT_I_DS_SEQUENCE,
-            vec![item(vec![text(tags::PATIENT_ID, VR::LO, "MRN-1")])],
+            vec![item(vec![text(tags::PATIENT_ID, Vr::LO, "MRN-1")])],
         )])),
         "> OtherPatientIDsSequence (0010,1002) is present; Table E.1-1 action X",
     );
@@ -759,24 +745,24 @@ fn a_retained_private_sequence_is_parsed_and_its_attributes_held() {
 fn retained_private_attributes_follow_their_declared_characteristics() {
     let characterized = |status: &str, action: Option<&str>| {
         let mut block = vec![
-            DataElement::new(
+            Element::new(
                 tags::PRIVATE_GROUP_REFERENCE,
-                VR::US,
+                Vr::US,
                 PrimitiveValue::from(0x0009_u16),
             ),
-            text(tags::PRIVATE_CREATOR_REFERENCE, VR::LO, "SCANNER"),
-            text(tags::BLOCK_IDENTIFYING_INFORMATION_STATUS, VR::CS, status),
+            text(tags::PRIVATE_CREATOR_REFERENCE, Vr::LO, "SCANNER"),
+            text(tags::BLOCK_IDENTIFYING_INFORMATION_STATUS, Vr::CS, status),
         ];
         if let Some(action) = action {
             block.push(sequence(
                 tags::DEIDENTIFICATION_ACTION_SEQUENCE,
                 vec![item(vec![
-                    DataElement::new(
+                    Element::new(
                         tags::IDENTIFYING_PRIVATE_ELEMENTS,
-                        VR::US,
+                        Vr::US,
                         PrimitiveValue::from(0x0001_u16),
                     ),
-                    text(tags::DEIDENTIFICATION_ACTION, VR::CS, action),
+                    text(tags::DEIDENTIFICATION_ACTION, Vr::CS, action),
                 ])],
             ));
         }
@@ -784,9 +770,9 @@ fn retained_private_attributes_follow_their_declared_characteristics() {
             with(
                 with(
                     deidentified(&[BASIC, RETAIN_SAFE_PRIVATE]),
-                    text(Tag(0x0009, 0x0010), VR::LO, "SCANNER"),
+                    text(Tag(0x0009, 0x0010), Vr::LO, "SCANNER"),
                 ),
-                text(Tag(0x0009, 0x1001), VR::LO, "slide 12"),
+                text(Tag(0x0009, 0x1001), Vr::LO, "slide 12"),
             ),
             sequence(
                 tags::PRIVATE_DATA_ELEMENT_CHARACTERISTICS_SEQUENCE,
@@ -851,16 +837,12 @@ fn enveloped(content_algorithm: &str, key_algorithm: &str) -> Vec<u8> {
     .expect("content info")
 }
 
-fn encrypted(syntax: &str, content: Vec<u8>) -> InMemElement {
+fn encrypted(syntax: &str, content: Vec<u8>) -> Element {
     sequence(
         tags::ENCRYPTED_ATTRIBUTES_SEQUENCE,
         vec![item(vec![
-            text(tags::ENCRYPTED_CONTENT_TRANSFER_SYNTAX_UID, VR::UI, syntax),
-            DataElement::new(
-                tags::ENCRYPTED_CONTENT,
-                VR::OB,
-                PrimitiveValue::U8(content.into()),
-            ),
+            text(tags::ENCRYPTED_CONTENT_TRANSFER_SYNTAX_UID, Vr::UI, syntax),
+            Element::new(tags::ENCRYPTED_CONTENT, Vr::OB, PrimitiveValue::U8(content)),
         ])],
     )
 }
@@ -957,7 +939,7 @@ fn a_broken_encrypted_attributes_sequence_fails_without_a_claim() {
 fn a_heavily_broken_object_reports_a_bounded_message() {
     let mut data_set = deidentified(&[BASIC]);
     for element in 0x1000..0x1000 + 500u16 {
-        data_set.put(text(Tag(0x0009, element), VR::LO, "IDENTIFYING"));
+        data_set.put(text(Tag(0x0009, element), Vr::LO, "IDENTIFYING"));
     }
     let result = check(data_set);
     assert_fails(&result, "500 violations: ");
@@ -985,7 +967,7 @@ fn an_icon_image_is_removed_unless_clean_pixel_data_cleans_it() {
         tags::ICON_IMAGE_SEQUENCE,
         vec![item(vec![text(
             tags::PHOTOMETRIC_INTERPRETATION,
-            VR::CS,
+            Vr::CS,
             "MONOCHROME2",
         )])],
     );
@@ -1023,7 +1005,7 @@ fn every_option_only_keeps_or_cleans() {
 fn a_directory_record_is_held_to_the_values_the_profile_removes() {
     use super::actions::{check_record, RecordAt};
     use crate::validation::iod::Family;
-    let held = |record: &InMemDicomObject, codes: &[&str]| {
+    let held = |record: &Dataset, codes: &[&str]| {
         let at = RecordAt {
             dicomdir: Path::new("ROOT/DICOMDIR"),
             record_type: "STUDY",
@@ -1039,15 +1021,15 @@ fn a_directory_record_is_held_to_the_values_the_profile_removes() {
         violations.check(Path::new(""), "deidentification", "citation")
     };
     let clean = item(vec![
-        text(Tag(0x0004, 0x1430), VR::CS, "STUDY"),
-        text(Tag(0x0004, 0x1400), VR::UL, "0"),
-        text(tags::STUDY_INSTANCE_UID, VR::UI, "2.25.2001"),
-        empty(tags::STUDY_DESCRIPTION, VR::LO),
+        text(Tag(0x0004, 0x1430), Vr::CS, "STUDY"),
+        text(Tag(0x0004, 0x1400), Vr::UL, "0"),
+        text(tags::STUDY_INSTANCE_UID, Vr::UI, "2.25.2001"),
+        empty(tags::STUDY_DESCRIPTION, Vr::LO),
     ]);
     assert_passes(&held(&clean, &[BASIC]));
     let described = with(
         clean,
-        text(tags::STUDY_DESCRIPTION, VR::LO, "BIOPSY, LEFT BREAST"),
+        text(tags::STUDY_DESCRIPTION, Vr::LO, "BIOPSY, LEFT BREAST"),
     );
     assert_fails(
         &held(&described, &[BASIC]),

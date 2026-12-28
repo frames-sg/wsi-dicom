@@ -1,7 +1,7 @@
 //! Media types (PS3.18 8.7) and the Bulk Data media types of each Transfer
 //! Syntax (Tables 8.7.3-4 and 8.7.3-5).
 
-use dicom_dictionary_std::uids;
+use wsi_dicom_core::uids;
 
 use super::first_value;
 

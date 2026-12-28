@@ -524,8 +524,8 @@ mod tests {
         write_tiled_aperio_jp2k_ycbcr_tiff, write_tiled_grayscale_jpeg_tiff,
         write_tiled_jp2k_rgb_tiff, write_tiled_jp2k_ycbcr_tiff, write_tiled_jpeg_tiff,
     };
-    use dicom_core::VR;
-    use dicom_dictionary_std::{tags, uids};
+    use wsi_dicom_core::Vr;
+    use wsi_dicom_core::{tags, uids};
 
     #[test]
     fn published_jpeg_backend_classification_treats_gpu_backends_as_device() {

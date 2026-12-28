@@ -3,11 +3,11 @@
 //! offset of its Item tag, which the offset Attributes of PS3.3 F.3.2.2 count
 //! from the first byte of the File Meta Information (the File Preamble).
 //!
-//! dicom-object discards those offsets, so the file is re-read here. Every
+//! The typed object model discards those offsets, so the file is re-read here. Every
 //! length is checked against the bytes that remain, nesting and the number of
 //! records are bounded, and parsing stops at the first framing defect.
 //!
-//! Text is decoded as dicom-parser decodes the referenced files, so a record
+//! Text is decoded as the shared core decodes the referenced files, so a record
 //! Key compares with the file's Value: under the character set Value 1 of
 //! the record's own Specific Character Set (0008,0005) names, else that of
 //! the DICOMDIR's top-level one, else the Default Character Repertoire.
@@ -16,8 +16,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use dicom_core::{Tag, VR};
-use dicom_encoding::text::{SpecificCharacterSet, TextCodec};
+use wsi_dicom_core::CharacterSet;
+use wsi_dicom_core::{Tag, Vr};
 
 use crate::validation::disclosure::shown;
 use crate::validation::iod::{long_length, MAX_NESTING};
@@ -42,7 +42,7 @@ const SPECIFIC_CHARACTER_SET: Tag = Tag(0x0008, 0x0005);
 /// its Items (PS3.3 F.7), no deeper.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Value {
-    pub(super) vr: VR,
+    pub(super) vr: Vr,
     pub(super) bytes: Vec<u8>,
     /// For a Directory Record element of a VR whose repertoire Specific
     /// Character Set extends (PS3.5 6.1.2.3), the Value decoded under the
@@ -77,8 +77,8 @@ impl Value {
     /// Value 1 of a UL or US element.
     pub(super) fn unsigned(&self) -> Option<u32> {
         match (self.vr, self.bytes.as_slice()) {
-            (VR::UL, [a, b, c, d, ..]) => Some(u32::from_le_bytes([*a, *b, *c, *d])),
-            (VR::US, [a, b, ..]) => Some(u32::from(u16::from_le_bytes([*a, *b]))),
+            (Vr::UL, [a, b, c, d, ..]) => Some(u32::from_le_bytes([*a, *b, *c, *d])),
+            (Vr::US, [a, b, ..]) => Some(u32::from(u16::from_le_bytes([*a, *b]))),
             _ => None,
         }
     }
@@ -86,10 +86,10 @@ impl Value {
 
 /// Whether Specific Character Set (0008,0005) extends or replaces the
 /// repertoire of `vr` (PS3.5 6.1.2.3).
-fn extended_repertoire(vr: VR) -> bool {
+fn extended_repertoire(vr: Vr) -> bool {
     matches!(
         vr,
-        VR::SH | VR::LO | VR::UC | VR::ST | VR::LT | VR::UT | VR::PN
+        Vr::SH | Vr::LO | Vr::UC | Vr::ST | Vr::LT | Vr::UT | Vr::PN
     )
 }
 
@@ -103,7 +103,7 @@ pub(super) struct Record {
     pub(super) content: Range<usize>,
     pub(super) elements: BTreeMap<Tag, Value>,
     /// The character set the record's text is decoded with.
-    pub(super) charset: SpecificCharacterSet,
+    pub(super) charset: CharacterSet,
 }
 
 impl Record {
@@ -179,16 +179,14 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Directory, String> {
 }
 
 /// The character set Value 1 of the Specific Character Set (0008,0005) of
-/// `elements` names, which is the one dicom-parser decodes a Data Set's text
-/// with; `None` when it is absent or names no character set dicom-encoding
-/// decodes, as for an empty Value 1 before ISO 2022 Code Extensions.
-fn declared_charset(elements: &BTreeMap<Tag, Value>) -> Option<SpecificCharacterSet> {
+/// `elements` names; `None` when it is absent or unsupported.
+fn declared_charset(elements: &BTreeMap<Tag, Value>) -> Option<CharacterSet> {
     let term = elements
         .get(&SPECIFIC_CHARACTER_SET)?
         .texts()
         .into_iter()
         .next()?;
-    SpecificCharacterSet::from_code(&term)
+    CharacterSet::from_bytes(term.as_bytes()).ok()
 }
 
 /// Decodes the text of every record: under its own Specific Character Set,
@@ -197,7 +195,7 @@ fn declared_charset(elements: &BTreeMap<Tag, Value>) -> Option<SpecificCharacter
 fn decode_records(directory: &mut Directory) {
     let inherited = declared_charset(&directory.data_set).unwrap_or_default();
     for record in &mut directory.records {
-        record.charset = declared_charset(&record.elements).unwrap_or_else(|| inherited.clone());
+        record.charset = declared_charset(&record.elements).unwrap_or(inherited);
         for value in record.elements.values_mut() {
             if extended_repertoire(value.vr) {
                 value.decoded = record.charset.decode(&value.bytes).ok();
@@ -267,7 +265,7 @@ impl Reader<'_> {
         }
         let vr_bytes = self.take(2, "a VR")?;
         let vr_bytes = [vr_bytes[0], vr_bytes[1]];
-        let vr = VR::from_binary(vr_bytes).ok_or_else(|| {
+        let vr = Vr::from_bytes(vr_bytes).ok_or_else(|| {
             format!(
                 "{} at byte {start} has VR bytes {:02X} {:02X}, which name no VR (PS3.5 7.1.2)",
                 tag_label(tag),
@@ -281,7 +279,7 @@ impl Reader<'_> {
         } else {
             u32::from(self.u16("a Value Length")?)
         };
-        if vr == VR::SQ {
+        if vr == Vr::SQ {
             let (items, item_sets) = self.sequence_items(tag, length, depth)?;
             return Ok((
                 tag,
@@ -425,7 +423,7 @@ impl Reader<'_> {
                 offset,
                 content: start..end,
                 elements,
-                charset: SpecificCharacterSet::default(),
+                charset: CharacterSet::default(),
             });
         }
         self.close(end, DIRECTORY_RECORD_SEQUENCE)?;

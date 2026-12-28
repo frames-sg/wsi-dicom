@@ -87,28 +87,28 @@ fn code_identifiers_use_the_attribute_their_notation_and_length_require() {
         (
             "long-in-code-value",
             tags::CODE_VALUE,
-            VR::SH,
+            Vr::SH,
             "EXAMPLE-HOSPITAL-1",
             "encoded in Long Code Value (0008,0119)",
         ),
         (
             "short-in-long-code-value",
             tags::LONG_CODE_VALUE,
-            VR::UC,
+            Vr::UC,
             "EX-HOSP-1",
             "encoded in Code Value (0008,0100)",
         ),
         (
             "urn-in-long-code-value",
             tags::LONG_CODE_VALUE,
-            VR::UC,
+            Vr::UC,
             "urn:oid:1.2.826.0.1.3680043.10.999.953",
             "encoded in URN Code Value (0008,0120)",
         ),
         (
             "long-in-urn-code-value",
             tags::URN_CODE_VALUE,
-            VR::UR,
+            Vr::UR,
             "EXAMPLEHOSPITAL01",
             "encoded in Long Code Value (0008,0119)",
         ),
@@ -117,9 +117,9 @@ fn code_identifiers_use_the_attribute_their_notation_and_length_require() {
             object.put(sq(
                 tags::INSTITUTION_CODE_SEQUENCE,
                 vec![item(vec![
-                    DataElement::new(tag, vr, PrimitiveValue::from(value)),
-                    text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "99LOCAL"),
-                    text(tags::CODE_MEANING, VR::LO, "Example Hospital"),
+                    Element::new(tag, vr, PrimitiveValue::from(value)),
+                    text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, "99LOCAL"),
+                    text(tags::CODE_MEANING, Vr::LO, "Example Hospital"),
                 ])],
             ));
         });
@@ -160,9 +160,9 @@ fn type_two_attribute_must_be_present_but_may_be_empty() {
         "Patient's Name (0010,0010): Type 2 missing (PS3.3 C.7.1.1 Table C.7-1)",
     );
     let empty = edited_wsi(tmp.path(), "patient-name-empty", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::PATIENT_NAME,
-            VR::PN,
+            Vr::PN,
             PrimitiveValue::Empty,
         ));
     });
@@ -173,9 +173,9 @@ fn type_two_attribute_must_be_present_but_may_be_empty() {
 fn type_one_attribute_needs_a_value() {
     let tmp = tempfile::tempdir().unwrap();
     let path = edited_wsi(tmp.path(), "software-versions-empty", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::SOFTWARE_VERSIONS,
-            VR::LO,
+            Vr::LO,
             PrimitiveValue::from("\\"),
         ));
     });
@@ -190,14 +190,10 @@ fn type_one_attribute_needs_a_value() {
 fn conditional_attribute_is_forbidden_when_its_condition_fails() {
     let tmp = tempfile::tempdir().unwrap();
     let path = edited_wsi(tmp.path(), "lossless-with-ratio", |object| {
-        object.put(DataElement::new(
-            tags::LOSSY_IMAGE_COMPRESSION,
-            VR::CS,
-            "00",
-        ));
-        object.put(DataElement::new(
+        object.put(Element::new(tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "00"));
+        object.put(Element::new(
             tags::LOSSY_IMAGE_COMPRESSION_RATIO,
-            VR::DS,
+            Vr::DS,
             "10",
         ));
     });
@@ -225,7 +221,7 @@ fn a_color_wsi_needs_planar_configuration() {
 fn enumerated_values_are_enforced_but_defined_terms_are_not() {
     let tmp = tempfile::tempdir().unwrap();
     let enumerated = edited_wsi(tmp.path(), "focus-method", |object| {
-        object.put(DataElement::new(tags::FOCUS_METHOD, VR::CS, "SEMIAUTO"));
+        object.put(Element::new(tags::FOCUS_METHOD, Vr::CS, "SEMIAUTO"));
     });
     assert_iod_failure(
         &enumerated,
@@ -233,9 +229,9 @@ fn enumerated_values_are_enforced_but_defined_terms_are_not() {
         "Focus Method (0048,0011) \"SEMIAUTO\" is not an Enumerated Value [AUTO, MANUAL]",
     );
     let image_type = edited_wsi(tmp.path(), "image-type-secondary", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::IMAGE_TYPE,
-            VR::CS,
+            Vr::CS,
             PrimitiveValue::Strs(
                 ["ORIGINAL", "SECONDARY", "VOLUME", "NONE"]
                     .into_iter()
@@ -250,11 +246,7 @@ fn enumerated_values_are_enforced_but_defined_terms_are_not() {
         "Image Type (0008,0008) Value 2 \"SECONDARY\" is not an Enumerated Value [PRIMARY]",
     );
     let defined_term = edited_wsi(tmp.path(), "type-of-patient-id", |object| {
-        object.put(DataElement::new(
-            tags::TYPE_OF_PATIENT_ID,
-            VR::CS,
-            "LOCAL_CODE",
-        ));
+        object.put(Element::new(tags::TYPE_OF_PATIENT_ID, Vr::CS, "LOCAL_CODE"));
     });
     assert_iod_passes(&defined_term, "intrinsic-wsi-dicom-iod-enumerated-values");
 }
@@ -263,7 +255,7 @@ fn enumerated_values_are_enforced_but_defined_terms_are_not() {
 fn vr_and_vm_follow_the_data_dictionary() {
     let tmp = tempfile::tempdir().unwrap();
     let multiplicity = edited_wsi(tmp.path(), "image-type-vm", |object| {
-        object.put(DataElement::new(tags::IMAGE_TYPE, VR::CS, "ORIGINAL"));
+        object.put(Element::new(tags::IMAGE_TYPE, Vr::CS, "ORIGINAL"));
     });
     assert_iod_failure(
         &multiplicity,
@@ -271,7 +263,7 @@ fn vr_and_vm_follow_the_data_dictionary() {
         "ImageType (0008,0008): 1 Value where PS3.6 VM is 2-n",
     );
     let representation = edited_wsi(tmp.path(), "modality-vr", |object| {
-        object.put(DataElement::new(tags::MODALITY, VR::LO, "SM"));
+        object.put(Element::new(tags::MODALITY, Vr::LO, "SM"));
     });
     assert_iod_failure(
         &representation,
@@ -284,10 +276,10 @@ fn vr_and_vm_follow_the_data_dictionary() {
 fn value_format_rejects_malformed_strings() {
     let tmp = tempfile::tempdir().unwrap();
     let path = edited_wsi(tmp.path(), "study-date", |object| {
-        object.put(DataElement::new(tags::STUDY_DATE, VR::DA, "2024-01-01"));
-        object.put(DataElement::new(
+        object.put(Element::new(tags::STUDY_DATE, Vr::DA, "2024-01-01"));
+        object.put(Element::new(
             tags::FRAME_OF_REFERENCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.04.5",
         ));
     });
@@ -313,10 +305,10 @@ fn iod_value_messages_withhold_identifying_values() {
     let tmp = tempfile::tempdir().unwrap();
     let long_id = format!("MRN12345{}", "9".repeat(60));
     let path = edited_wsi(tmp.path(), "withheld-values", |object| {
-        object.put(text(tags::PATIENT_NAME, VR::PN, "DOE^JANE\u{7}"));
-        object.put(text(tags::PATIENT_ID, VR::LO, &long_id));
-        object.put(text(tags::PATIENT_SEX, VR::CS, "MRN12345"));
-        object.put(text(tags::PATIENT_BIRTH_DATE, VR::DA, "DOE^JANE"));
+        object.put(text(tags::PATIENT_NAME, Vr::PN, "DOE^JANE\u{7}"));
+        object.put(text(tags::PATIENT_ID, Vr::LO, &long_id));
+        object.put(text(tags::PATIENT_SEX, Vr::CS, "MRN12345"));
+        object.put(text(tags::PATIENT_BIRTH_DATE, Vr::DA, "DOE^JANE"));
         object.put(sq(
             tags::REFERRING_PHYSICIAN_IDENTIFICATION_SEQUENCE,
             vec![item(vec![sq(
@@ -385,50 +377,50 @@ fn sequence_item_counts_follow_the_attribute_description() {
 fn urn_code_values_without_a_scheme_still_undergo_context_group_validation() {
     let tmp = tempfile::tempdir().unwrap();
     let path = edited_wsi(tmp.path(), "urn-measurement-unit", |object| {
-        let mut unit = InMemDicomObject::new_empty();
-        unit.put(DataElement::new(
+        let mut unit = Dataset::new();
+        unit.put(Element::new(
             tags::URN_CODE_VALUE,
-            VR::UR,
+            Vr::UR,
             "urn:example:invalid-unit",
         ));
-        unit.put(DataElement::new(tags::CODE_MEANING, VR::LO, "Invalid unit"));
+        unit.put(Element::new(tags::CODE_MEANING, Vr::LO, "Invalid unit"));
 
-        let mut mapping = InMemDicomObject::new_empty();
-        mapping.put(DataElement::new(tags::LUT_EXPLANATION, VR::LO, "Test"));
-        mapping.put(DataElement::new(tags::LUT_LABEL, VR::SH, "TEST"));
-        mapping.put(DataElement::new(
+        let mut mapping = Dataset::new();
+        mapping.put(Element::new(tags::LUT_EXPLANATION, Vr::LO, "Test"));
+        mapping.put(Element::new(tags::LUT_LABEL, Vr::SH, "TEST"));
+        mapping.put(Element::new(
             tags::REAL_WORLD_VALUE_FIRST_VALUE_MAPPED,
-            VR::US,
+            Vr::US,
             PrimitiveValue::from(0_u16),
         ));
-        mapping.put(DataElement::new(
+        mapping.put(Element::new(
             tags::REAL_WORLD_VALUE_LAST_VALUE_MAPPED,
-            VR::US,
+            Vr::US,
             PrimitiveValue::from(255_u16),
         ));
-        mapping.put(DataElement::new(
+        mapping.put(Element::new(
             tags::REAL_WORLD_VALUE_INTERCEPT,
-            VR::FD,
+            Vr::FD,
             PrimitiveValue::from(0_f64),
         ));
-        mapping.put(DataElement::new(
+        mapping.put(Element::new(
             tags::REAL_WORLD_VALUE_SLOPE,
-            VR::FD,
+            Vr::FD,
             PrimitiveValue::from(1_f64),
         ));
-        mapping.put(DataElement::new(
+        mapping.put(Element::new(
             tags::MEASUREMENT_UNITS_CODE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![unit]),
+            Vr::SQ,
+            Sequence::from(vec![unit]),
         ));
 
         let mut shared = object
             .take(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE)
             .unwrap();
-        shared.items_mut().unwrap()[0].put(DataElement::new(
+        shared.items_mut().unwrap()[0].put(Element::new(
             tags::REAL_WORLD_VALUE_MAPPING_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![mapping]),
+            Vr::SQ,
+            Sequence::from(vec![mapping]),
         ));
         object.put(shared);
     });
@@ -465,7 +457,7 @@ fn functional_group_usage_and_frame_count_are_enforced() {
         "Pixel Measures Functional Group (PS3.3 C.7.6.16.2.1, Usage M): shall be used as a Shared Functional Group",
     );
     let counted = edited_wsi(tmp.path(), "frame-count", |object| {
-        object.put(DataElement::new(tags::NUMBER_OF_FRAMES, VR::IS, "2"));
+        object.put(Element::new(tags::NUMBER_OF_FRAMES, Vr::IS, "2"));
     });
     assert_iod_failure(
         &counted,
@@ -478,9 +470,9 @@ fn functional_group_usage_and_frame_count_are_enforced() {
 fn file_meta_must_identify_the_data_set() {
     let tmp = tempfile::tempdir().unwrap();
     let path = edited_wsi(tmp.path(), "instance-mismatch", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::SOP_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.9",
         ));
     });
@@ -513,16 +505,16 @@ fn missing_sop_class_uid_still_runs_the_iod_checks_for_a_declared_wsi_file() {
 fn violation_messages_are_bounded() {
     let tmp = tempfile::tempdir().unwrap();
     let path = export_valid_color_wsi_grid_for_validation(tmp.path(), "bounded", 16, 16, 2);
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     let mut frames = object
         .take(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
         .unwrap();
     let frame_count = frames.items().unwrap().len();
     for frame in frames.items_mut().unwrap() {
         let mut content = frame.take(tags::FRAME_CONTENT_SEQUENCE).unwrap();
-        content.items_mut().unwrap()[0].put(DataElement::new(
+        content.items_mut().unwrap()[0].put(Element::new(
             tags::FRAME_ACQUISITION_DATE_TIME,
-            VR::DT,
+            Vr::DT,
             "yesterday",
         ));
         frame.put(content);
@@ -569,7 +561,7 @@ fn exported_file_meta_uses_the_version_one_value() {
     let path = export_valid_color_wsi_for_validation(tmp.path(), "meta-version-writer");
 
     assert_eq!(
-        dicom_object::open_file(path)
+        wsi_dicom_core::open_file(path)
             .unwrap()
             .meta()
             .information_version,
@@ -754,19 +746,18 @@ fn jpip_referenced_files_are_not_ps3_10_media() {
     for syntax in ["1.2.840.10008.1.2.4.94", "1.2.840.10008.1.2.4.204"] {
         let path = edited_wsi(tmp.path(), &format!("jpip-{syntax}"), |object| {
             object.take(tags::PIXEL_DATA).unwrap();
-            object.put(DataElement::new(
+            object.put(Element::new(
                 tags::PIXEL_DATA_PROVIDER_URL,
-                VR::UR,
+                Vr::UR,
                 PrimitiveValue::from("https://example.org/jpip?target=slide.jp2"),
             ));
-            object.put(DataElement::new(
+            object.put(Element::new(
                 tags::PHOTOMETRIC_INTERPRETATION,
-                VR::CS,
+                Vr::CS,
                 PrimitiveValue::from("YBR_RCT"),
             ));
             let meta = object.meta_mut();
-            meta.transfer_syntax = syntax.to_string();
-            meta.update_information_group_length();
+            meta.transfer_syntax_uid = syntax.to_string();
         });
         let report = iod_report(&path, ValidationProfile::General);
         let file_meta = named(&report, "intrinsic-wsi-dicom-file-meta");
@@ -824,21 +815,21 @@ fn file_meta_is_checked_when_an_unparsed_file_declares_no_sop_class() {
 fn references_to_other_instances_must_be_listed_in_the_common_instance_reference_module() {
     let tmp = tempfile::tempdir().unwrap();
     let path = edited_wsi(tmp.path(), "unlisted-reference", |object| {
-        let mut reference = dicom_object::InMemDicomObject::new_empty();
-        reference.put(dicom_core::DataElement::new(
+        let mut reference = wsi_dicom_core::Dataset::new();
+        reference.put(wsi_dicom_core::Element::new(
             tags::REFERENCED_SOP_CLASS_UID,
-            dicom_core::VR::UI,
+            wsi_dicom_core::Vr::UI,
             crate::VL_WSI_SOP_CLASS_UID,
         ));
-        reference.put(dicom_core::DataElement::new(
+        reference.put(wsi_dicom_core::Element::new(
             tags::REFERENCED_SOP_INSTANCE_UID,
-            dicom_core::VR::UI,
+            wsi_dicom_core::Vr::UI,
             "1.2.826.0.1.3680043.10.999.81",
         ));
-        object.put(dicom_core::DataElement::new(
+        object.put(wsi_dicom_core::Element::new(
             tags::SOURCE_IMAGE_SEQUENCE,
-            dicom_core::VR::SQ,
-            dicom_core::value::DataSetSequence::from(vec![reference]),
+            wsi_dicom_core::Vr::SQ,
+            wsi_dicom_core::Sequence::from(vec![reference]),
         ));
     });
 
@@ -943,9 +934,9 @@ fn requirement_catalog_names_only_emitted_rules_and_unchecked_statements_only_fa
 fn empty_values_and_empty_type_three_sequences_fail() {
     let tmp = tempfile::tempdir().unwrap();
     let path = edited_wsi(tmp.path(), "empty-image-type-value", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::IMAGE_TYPE,
-            VR::CS,
+            Vr::CS,
             PrimitiveValue::Strs(
                 ["", "PRIMARY", "VOLUME", "NONE"]
                     .map(String::from)
@@ -961,10 +952,10 @@ fn empty_values_and_empty_type_three_sequences_fail() {
     );
     let path = edited_wsi(tmp.path(), "empty-type-three-sequence", |object| {
         let mut specimens = object.take(tags::SPECIMEN_DESCRIPTION_SEQUENCE).unwrap();
-        specimens.items_mut().unwrap()[0].put(DataElement::new(
+        specimens.items_mut().unwrap()[0].put(Element::new(
             tags::SPECIMEN_TYPE_CODE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(Vec::<InMemDicomObject>::new()),
+            Vr::SQ,
+            Sequence::from(Vec::<Dataset>::new()),
         ));
         object.put(specimens);
     });
@@ -1006,30 +997,30 @@ fn assert_does_not_advise(path: &Path, unexpected: &str) {
 }
 
 /// A Real World Value Mapping Sequence mapping stored values to `units`.
-fn value_mapping(units: InMemDicomObject) -> InMemElement {
+fn value_mapping(units: Dataset) -> Element {
     sq(
         tags::REAL_WORLD_VALUE_MAPPING_SEQUENCE,
         vec![item(vec![
-            text(tags::LUT_EXPLANATION, VR::LO, "Optical density"),
-            text(tags::LUT_LABEL, VR::SH, "OD"),
-            DataElement::new(
+            text(tags::LUT_EXPLANATION, Vr::LO, "Optical density"),
+            text(tags::LUT_LABEL, Vr::SH, "OD"),
+            Element::new(
                 tags::REAL_WORLD_VALUE_FIRST_VALUE_MAPPED,
-                VR::US,
+                Vr::US,
                 PrimitiveValue::from(0_u16),
             ),
-            DataElement::new(
+            Element::new(
                 tags::REAL_WORLD_VALUE_LAST_VALUE_MAPPED,
-                VR::US,
+                Vr::US,
                 PrimitiveValue::from(255_u16),
             ),
-            DataElement::new(
+            Element::new(
                 tags::REAL_WORLD_VALUE_INTERCEPT,
-                VR::FD,
+                Vr::FD,
                 PrimitiveValue::from(0_f64),
             ),
-            DataElement::new(
+            Element::new(
                 tags::REAL_WORLD_VALUE_SLOPE,
-                VR::FD,
+                Vr::FD,
                 PrimitiveValue::from(0.01_f64),
             ),
             sq(tags::MEASUREMENT_UNITS_CODE_SEQUENCE, vec![units]),
@@ -1038,12 +1029,12 @@ fn value_mapping(units: InMemDicomObject) -> InMemElement {
 }
 
 /// `code` declared as an extension of its Context Group (PS3.3 8.7).
-fn extension(mut code: InMemDicomObject) -> InMemDicomObject {
-    code.put(text(tags::CONTEXT_GROUP_EXTENSION_FLAG, VR::CS, "Y"));
-    code.put(text(tags::CONTEXT_GROUP_LOCAL_VERSION, VR::DT, "20260101"));
+fn extension(mut code: Dataset) -> Dataset {
+    code.put(text(tags::CONTEXT_GROUP_EXTENSION_FLAG, Vr::CS, "Y"));
+    code.put(text(tags::CONTEXT_GROUP_LOCAL_VERSION, Vr::DT, "20260101"));
     code.put(text(
         tags::CONTEXT_GROUP_EXTENSION_CREATOR_UID,
-        VR::UI,
+        Vr::UI,
         "1.2.826.0.1.3680043.10.999.930",
     ));
     code
@@ -1052,7 +1043,7 @@ fn extension(mut code: InMemDicomObject) -> InMemDicomObject {
 /// An export whose Shared Functional Groups Item maps values to `units`
 /// (Real World Value Mapping Functional Group: CID 82, Defined, not
 /// extensible).
-fn mapped_frames(root: &Path, name: &str, units: InMemDicomObject) -> PathBuf {
+fn mapped_frames(root: &Path, name: &str, units: Dataset) -> PathBuf {
     edited_wsi(root, name, |object| {
         first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, |shared| {
             shared.put(value_mapping(units));
@@ -1062,13 +1053,13 @@ fn mapped_frames(root: &Path, name: &str, units: InMemDicomObject) -> PathBuf {
 
 /// An export whose General Image Module maps values to `units` (CID 7181,
 /// Defined, extensible).
-fn mapped_image(root: &Path, name: &str, units: InMemDicomObject) -> PathBuf {
+fn mapped_image(root: &Path, name: &str, units: Dataset) -> PathBuf {
     edited_wsi(root, name, |object| {
         object.put(value_mapping(units));
     })
 }
 
-fn specimen_type(root: &Path, name: &str, specimen: InMemDicomObject) -> PathBuf {
+fn specimen_type(root: &Path, name: &str, specimen: Dataset) -> PathBuf {
     edited_wsi(root, name, |object| {
         first_item(object, tags::SPECIMEN_DESCRIPTION_SEQUENCE, |description| {
             description.put(sq(tags::SPECIMEN_TYPE_CODE_SEQUENCE, vec![specimen]));
@@ -1122,36 +1113,32 @@ fn context_groups_fail_or_advise_by_their_strength() {
 }
 
 /// A Content Item of `value_type` named by `name`, with its value Attributes.
-fn content_item(
-    value_type: &str,
-    name: InMemDicomObject,
-    mut value: Vec<InMemElement>,
-) -> InMemDicomObject {
-    value.push(text(tags::VALUE_TYPE, VR::CS, value_type));
+fn content_item(value_type: &str, name: Dataset, mut value: Vec<Element>) -> Dataset {
+    value.push(text(tags::VALUE_TYPE, Vr::CS, value_type));
     value.push(sq(tags::CONCEPT_NAME_CODE_SEQUENCE, vec![name]));
     item(value)
 }
 
-fn text_item(scheme: &str, value: &str, meaning: &str, text_value: &str) -> InMemDicomObject {
+fn text_item(scheme: &str, value: &str, meaning: &str, text_value: &str) -> Dataset {
     content_item(
         "TEXT",
         code(scheme, value, meaning),
-        vec![text(tags::TEXT_VALUE, VR::UT, text_value)],
+        vec![text(tags::TEXT_VALUE, Vr::UT, text_value)],
     )
 }
 
-fn location() -> InMemDicomObject {
+fn location() -> Dataset {
     text_item("DCM", "111718", "Location of Specimen", "upper left")
 }
 
-fn x_offset() -> InMemDicomObject {
+fn x_offset() -> Dataset {
     content_item(
         "NUMERIC",
         code("DCM", "111719", "Location of Specimen X offset"),
         vec![sq(
             tags::MEASURED_VALUE_SEQUENCE,
             vec![item(vec![
-                text(tags::NUMERIC_VALUE, VR::DS, "1.5"),
+                text(tags::NUMERIC_VALUE, Vr::DS, "1.5"),
                 sq(
                     tags::MEASUREMENT_UNITS_CODE_SEQUENCE,
                     vec![code("UCUM", "mm", "millimeter")],
@@ -1161,7 +1148,7 @@ fn x_offset() -> InMemDicomObject {
     )
 }
 
-fn localized(root: &Path, name: &str, content: Vec<InMemDicomObject>) -> PathBuf {
+fn localized(root: &Path, name: &str, content: Vec<Dataset>) -> PathBuf {
     edited_wsi(root, name, |object| {
         first_item(object, tags::SPECIMEN_DESCRIPTION_SEQUENCE, |specimen| {
             specimen.put(sq(
@@ -1229,7 +1216,7 @@ fn baseline_templates_only_advise() {
 /// A VL WSI whose Specimen Preparation step holds its Processing type alone,
 /// without the Specimen Identifier TID 8001 Row 1 requires, and whose
 /// De-identification Method Code Sequence lists `methods`.
-fn unidentified_preparation(root: &Path, name: &str, methods: Vec<InMemDicomObject>) -> PathBuf {
+fn unidentified_preparation(root: &Path, name: &str, methods: Vec<Dataset>) -> PathBuf {
     let processing = content_item(
         "CODE",
         code("DCM", "111701", "Processing type"),
@@ -1239,7 +1226,7 @@ fn unidentified_preparation(root: &Path, name: &str, methods: Vec<InMemDicomObje
         )],
     );
     edited_wsi(root, name, |object| {
-        object.put(text(tags::PATIENT_IDENTITY_REMOVED, VR::CS, "YES"));
+        object.put(text(tags::PATIENT_IDENTITY_REMOVED, Vr::CS, "YES"));
         object.put(sq(tags::DEIDENTIFICATION_METHOD_CODE_SEQUENCE, methods));
         first_item(object, tags::SPECIMEN_DESCRIPTION_SEQUENCE, |specimen| {
             specimen.put(sq(
@@ -1283,7 +1270,7 @@ fn a_specimen_identifier_clean_structured_content_removes_is_advised_citing_both
 }
 
 /// The ICC Profile (0028,2000) of the first Optical Path Item.
-fn optical_path_profile(object: &mut InMemDicomObject, edit: impl FnOnce(&mut Vec<u8>)) {
+fn optical_path_profile(object: &mut Dataset, edit: impl FnOnce(&mut Vec<u8>)) {
     first_item(object, tags::OPTICAL_PATH_SEQUENCE, |path| {
         let mut bytes = path
             .get(tags::ICC_PROFILE)
@@ -1292,9 +1279,9 @@ fn optical_path_profile(object: &mut InMemDicomObject, edit: impl FnOnce(&mut Ve
             .unwrap()
             .to_vec();
         edit(&mut bytes);
-        path.put(DataElement::new(
+        path.put(Element::new(
             tags::ICC_PROFILE,
-            VR::OB,
+            Vr::OB,
             PrimitiveValue::from(bytes),
         ));
     });
@@ -1334,9 +1321,9 @@ fn icc_profile_recommendations_are_advised_and_never_fail() {
 fn a_zero_stride_of_private_value_multiplicity_fails_the_value_format() {
     let tmp = tempfile::tempdir().unwrap();
     let path = edited_wsi(tmp.path(), "zero-stride", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::PRIVATE_DATA_ELEMENT_VALUE_MULTIPLICITY,
-            VR::UL,
+            Vr::UL,
             PrimitiveValue::U32([2u32, 6, 0].into_iter().collect()),
         ));
     });
@@ -1346,9 +1333,9 @@ fn a_zero_stride_of_private_value_multiplicity_fails_the_value_format() {
         "PrivateDataElementValueMultiplicity (0008,0309): the stride (third Value) is 0, which is not permitted (PS3.3",
     );
     let path = edited_wsi(tmp.path(), "stride-two", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::PRIVATE_DATA_ELEMENT_VALUE_MULTIPLICITY,
-            VR::UL,
+            Vr::UL,
             PrimitiveValue::U32([2u32, 6, 2].into_iter().collect()),
         ));
     });
@@ -1357,10 +1344,10 @@ fn a_zero_stride_of_private_value_multiplicity_fails_the_value_format() {
 
 /// A VL WSI whose Shared Functional Group Item holds the Private Functional
 /// Group (0009,1001) of creator "ACME PRIVATE", one Item of `elements`.
-fn with_private_group(root: &Path, name: &str, elements: Vec<InMemElement>) -> PathBuf {
+fn with_private_group(root: &Path, name: &str, elements: Vec<Element>) -> PathBuf {
     edited_wsi(root, name, |object| {
         first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, |shared| {
-            shared.put(text(Tag(0x0009, 0x0010), VR::LO, "ACME PRIVATE"));
+            shared.put(text(Tag(0x0009, 0x0010), Vr::LO, "ACME PRIVATE"));
             shared.put(sq(Tag(0x0009, 0x1001), vec![item(elements)]));
         });
     })
@@ -1374,8 +1361,8 @@ fn a_private_functional_group_may_not_replicate_a_standard_one() {
         tmp.path(),
         "private-pixel-spacing",
         vec![
-            text(Tag(0x0009, 0x0010), VR::LO, "ACME PRIVATE"),
-            text(tags::PIXEL_SPACING, VR::DS, "0.00025\\0.00025"),
+            text(Tag(0x0009, 0x0010), Vr::LO, "ACME PRIVATE"),
+            text(tags::PIXEL_SPACING, Vr::DS, "0.00025\\0.00025"),
         ],
     );
     assert_iod_failure(
@@ -1389,8 +1376,8 @@ fn a_private_functional_group_may_not_replicate_a_standard_one() {
         tmp.path(),
         "private-only",
         vec![
-            text(Tag(0x0009, 0x0010), VR::LO, "ACME PRIVATE"),
-            text(Tag(0x0009, 0x1002), VR::LO, "focus map 3"),
+            text(Tag(0x0009, 0x0010), Vr::LO, "ACME PRIVATE"),
+            text(Tag(0x0009, 0x1002), Vr::LO, "focus map 3"),
         ],
     );
     assert_iod_passes(&path, "intrinsic-wsi-dicom-iod-modules");
@@ -1400,9 +1387,9 @@ fn a_private_functional_group_may_not_replicate_a_standard_one() {
 fn the_top_level_data_set_holds_one_pixel_data_attribute() {
     let tmp = tempfile::tempdir().unwrap();
     let path = edited_wsi(tmp.path(), "float-and-integer", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::FLOAT_PIXEL_DATA,
-            VR::OF,
+            Vr::OF,
             PrimitiveValue::F32([0.0f32; 4].into_iter().collect()),
         ));
     });

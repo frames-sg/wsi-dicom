@@ -126,7 +126,7 @@ class DependencyTopologyTests(unittest.TestCase):
             dependency
             for dependency in package["dependencies"]
             if dependency["name"].startswith("j2k")
-            or dependency["name"] in {"wsi-rs", "wsi-dicom-annotations"}
+            or dependency["name"] in {"wsi-rs", "wsi-dicom-annotations", "wsi-dicom-core"}
         ]
         self.assertGreater(len(project_dependencies), 0)
         for dependency in project_dependencies:
@@ -210,31 +210,31 @@ class DependencyTopologyTests(unittest.TestCase):
                 self.assertIsNone(locked_git_commit(source))
 
     def test_root_and_fuzz_use_the_same_chrono_free_dicom_core(self):
-        sources = set()
+        versions = set()
         for path in ("Cargo.lock", "fuzz/Cargo.lock"):
             with self.subTest(path=path):
                 packages = load_toml(path)["package"]
-                self.assertNotIn("chrono", {package["name"] for package in packages})
-                dicom = [p for p in packages if p["name"].startswith("dicom-")]
-                names = [p["name"] for p in dicom]
-                self.assertIn("dicom-core", names)
-                self.assertEqual(len(names), len(set(names)), names)
-                sources.update(p["source"] for p in dicom)
-        self.assertEqual(len(sources), 1, sources)
-        source = sources.pop()
-        self.assertTrue(
-            source.startswith(
-                "git+https://github.com/frames-sg/dicom-rs?branch=frames%2Fcore-0.9.1#"
-            ),
-            source,
-        )
-        self.assertIsNotNone(locked_git_commit(source), source)
+                self.assertNotIn("chrono", {p["name"] for p in packages})
+                self.assertEqual(
+                    [p["name"] for p in packages if p["name"].startswith("dicom-")],
+                    [],
+                )
+                self.assertFalse(any("dicom-rs" in p.get("source", "") for p in packages))
+                cores = [p for p in packages if p["name"] == "wsi-dicom-core"]
+                self.assertEqual(len(cores), 1, cores)
+                core = cores[0]
+                versions.add((core["version"], core.get("source"), core.get("checksum")))
+                for name in ("wsi-dicom", "wsi-rs", "wsi-dicom-annotations"):
+                    package, = (p for p in packages if p["name"] == name)
+                    self.assertIn("wsi-dicom-core", package["dependencies"], name)
+        self.assertEqual(len(versions), 1, versions)
 
     def test_lockfiles_match_the_manifest_j2k_family(self):
         manifest = load_toml("Cargo.toml")
         minimum_version = dependency_version(manifest, "j2k")
         minimum_wsi_version = dependency_version(manifest, "wsi-rs")
         minimum_annotations = dependency_version(manifest, "wsi-dicom-annotations")
+        minimum_core = dependency_version(manifest, "wsi-dicom-core")
         for relative_path in ("Cargo.lock", "fuzz/Cargo.lock"):
             with self.subTest(lockfile=relative_path):
                 packages = load_toml(relative_path)["package"]
@@ -268,7 +268,8 @@ class DependencyTopologyTests(unittest.TestCase):
                 for name, minimum in (
                     ("wsi-rs", minimum_wsi_version),
                     ("wsi-dicom-annotations", minimum_annotations),
-                    ("jxr", (0, 6, 0)),
+                    ("wsi-dicom-core", minimum_core),
+                    ("jxr", (0, 6, 1)),
                 ):
                     matches = [p for p in packages if p["name"] == name]
                     self.assertEqual(len(matches), 1, name)

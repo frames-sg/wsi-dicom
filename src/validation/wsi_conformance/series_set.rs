@@ -7,9 +7,9 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use dicom_dictionary_std::tags;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
 use sha2::{Digest, Sha256};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::super::ValidationCheck;
 use super::corpus::advised_check;
@@ -23,7 +23,7 @@ pub(super) const SERIES_SET_RULE: &str = "intrinsic-wsi-dicom-series-set";
 const LOCALIZER: (&str, &str) = ("DCM", "121311");
 /// Patient Module Attributes (C.7.1.1) of a group of organisms imaged
 /// together that each member imaged alone also describes.
-const GROUP_SHARED: [(dicom_core::Tag, &str); 6] = [
+const GROUP_SHARED: [(wsi_dicom_core::Tag, &str); 6] = [
     (tags::PATIENT_BIRTH_DATE, "Patient's Birth Date (0010,0030)"),
     (tags::PATIENT_BIRTH_TIME, "Patient's Birth Time (0010,0032)"),
     (tags::PATIENT_SEX, "Patient's Sex (0010,0040)"),
@@ -39,7 +39,7 @@ const GROUP_SHARED: [(dicom_core::Tag, &str); 6] = [
 ];
 /// Attributes that may differ between the SOP Instances of a Concatenation
 /// (C.7.6.16.2.2.4), with those compared separately and the Pixel Data.
-const CONCATENATION_VARIANT: [dicom_core::Tag; 11] = [
+const CONCATENATION_VARIANT: [wsi_dicom_core::Tag; 11] = [
     tags::NUMBER_OF_FRAMES,
     tags::CONCATENATION_FRAME_OFFSET_NUMBER,
     tags::IN_CONCATENATION_NUMBER,
@@ -76,7 +76,7 @@ pub(super) struct SeriesFacts {
     instance_number: Option<i64>,
     number_of_frames: Option<i64>,
     /// Identifying UIDs by the role they play.
-    uids: Vec<(&'static str, dicom_core::Tag, String)>,
+    uids: Vec<(&'static str, wsi_dicom_core::Tag, String)>,
     concatenation: Option<Concatenation>,
     /// Dimension Organization UID and the (pointer, group pointer) it indexes.
     dimensions: Vec<(String, String)>,
@@ -113,8 +113,8 @@ struct Concatenation {
 }
 
 impl SeriesFacts {
-    pub(super) fn of(object: &DefaultDicomObject, path: &Path, iod: &'static str) -> Self {
-        let root: &InMemDicomObject = object;
+    pub(super) fn of(object: &DicomFile, path: &Path, iod: &'static str) -> Self {
+        let root: &Dataset = object;
         let mut uids = Vec::new();
         for (role, tag) in [
             ("Study Instance UID", tags::STUDY_INSTANCE_UID),
@@ -222,7 +222,7 @@ impl SeriesFacts {
     }
 }
 
-fn arrangement(root: &InMemDicomObject) -> Option<Arrangement> {
+fn arrangement(root: &Dataset) -> Option<Arrangement> {
     let members = sequence(root, tags::GROUP_OF_PATIENTS_IDENTIFICATION_SEQUENCE);
     if members.is_empty() {
         return None;
@@ -248,7 +248,7 @@ fn arrangement(root: &InMemDicomObject) -> Option<Arrangement> {
     })
 }
 
-fn concatenation(root: &InMemDicomObject) -> Option<Concatenation> {
+fn concatenation(root: &Dataset) -> Option<Concatenation> {
     let uid = string(root, tags::CONCATENATION_UID)?;
     let per_frame: BTreeSet<String> = sequence(root, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
         .iter()
@@ -274,7 +274,7 @@ fn concatenation(root: &InMemDicomObject) -> Option<Concatenation> {
 }
 
 /// The tag paths of a Data Set and its Items, without Values.
-fn structure(object: &InMemDicomObject, prefix: &str) -> Vec<String> {
+fn structure(object: &Dataset, prefix: &str) -> Vec<String> {
     let mut paths = Vec::new();
     for element in object.iter() {
         let tag = element.header().tag;
@@ -290,7 +290,7 @@ fn structure(object: &InMemDicomObject, prefix: &str) -> Vec<String> {
 }
 
 /// A digest of a Data Set's elements and Values, without `except`.
-fn digest(object: &InMemDicomObject, except: &[dicom_core::Tag]) -> String {
+fn digest(object: &Dataset, except: &[wsi_dicom_core::Tag]) -> String {
     let mut hash = Sha256::new();
     for element in object
         .iter()

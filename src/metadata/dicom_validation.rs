@@ -1,4 +1,4 @@
-use dicom_core::VR;
+use wsi_dicom_core::Vr;
 
 use super::{DicomMetadata, SpecimenIdentifierIssuer};
 use crate::uid::is_valid_dicom_uid;
@@ -45,10 +45,10 @@ pub(super) fn validate(metadata: &DicomMetadata) -> Result<ValidatedDicomMetadat
     validate_optional_vr("patient_id", "LO", metadata.patient_id.as_deref(), 64)?;
     validate_optional_format(
         "patient_birth_date",
-        VR::DA,
+        Vr::DA,
         metadata.patient_birth_date.as_deref(),
     )?;
-    validate_optional_format("patient_sex", VR::CS, metadata.patient_sex.as_deref())?;
+    validate_optional_format("patient_sex", Vr::CS, metadata.patient_sex.as_deref())?;
     validate_optional_vr(
         "accession_number",
         "SH",
@@ -57,8 +57,8 @@ pub(super) fn validate(metadata: &DicomMetadata) -> Result<ValidatedDicomMetadat
     )?;
     validate_optional_ui("study_instance_uid", metadata.study_instance_uid.as_deref())?;
     validate_optional_vr("study_id", "SH", metadata.study_id.as_deref(), 16)?;
-    validate_optional_format("study_date", VR::DA, metadata.study_date.as_deref())?;
-    validate_optional_format("study_time", VR::TM, metadata.study_time.as_deref())?;
+    validate_optional_format("study_date", Vr::DA, metadata.study_date.as_deref())?;
+    validate_optional_format("study_time", Vr::TM, metadata.study_time.as_deref())?;
     validate_optional_vr(
         "study_description",
         "LO",
@@ -71,7 +71,7 @@ pub(super) fn validate(metadata: &DicomMetadata) -> Result<ValidatedDicomMetadat
         metadata.referring_physician_name.as_deref(),
         64,
     )?;
-    validate_optional_format("laterality", VR::CS, metadata.laterality.as_deref())?;
+    validate_optional_format("laterality", Vr::CS, metadata.laterality.as_deref())?;
     validate_optional_vr("manufacturer", "LO", metadata.manufacturer.as_deref(), 64)?;
     validate_optional_vr(
         "manufacturer_model_name",
@@ -91,11 +91,11 @@ pub(super) fn validate(metadata: &DicomMetadata) -> Result<ValidatedDicomMetadat
         metadata.software_versions.as_deref(),
         64,
     )?;
-    validate_optional_format("content_date", VR::DA, metadata.content_date.as_deref())?;
-    validate_optional_format("content_time", VR::TM, metadata.content_time.as_deref())?;
+    validate_optional_format("content_date", Vr::DA, metadata.content_date.as_deref())?;
+    validate_optional_format("content_time", Vr::TM, metadata.content_time.as_deref())?;
     validate_optional_format(
         "acquisition_date_time",
-        VR::DT,
+        Vr::DT,
         metadata.acquisition_date_time.as_deref(),
     )?;
     validate_optional_vr(
@@ -123,7 +123,7 @@ pub(super) fn validate(metadata: &DicomMetadata) -> Result<ValidatedDicomMetadat
         metadata.specimen_description.as_deref(),
         64,
     )?;
-    validate_optional_format("focus_method", VR::CS, metadata.focus_method.as_deref())?;
+    validate_optional_format("focus_method", Vr::CS, metadata.focus_method.as_deref())?;
     let (imaged_volume_depth_um, slice_thickness_mm_ds) =
         validate_imaged_volume_depth(metadata.imaged_volume_depth_mm)?;
     Ok(ValidatedDicomMetadata {
@@ -161,7 +161,7 @@ fn validate_optional_vr(
 }
 
 fn validate_person_name(field: &str, value: &str) -> Result<(), Error> {
-    validate_value_format(field, VR::PN, value)?;
+    validate_value_format(field, Vr::PN, value)?;
     if value.len() > usize::from(u16::MAX) {
         return Err(Error::Metadata {
             reason: format!("{field} exceeds the encoded DICOM PN value length"),
@@ -171,13 +171,13 @@ fn validate_person_name(field: &str, value: &str) -> Result<(), Error> {
 }
 
 /// PS3.5 6.2 Value format, as the validator checks it.
-fn validate_value_format(field: &str, vr: VR, value: &str) -> Result<(), Error> {
+fn validate_value_format(field: &str, vr: Vr, value: &str) -> Result<(), Error> {
     crate::validation::check_value_format(vr, value).map_err(|reason| Error::Metadata {
         reason: format!("{field} is not a valid DICOM {vr:?} Value: {reason}"),
     })
 }
 
-fn validate_optional_format(field: &str, vr: VR, value: Option<&str>) -> Result<(), Error> {
+fn validate_optional_format(field: &str, vr: Vr, value: Option<&str>) -> Result<(), Error> {
     match value.filter(|value| !value.is_empty()) {
         Some(value) => validate_value_format(field, vr, value),
         None => Ok(()),

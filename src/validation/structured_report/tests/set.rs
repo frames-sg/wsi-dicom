@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
-use dicom_core::VR;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Vr;
 
 use super::fixtures::*;
 use crate::validation::structured_report::{
@@ -24,20 +24,20 @@ fn withheld(value: &str) -> String {
 
 /// The slide image: a tiled VL WSI Instance of 4 Frames of 64 x 64 in a
 /// 128 x 128 Total Pixel Matrix.
-fn slide() -> InMemDicomObject {
+fn slide() -> Dataset {
     item(vec![
-        text(tags::SOP_CLASS_UID, VR::UI, WSI),
-        text(tags::SOP_INSTANCE_UID, VR::UI, IMAGE),
-        text(tags::STUDY_INSTANCE_UID, VR::UI, STUDY),
-        text(tags::NUMBER_OF_FRAMES, VR::IS, "4"),
-        text(tags::ROWS, VR::US, "64"),
-        text(tags::COLUMNS, VR::US, "64"),
-        text(tags::TOTAL_PIXEL_MATRIX_ROWS, VR::UL, "128"),
-        text(tags::TOTAL_PIXEL_MATRIX_COLUMNS, VR::UL, "128"),
+        text(tags::SOP_CLASS_UID, Vr::UI, WSI),
+        text(tags::SOP_INSTANCE_UID, Vr::UI, IMAGE),
+        text(tags::STUDY_INSTANCE_UID, Vr::UI, STUDY),
+        text(tags::NUMBER_OF_FRAMES, Vr::IS, "4"),
+        text(tags::ROWS, Vr::US, "64"),
+        text(tags::COLUMNS, Vr::US, "64"),
+        text(tags::TOTAL_PIXEL_MATRIX_ROWS, Vr::UL, "128"),
+        text(tags::TOTAL_PIXEL_MATRIX_COLUMNS, Vr::UL, "128"),
     ])
 }
 
-fn set_checks(objects: Vec<InMemDicomObject>) -> Vec<ValidationCheck> {
+fn set_checks(objects: Vec<Dataset>) -> Vec<ValidationCheck> {
     let mut corpus = StructuredReportCorpus::default();
     for (index, object) in objects.into_iter().enumerate() {
         corpus.observe(Path::new(&format!("object-{index}.dcm")), &file(object));
@@ -53,7 +53,7 @@ fn only(checks: &[ValidationCheck], rule: &str) -> ValidationCheck {
 }
 
 #[track_caller]
-fn assert_set_fails(objects: Vec<InMemDicomObject>, rule: &str, expected: &str) {
+fn assert_set_fails(objects: Vec<Dataset>, rule: &str, expected: &str) {
     let check = only(&set_checks(objects), rule);
     assert_eq!(check.status, ValidationStatus::Failed, "{}", check.message);
     assert!(
@@ -101,7 +101,7 @@ fn a_reference_names_the_referenced_instances_sop_class() {
     let mut image = slide();
     image.put(text(
         tags::SOP_CLASS_UID,
-        VR::UI,
+        Vr::UI,
         "1.2.840.10008.5.1.4.1.1.66.4",
     ));
     assert_set_fails(
@@ -116,7 +116,7 @@ fn referenced_frames_are_frames_of_the_image() {
     let with_frames = |frames: &str| {
         let mut object = key_object_selection();
         edit_first(&mut object, &[1], tags::REFERENCED_SOP_SEQUENCE, |sop| {
-            sop.put(text(tags::REFERENCED_FRAME_NUMBER, VR::IS, frames));
+            sop.put(text(tags::REFERENCED_FRAME_NUMBER, Vr::IS, frames));
         });
         object
     };
@@ -144,7 +144,7 @@ fn instances_referenced_with_an_image_are_compared_after_it() {
         &[3, 0, 3, 0],
         tags::REFERENCED_SOP_SEQUENCE,
         |sop| {
-            sop.put(text(tags::REFERENCED_FRAME_NUMBER, VR::IS, "5"));
+            sop.put(text(tags::REFERENCED_FRAME_NUMBER, Vr::IS, "5"));
             sop.put(sq(
                 tags::REFERENCED_SOP_SEQUENCE,
                 vec![reference(STATE_CLASS, STATE)],
@@ -158,8 +158,8 @@ fn instances_referenced_with_an_image_are_compared_after_it() {
     // Single-frame Instances of another SOP Class than the references name.
     let other = |instance: &str| {
         item(vec![
-            text(tags::SOP_CLASS_UID, VR::UI, WSI),
-            text(tags::SOP_INSTANCE_UID, VR::UI, instance),
+            text(tags::SOP_CLASS_UID, Vr::UI, WSI),
+            text(tags::SOP_INSTANCE_UID, Vr::UI, instance),
         ])
     };
     let check = only(
@@ -181,13 +181,13 @@ fn instances_referenced_with_an_image_are_compared_after_it() {
 }
 
 /// The report whose SCOORD is `values` relative to `origin`.
-fn outlined(values: &[f32], origin: Option<&str>) -> InMemDicomObject {
+fn outlined(values: &[f32], origin: Option<&str>) -> Dataset {
     let mut object = measurement_report(COMPREHENSIVE_SR);
     edit_at(&mut object, &REGION, |region| {
         region.put(floats(tags::GRAPHIC_DATA, values));
         match origin {
             Some(origin) => {
-                region.put(text(tags::PIXEL_ORIGIN_INTERPRETATION, VR::CS, origin));
+                region.put(text(tags::PIXEL_ORIGIN_INTERPRETATION, Vr::CS, origin));
             }
             None => {
                 region.remove_element(tags::PIXEL_ORIGIN_INTERPRETATION);
@@ -229,7 +229,7 @@ fn an_scoord_on_a_tiled_image_has_a_pixel_origin_interpretation() {
 }
 
 /// A KOS and its duplicate in the other Study, each listing the other.
-fn duplicates() -> (InMemDicomObject, InMemDicomObject) {
+fn duplicates() -> (Dataset, Dataset) {
     let mut first = key_object_selection();
     first.put(sq(
         tags::IDENTICAL_DOCUMENTS_SEQUENCE,
@@ -241,8 +241,8 @@ fn duplicates() -> (InMemDicomObject, InMemDicomObject) {
         )],
     ));
     let mut second = key_object_selection();
-    second.put(text(tags::SOP_INSTANCE_UID, VR::UI, DUPLICATE));
-    second.put(text(tags::STUDY_INSTANCE_UID, VR::UI, OTHER_STUDY));
+    second.put(text(tags::SOP_INSTANCE_UID, Vr::UI, DUPLICATE));
+    second.put(text(tags::STUDY_INSTANCE_UID, Vr::UI, OTHER_STUDY));
     second.put(sq(
         tags::IDENTICAL_DOCUMENTS_SEQUENCE,
         vec![evidence(
@@ -282,7 +282,7 @@ fn identical_documents_are_the_entire_document_in_another_study() {
         "but their Document Titles or Content Sequences differ; the entire document shall be duplicated",
     );
     let (first, mut second) = duplicates();
-    second.put(text(tags::STUDY_INSTANCE_UID, VR::UI, STUDY));
+    second.put(text(tags::STUDY_INSTANCE_UID, Vr::UI, STUDY));
     assert_set_fails(
         vec![first, second],
         KOS_RULE,

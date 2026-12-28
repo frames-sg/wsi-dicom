@@ -3,7 +3,7 @@
 //! expanded, the alternatives an Item matches compared, and each level's
 //! rows held to the Items they matched.
 
-use dicom_dictionary_std::tags;
+use wsi_dicom_core::tags;
 
 use super::conditions::{Context, Need};
 use super::{

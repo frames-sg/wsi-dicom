@@ -1,7 +1,7 @@
-use dicom_core::value::DataSetSequence;
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Sequence;
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
 
 use super::encoding::format_ds;
 use super::functional_groups::{dimension_organization_type, FrameGrid};
@@ -71,7 +71,7 @@ struct DicomObjectBuildContext<'a> {
     dicom_matrix_rows: u32,
 }
 
-pub(crate) fn build_dicom_object(params: DicomObjectParams<'_>) -> Result<InMemDicomObject, Error> {
+pub(crate) fn build_dicom_object(params: DicomObjectParams<'_>) -> Result<Dataset, Error> {
     let metadata = params.metadata.validated_for_writer()?;
     let frame_grid = params.frame_grid;
     frame_grid.validate()?;
@@ -100,7 +100,7 @@ pub(crate) fn build_dicom_object(params: DicomObjectParams<'_>) -> Result<InMemD
         dicom_matrix_columns,
         dicom_matrix_rows,
     };
-    let mut object = InMemDicomObject::new_empty();
+    let mut object = Dataset::new();
 
     put_sop_common_and_identification_modules(&mut object, &context);
     put_patient_module(&mut object, &context);
@@ -137,13 +137,13 @@ fn flavor_is_slide_registered(flavor: ImageFlavor) -> bool {
 /// Slide Label module (PS3.3 C.8.12.8), required for LABEL images. Barcode
 /// Value and Label Text are Type 2; they are left empty because the source's
 /// label content is carried only in the pixels.
-fn put_slide_label_module(object: &mut InMemDicomObject) {
-    put_str(object, tags::BARCODE_VALUE, VR::LT, "");
-    put_str(object, tags::LABEL_TEXT, VR::UT, "");
+fn put_slide_label_module(object: &mut Dataset) {
+    put_str(object, tags::BARCODE_VALUE, Vr::LT, "");
+    put_str(object, tags::LABEL_TEXT, Vr::UT, "");
 }
 
 fn put_sop_common_and_identification_modules(
-    object: &mut InMemDicomObject,
+    object: &mut Dataset,
     context: &DicomObjectBuildContext<'_>,
 ) {
     let params = &context.params;
@@ -151,89 +151,89 @@ fn put_sop_common_and_identification_modules(
     let identifiers = &params.identifiers;
 
     if metadata.requires_utf8() {
-        put_str(object, tags::SPECIFIC_CHARACTER_SET, VR::CS, "ISO_IR 192");
+        put_str(object, tags::SPECIFIC_CHARACTER_SET, Vr::CS, "ISO_IR 192");
     }
-    put_str(object, tags::SOP_CLASS_UID, VR::UI, VL_WSI_SOP_CLASS_UID);
+    put_str(object, tags::SOP_CLASS_UID, Vr::UI, VL_WSI_SOP_CLASS_UID);
     put_str(
         object,
         tags::SOP_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         identifiers.sop_instance_uid,
     );
     put_str(
         object,
         tags::STUDY_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         identifiers.study_uid,
     );
     put_str(
         object,
         tags::SERIES_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         identifiers.series_uid,
     );
     if flavor_is_slide_registered(params.flavor) {
         put_str(
             object,
             tags::FRAME_OF_REFERENCE_UID,
-            VR::UI,
+            Vr::UI,
             identifiers.frame_of_reference_uid,
         );
     }
     let optional = params.conformance.is_optional();
     // The Multi-Resolution Pyramid module may be present for pyramid levels.
     if let Some((pyramid_uid, pyramid_label)) = identifiers.pyramid.filter(|_| optional) {
-        put_str(object, tags::PYRAMID_UID, VR::UI, pyramid_uid);
-        put_str(object, tags::PYRAMID_LABEL, VR::LO, pyramid_label);
+        put_str(object, tags::PYRAMID_UID, Vr::UI, pyramid_uid);
+        put_str(object, tags::PYRAMID_LABEL, Vr::LO, pyramid_label);
     }
-    put_str(object, tags::MODALITY, VR::CS, "SM");
+    put_str(object, tags::MODALITY, Vr::CS, "SM");
     if optional {
         let date = metadata.content_date.as_deref().unwrap_or(DEFAULT_DATE);
         let time = metadata.content_time.as_deref().unwrap_or(DEFAULT_TIME);
         for (tag, vr, value) in [
-            (tags::SERIES_DATE, VR::DA, date),
-            (tags::SERIES_TIME, VR::TM, time),
-            (tags::ACQUISITION_DATE, VR::DA, date),
-            (tags::ACQUISITION_TIME, VR::TM, time),
+            (tags::SERIES_DATE, Vr::DA, date),
+            (tags::SERIES_TIME, Vr::TM, time),
+            (tags::ACQUISITION_DATE, Vr::DA, date),
+            (tags::ACQUISITION_TIME, Vr::TM, time),
         ] {
             put_str(object, tag, vr, value);
         }
     }
-    put_str(object, tags::IMAGE_TYPE, VR::CS, context.image_type);
-    put_str(object, tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "00");
+    put_str(object, tags::IMAGE_TYPE, Vr::CS, context.image_type);
+    put_str(object, tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "00");
 }
 
-fn put_patient_module(object: &mut InMemDicomObject, context: &DicomObjectBuildContext<'_>) {
+fn put_patient_module(object: &mut Dataset, context: &DicomObjectBuildContext<'_>) {
     let metadata = &context.metadata;
 
     put_str(
         object,
         tags::PATIENT_NAME,
-        VR::PN,
+        Vr::PN,
         metadata.patient_name.as_deref().unwrap_or_default(),
     );
     put_str(
         object,
         tags::PATIENT_ID,
-        VR::LO,
+        Vr::LO,
         metadata.patient_id.as_deref().unwrap_or_default(),
     );
     put_str(
         object,
         tags::PATIENT_BIRTH_DATE,
-        VR::DA,
+        Vr::DA,
         metadata.patient_birth_date.as_deref().unwrap_or_default(),
     );
     put_str(
         object,
         tags::PATIENT_SEX,
-        VR::CS,
+        Vr::CS,
         metadata.patient_sex.as_deref().unwrap_or_default(),
     );
 }
 
 fn put_study_and_frame_of_reference_modules(
-    object: &mut InMemDicomObject,
+    object: &mut Dataset,
     context: &DicomObjectBuildContext<'_>,
 ) {
     let metadata = &context.metadata;
@@ -241,64 +241,61 @@ fn put_study_and_frame_of_reference_modules(
     put_str(
         object,
         tags::ACCESSION_NUMBER,
-        VR::SH,
+        Vr::SH,
         metadata.accession_number.as_deref().unwrap_or_default(),
     );
     put_str(
         object,
         tags::STUDY_DATE,
-        VR::DA,
+        Vr::DA,
         metadata.study_date.as_deref().unwrap_or(DEFAULT_DATE),
     );
     put_str(
         object,
         tags::STUDY_TIME,
-        VR::TM,
+        Vr::TM,
         metadata.study_time.as_deref().unwrap_or(DEFAULT_TIME),
     );
     put_str(
         object,
         tags::STUDY_ID,
-        VR::SH,
+        Vr::SH,
         metadata.study_id.as_deref().unwrap_or("1"),
     );
     if let Some(description) = non_empty(metadata.study_description.as_deref())
         .filter(|_| context.params.conformance.is_optional())
     {
-        put_str(object, tags::STUDY_DESCRIPTION, VR::LO, description);
+        put_str(object, tags::STUDY_DESCRIPTION, Vr::LO, description);
     }
     put_str(
         object,
         tags::REFERRING_PHYSICIAN_NAME,
-        VR::PN,
+        Vr::PN,
         metadata
             .referring_physician_name
             .as_deref()
             .unwrap_or_default(),
     );
     if let Some(laterality) = non_empty(metadata.laterality.as_deref()) {
-        put_str(object, tags::LATERALITY, VR::CS, laterality);
+        put_str(object, tags::LATERALITY, Vr::CS, laterality);
     }
     if flavor_is_slide_registered(context.params.flavor) {
         put_str(
             object,
             tags::POSITION_REFERENCE_INDICATOR,
-            VR::LO,
+            Vr::LO,
             DEFAULT_POSITION_REFERENCE,
         );
     }
 }
 
-fn put_equipment_and_content_modules(
-    object: &mut InMemDicomObject,
-    context: &DicomObjectBuildContext<'_>,
-) {
+fn put_equipment_and_content_modules(object: &mut Dataset, context: &DicomObjectBuildContext<'_>) {
     let metadata = &context.metadata;
 
     put_str(
         object,
         tags::MANUFACTURER,
-        VR::LO,
+        Vr::LO,
         metadata
             .manufacturer
             .as_deref()
@@ -307,7 +304,7 @@ fn put_equipment_and_content_modules(
     put_str(
         object,
         tags::MANUFACTURER_MODEL_NAME,
-        VR::LO,
+        Vr::LO,
         metadata
             .manufacturer_model_name
             .as_deref()
@@ -316,7 +313,7 @@ fn put_equipment_and_content_modules(
     put_str(
         object,
         tags::DEVICE_SERIAL_NUMBER,
-        VR::LO,
+        Vr::LO,
         metadata
             .device_serial_number
             .as_deref()
@@ -325,7 +322,7 @@ fn put_equipment_and_content_modules(
     put_str(
         object,
         tags::SOFTWARE_VERSIONS,
-        VR::LO,
+        Vr::LO,
         metadata
             .software_versions
             .as_deref()
@@ -334,19 +331,19 @@ fn put_equipment_and_content_modules(
     put_str(
         object,
         tags::CONTENT_DATE,
-        VR::DA,
+        Vr::DA,
         metadata.content_date.as_deref().unwrap_or(DEFAULT_DATE),
     );
     put_str(
         object,
         tags::CONTENT_TIME,
-        VR::TM,
+        Vr::TM,
         metadata.content_time.as_deref().unwrap_or(DEFAULT_TIME),
     );
     put_str(
         object,
         tags::ACQUISITION_DATE_TIME,
-        VR::DT,
+        Vr::DT,
         metadata
             .acquisition_date_time
             .as_deref()
@@ -355,7 +352,7 @@ fn put_equipment_and_content_modules(
     put_str(
         object,
         tags::CONTAINER_IDENTIFIER,
-        VR::LO,
+        Vr::LO,
         metadata
             .container_identifier
             .as_deref()
@@ -363,7 +360,7 @@ fn put_equipment_and_content_modules(
     );
 }
 
-fn put_image_pixel_module(object: &mut InMemDicomObject, context: &DicomObjectBuildContext<'_>) {
+fn put_image_pixel_module(object: &mut Dataset, context: &DicomObjectBuildContext<'_>) {
     let params = &context.params;
     let metadata = &context.metadata;
     let frame_grid = params.frame_grid;
@@ -403,7 +400,7 @@ fn put_image_pixel_module(object: &mut InMemDicomObject, context: &DicomObjectBu
     put_str(
         object,
         tags::NUMBER_OF_FRAMES,
-        VR::IS,
+        Vr::IS,
         &params.frame_count.to_string(),
     );
     put_u16(
@@ -414,13 +411,13 @@ fn put_image_pixel_module(object: &mut InMemDicomObject, context: &DicomObjectBu
     put_str(
         object,
         tags::PHOTOMETRIC_INTERPRETATION,
-        VR::CS,
+        Vr::CS,
         params.profile.photometric_interpretation,
     );
     if params.profile.photometric_interpretation == "MONOCHROME2" {
-        put_str(object, tags::PRESENTATION_LUT_SHAPE, VR::CS, "IDENTITY");
-        put_str(object, tags::RESCALE_INTERCEPT, VR::DS, "0");
-        put_str(object, tags::RESCALE_SLOPE, VR::DS, "1");
+        put_str(object, tags::PRESENTATION_LUT_SHAPE, Vr::CS, "IDENTITY");
+        put_str(object, tags::RESCALE_INTERCEPT, Vr::DS, "0");
+        put_str(object, tags::RESCALE_SLOPE, Vr::DS, "1");
     }
     if params.profile.components > 1 {
         put_u16(object, tags::PLANAR_CONFIGURATION, 0);
@@ -431,20 +428,17 @@ fn put_image_pixel_module(object: &mut InMemDicomObject, context: &DicomObjectBu
     put_u16(object, tags::PIXEL_REPRESENTATION, 0);
 }
 
-fn put_lossy_compression_module(
-    object: &mut InMemDicomObject,
-    context: &DicomObjectBuildContext<'_>,
-) {
+fn put_lossy_compression_module(object: &mut Dataset, context: &DicomObjectBuildContext<'_>) {
     let lossy_compression = &context.params.lossy_compression;
 
     if !lossy_compression.is_empty() {
-        put_str(object, tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01");
+        put_str(object, tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "01");
         let ratios = lossy_compression
             .stages()
             .iter()
             .map(|stage| format_ds(stage.ratio()))
             .collect::<Vec<_>>();
-        put_multi_str(object, tags::LOSSY_IMAGE_COMPRESSION_RATIO, VR::DS, &ratios);
+        put_multi_str(object, tags::LOSSY_IMAGE_COMPRESSION_RATIO, Vr::DS, &ratios);
         let methods = lossy_compression
             .stages()
             .iter()
@@ -453,13 +447,13 @@ fn put_lossy_compression_module(
         put_multi_str(
             object,
             tags::LOSSY_IMAGE_COMPRESSION_METHOD,
-            VR::CS,
+            Vr::CS,
             &methods,
         );
     }
 }
 
-fn put_wsi_image_module(object: &mut InMemDicomObject, context: &DicomObjectBuildContext<'_>) {
+fn put_wsi_image_module(object: &mut Dataset, context: &DicomObjectBuildContext<'_>) {
     let params = &context.params;
     let metadata = &context.metadata;
 
@@ -468,15 +462,15 @@ fn put_wsi_image_module(object: &mut InMemDicomObject, context: &DicomObjectBuil
     put_str(
         object,
         tags::DIMENSION_ORGANIZATION_TYPE,
-        VR::CS,
+        Vr::CS,
         dimension_organization_type(params.sparse),
     );
     if params.sparse {
         // Viewers draw absent frames black, as partial frames are padded
         // (CIELab L*=0, a*=b*=0; PS3.3 C.10.7.1.1).
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::RECOMMENDED_ABSENT_PIXEL_CIE_LAB_VALUE,
-            VR::US,
+            Vr::US,
             PrimitiveValue::U16([0x0000, 0x8080, 0x8080].as_slice().into()),
         ));
     }
@@ -487,25 +481,25 @@ fn put_wsi_image_module(object: &mut InMemDicomObject, context: &DicomObjectBuil
     // declare burned-in annotation.
     let shows_label = matches!(params.flavor, ImageFlavor::Label | ImageFlavor::Overview);
     let yes_no = if shows_label { "YES" } else { "NO" };
-    put_str(object, tags::SPECIMEN_LABEL_IN_IMAGE, VR::CS, yes_no);
-    put_str(object, tags::BURNED_IN_ANNOTATION, VR::CS, yes_no);
-    put_str(object, tags::VOLUMETRIC_PROPERTIES, VR::CS, "VOLUME");
+    put_str(object, tags::SPECIMEN_LABEL_IN_IMAGE, Vr::CS, yes_no);
+    put_str(object, tags::BURNED_IN_ANNOTATION, Vr::CS, yes_no);
+    put_str(object, tags::VOLUMETRIC_PROPERTIES, Vr::CS, "VOLUME");
     put_str(
         object,
         tags::FOCUS_METHOD,
-        VR::CS,
+        Vr::CS,
         metadata
             .focus_method
             .as_deref()
             .unwrap_or(DEFAULT_FOCUS_METHOD),
     );
-    put_str(object, tags::EXTENDED_DEPTH_OF_FIELD, VR::CS, "NO");
+    put_str(object, tags::EXTENDED_DEPTH_OF_FIELD, Vr::CS, "NO");
     put_is(object, tags::SERIES_NUMBER, params.series_number);
     put_is(object, tags::INSTANCE_NUMBER, params.instance_number);
     if params.conformance.is_optional() {
         put_u16(object, tags::REPRESENTATIVE_FRAME_NUMBER, 1);
-        put_str(object, tags::TILES_OVERLAP, VR::CS, "NONE");
-        put_str(object, tags::QUALITY_CONTROL_IMAGE, VR::CS, "NO");
+        put_str(object, tags::TILES_OVERLAP, Vr::CS, "NONE");
+        put_str(object, tags::QUALITY_CONTROL_IMAGE, Vr::CS, "NO");
         // A label can identify the patient; tissue cannot. Whether a source
         // thumbnail shows the label is unknown.
         let recognizable = match params.flavor {
@@ -517,7 +511,7 @@ fn put_wsi_image_module(object: &mut InMemDicomObject, context: &DicomObjectBuil
             put_str(
                 object,
                 tags::RECOGNIZABLE_VISUAL_FEATURES,
-                VR::CS,
+                Vr::CS,
                 recognizable,
             );
         }
@@ -525,12 +519,12 @@ fn put_wsi_image_module(object: &mut InMemDicomObject, context: &DicomObjectBuil
     put_str(
         object,
         tags::IMAGE_ORIENTATION_SLIDE,
-        VR::DS,
+        Vr::DS,
         "1\\0\\0\\0\\1\\0",
     );
 }
 
-fn put_wsi_sequences(object: &mut InMemDicomObject, context: &DicomObjectBuildContext<'_>) {
+fn put_wsi_sequences(object: &mut Dataset, context: &DicomObjectBuildContext<'_>) {
     let params = &context.params;
     let metadata = &context.metadata;
     let identifiers = &params.identifiers;
@@ -608,14 +602,14 @@ fn optical_path_item(
     icc_profile: Option<&[u8]>,
     objective_lens_power: Option<f64>,
     optional: bool,
-) -> InMemDicomObject {
-    let mut item = InMemDicomObject::new_empty();
-    put_str(&mut item, tags::OPTICAL_PATH_IDENTIFIER, VR::SH, "0");
+) -> Dataset {
+    let mut item = Dataset::new();
+    put_str(&mut item, tags::OPTICAL_PATH_IDENTIFIER, Vr::SH, "0");
     if optional {
         put_str(
             &mut item,
             tags::OPTICAL_PATH_DESCRIPTION,
-            VR::ST,
+            Vr::ST,
             "Default optical path",
         );
     }
@@ -637,15 +631,15 @@ fn optical_path_item(
         put_ds(&mut item, tags::OBJECTIVE_LENS_POWER, power);
     }
     if let Some(icc_profile) = icc_profile {
-        item.put(DataElement::new(
+        item.put(Element::new(
             tags::ICC_PROFILE,
-            VR::OB,
+            Vr::OB,
             PrimitiveValue::from(icc_profile.to_vec()),
         ));
         // Color Space names the profile's space only when it is known to be
         // sRGB (PS3.3 C.11.15.1.4).
         if optional && crate::icc::is_synthetic_srgb_icc_profile(icc_profile) {
-            put_str(&mut item, tags::COLOR_SPACE, VR::CS, "SRGB");
+            put_str(&mut item, tags::COLOR_SPACE, Vr::CS, "SRGB");
         }
     }
     item
@@ -655,26 +649,26 @@ fn specimen_description_item(
     metadata: &DicomMetadata,
     specimen_uid: &str,
     optional: bool,
-) -> InMemDicomObject {
+) -> Dataset {
     let identifier = metadata.specimen_identifier_or_default();
     let description = metadata
         .specimen_description
         .as_deref()
         .unwrap_or(DEFAULT_SPECIMEN_DESCRIPTION);
-    let mut item = InMemDicomObject::new_empty();
-    put_str(&mut item, tags::SPECIMEN_IDENTIFIER, VR::LO, identifier);
-    put_str(&mut item, tags::SPECIMEN_UID, VR::UI, specimen_uid);
+    let mut item = Dataset::new();
+    put_str(&mut item, tags::SPECIMEN_IDENTIFIER, Vr::LO, identifier);
+    put_str(&mut item, tags::SPECIMEN_UID, Vr::UI, specimen_uid);
     if optional {
         put_str(
             &mut item,
             tags::SPECIMEN_SHORT_DESCRIPTION,
-            VR::LO,
+            Vr::LO,
             description,
         );
         put_str(
             &mut item,
             tags::SPECIMEN_DETAILED_DESCRIPTION,
-            VR::UT,
+            Vr::UT,
             description,
         );
     }
@@ -692,35 +686,35 @@ fn specimen_description_item(
     item
 }
 
-fn specimen_identifier_issuer_item(issuer: &crate::SpecimenIdentifierIssuer) -> InMemDicomObject {
-    let mut item = InMemDicomObject::new_empty();
+fn specimen_identifier_issuer_item(issuer: &crate::SpecimenIdentifierIssuer) -> Dataset {
+    let mut item = Dataset::new();
     if let Some(local) = issuer.local_namespace_entity_id.as_deref() {
-        put_str(&mut item, tags::LOCAL_NAMESPACE_ENTITY_ID, VR::UT, local);
+        put_str(&mut item, tags::LOCAL_NAMESPACE_ENTITY_ID, Vr::UT, local);
     }
     if let Some(universal) = issuer.universal_entity_id.as_deref() {
-        put_str(&mut item, tags::UNIVERSAL_ENTITY_ID, VR::UT, universal);
+        put_str(&mut item, tags::UNIVERSAL_ENTITY_ID, Vr::UT, universal);
     }
     if let Some(kind) = issuer.universal_entity_id_type {
         put_str(
             &mut item,
             tags::UNIVERSAL_ENTITY_ID_TYPE,
-            VR::CS,
+            Vr::CS,
             kind.as_dicom_code(),
         );
     }
     item
 }
 
-fn code_item(code_value: &str, coding_scheme: &str, code_meaning: &str) -> InMemDicomObject {
-    let mut item = InMemDicomObject::new_empty();
-    put_str(&mut item, tags::CODE_VALUE, VR::SH, code_value);
+fn code_item(code_value: &str, coding_scheme: &str, code_meaning: &str) -> Dataset {
+    let mut item = Dataset::new();
+    put_str(&mut item, tags::CODE_VALUE, Vr::SH, code_value);
     put_str(
         &mut item,
         tags::CODING_SCHEME_DESIGNATOR,
-        VR::SH,
+        Vr::SH,
         coding_scheme,
     );
-    put_str(&mut item, tags::CODE_MEANING, VR::LO, code_meaning);
+    put_str(&mut item, tags::CODE_MEANING, Vr::LO, code_meaning);
     item
 }
 
@@ -728,8 +722,8 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
     value.and_then(|value| (!value.is_empty()).then_some(value))
 }
 
-fn total_pixel_matrix_origin_item() -> InMemDicomObject {
-    let mut item = InMemDicomObject::new_empty();
+fn total_pixel_matrix_origin_item() -> Dataset {
+    let mut item = Dataset::new();
     put_ds(&mut item, tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, 0.0);
     put_ds(&mut item, tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, 0.0);
     put_ds(&mut item, tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, 0.0);
@@ -743,7 +737,7 @@ fn total_pixel_matrix_origin_item() -> InMemDicomObject {
 /// Reference module (required once the Derivation Image functional group
 /// references it) and, as an optional General Reference, at the top level.
 fn put_derivation_references(
-    object: &mut InMemDicomObject,
+    object: &mut Dataset,
     series_uid: &str,
     source_uid: &str,
     optional: bool,
@@ -755,8 +749,8 @@ fn put_derivation_references(
             vec![referenced_instance_item(source_uid)],
         );
     }
-    let mut series = InMemDicomObject::new_empty();
-    put_str(&mut series, tags::SERIES_INSTANCE_UID, VR::UI, series_uid);
+    let mut series = Dataset::new();
+    put_str(&mut series, tags::SERIES_INSTANCE_UID, Vr::UI, series_uid);
     put_sequence(
         &mut series,
         tags::REFERENCED_INSTANCE_SEQUENCE,
@@ -765,18 +759,18 @@ fn put_derivation_references(
     put_sequence(object, tags::REFERENCED_SERIES_SEQUENCE, vec![series]);
 }
 
-fn referenced_instance_item(sop_instance_uid: &str) -> InMemDicomObject {
-    let mut item = InMemDicomObject::new_empty();
+fn referenced_instance_item(sop_instance_uid: &str) -> Dataset {
+    let mut item = Dataset::new();
     put_str(
         &mut item,
         tags::REFERENCED_SOP_CLASS_UID,
-        VR::UI,
+        Vr::UI,
         VL_WSI_SOP_CLASS_UID,
     );
     put_str(
         &mut item,
         tags::REFERENCED_SOP_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         sop_instance_uid,
     );
     item
@@ -785,7 +779,7 @@ fn referenced_instance_item(sop_instance_uid: &str) -> InMemDicomObject {
 /// Derivation Image Macro item (PS3.3 C.7.6.16.2.6): the level was spatially
 /// resampled (DCM 113085) from the referenced source (DCM 121322), keeping
 /// slide coordinates.
-fn derivation_image_item(source_uid: &str) -> InMemDicomObject {
+fn derivation_image_item(source_uid: &str) -> Dataset {
     let mut source = referenced_instance_item(source_uid);
     put_sequence(
         &mut source,
@@ -799,10 +793,10 @@ fn derivation_image_item(source_uid: &str) -> InMemDicomObject {
     put_str(
         &mut source,
         tags::SPATIAL_LOCATIONS_PRESERVED,
-        VR::CS,
+        Vr::CS,
         "YES",
     );
-    let mut item = InMemDicomObject::new_empty();
+    let mut item = Dataset::new();
     put_sequence(
         &mut item,
         tags::DERIVATION_CODE_SEQUENCE,
@@ -818,8 +812,8 @@ fn shared_functional_groups_item(
     slice_thickness_mm_ds: Option<&str>,
     derivation_source_uid: Option<&str>,
     optional: bool,
-) -> InMemDicomObject {
-    let mut item = InMemDicomObject::new_empty();
+) -> Dataset {
+    let mut item = Dataset::new();
     if let Some(source_uid) = derivation_source_uid {
         put_sequence(
             &mut item,
@@ -854,8 +848,8 @@ fn shared_functional_groups_item(
 fn pixel_measures_item(
     pixel_spacing_mm: Option<(f64, f64)>,
     slice_thickness_mm_ds: Option<&str>,
-) -> InMemDicomObject {
-    let mut item = InMemDicomObject::new_empty();
+) -> Dataset {
+    let mut item = Dataset::new();
     if let Some((row_spacing_mm, column_spacing_mm)) = pixel_spacing_mm {
         put_ds_pair(
             &mut item,
@@ -868,37 +862,37 @@ fn pixel_measures_item(
         put_str(
             &mut item,
             tags::SLICE_THICKNESS,
-            VR::DS,
+            Vr::DS,
             slice_thickness_mm_ds,
         );
     }
     item
 }
 
-fn frame_type_item(image_type: &str) -> InMemDicomObject {
-    let mut item = InMemDicomObject::new_empty();
-    put_str(&mut item, tags::FRAME_TYPE, VR::CS, image_type);
+fn frame_type_item(image_type: &str) -> Dataset {
+    let mut item = Dataset::new();
+    put_str(&mut item, tags::FRAME_TYPE, Vr::CS, image_type);
     item
 }
 
-fn optical_path_identification_item() -> InMemDicomObject {
-    let mut item = InMemDicomObject::new_empty();
-    put_str(&mut item, tags::OPTICAL_PATH_IDENTIFIER, VR::SH, "0");
+fn optical_path_identification_item() -> Dataset {
+    let mut item = Dataset::new();
+    put_str(&mut item, tags::OPTICAL_PATH_IDENTIFIER, Vr::SH, "0");
     item
 }
 
-fn dimension_organization_item(dimension_organization_uid: &str) -> InMemDicomObject {
-    let mut item = InMemDicomObject::new_empty();
+fn dimension_organization_item(dimension_organization_uid: &str) -> Dataset {
+    let mut item = Dataset::new();
     put_str(
         &mut item,
         tags::DIMENSION_ORGANIZATION_UID,
-        VR::UI,
+        Vr::UI,
         dimension_organization_uid,
     );
     item
 }
 
-fn dimension_index_items(dimension_organization_uid: &str) -> Vec<InMemDicomObject> {
+fn dimension_index_items(dimension_organization_uid: &str) -> Vec<Dataset> {
     vec![
         dimension_index_item(
             dimension_organization_uid,
@@ -911,15 +905,12 @@ fn dimension_index_items(dimension_organization_uid: &str) -> Vec<InMemDicomObje
     ]
 }
 
-fn dimension_index_item(
-    dimension_organization_uid: &str,
-    dimension_index_pointer: Tag,
-) -> InMemDicomObject {
-    let mut item = InMemDicomObject::new_empty();
+fn dimension_index_item(dimension_organization_uid: &str, dimension_index_pointer: Tag) -> Dataset {
+    let mut item = Dataset::new();
     put_str(
         &mut item,
         tags::DIMENSION_ORGANIZATION_UID,
-        VR::UI,
+        Vr::UI,
         dimension_organization_uid,
     );
     put_tag(
@@ -947,66 +938,54 @@ fn checked_u32_attribute(value: u64, name: &'static str) -> Result<u32, Error> {
     })
 }
 
-fn put_str(object: &mut InMemDicomObject, tag: Tag, vr: VR, value: &str) {
-    object.put(DataElement::new(tag, vr, value));
+fn put_str(object: &mut Dataset, tag: Tag, vr: Vr, value: &str) {
+    object.put(Element::new(tag, vr, value));
 }
 
-fn put_multi_str(object: &mut InMemDicomObject, tag: Tag, vr: VR, values: &[String]) {
-    object.put(DataElement::new(
+fn put_multi_str(object: &mut Dataset, tag: Tag, vr: Vr, values: &[String]) {
+    object.put(Element::new(tag, vr, PrimitiveValue::Strs(values.to_vec())));
+}
+
+fn put_u16(object: &mut Dataset, tag: Tag, value: u16) {
+    object.put(Element::new(tag, Vr::US, PrimitiveValue::from(value)));
+}
+
+fn put_u32(object: &mut Dataset, tag: Tag, value: u32) {
+    object.put(Element::new(tag, Vr::UL, PrimitiveValue::from(value)));
+}
+
+fn put_is(object: &mut Dataset, tag: Tag, value: u32) {
+    object.put(Element::new(tag, Vr::IS, value.to_string()));
+}
+
+pub(super) fn put_ds(object: &mut Dataset, tag: Tag, value: f64) {
+    object.put(Element::new(tag, Vr::DS, format_ds(value)));
+}
+
+fn put_fl(object: &mut Dataset, tag: Tag, value: f64) {
+    object.put(Element::new(
         tag,
-        vr,
-        PrimitiveValue::Strs(values.to_vec().into()),
-    ));
-}
-
-fn put_u16(object: &mut InMemDicomObject, tag: Tag, value: u16) {
-    object.put(DataElement::new(tag, VR::US, PrimitiveValue::from(value)));
-}
-
-fn put_u32(object: &mut InMemDicomObject, tag: Tag, value: u32) {
-    object.put(DataElement::new(tag, VR::UL, PrimitiveValue::from(value)));
-}
-
-fn put_is(object: &mut InMemDicomObject, tag: Tag, value: u32) {
-    object.put(DataElement::new(tag, VR::IS, value.to_string()));
-}
-
-pub(super) fn put_ds(object: &mut InMemDicomObject, tag: Tag, value: f64) {
-    object.put(DataElement::new(tag, VR::DS, format_ds(value)));
-}
-
-fn put_fl(object: &mut InMemDicomObject, tag: Tag, value: f64) {
-    object.put(DataElement::new(
-        tag,
-        VR::FL,
+        Vr::FL,
         PrimitiveValue::from(value as f32),
     ));
 }
 
-fn put_ds_pair(object: &mut InMemDicomObject, tag: Tag, first: f64, second: f64) {
-    object.put(DataElement::new(
+fn put_ds_pair(object: &mut Dataset, tag: Tag, first: f64, second: f64) {
+    object.put(Element::new(
         tag,
-        VR::DS,
+        Vr::DS,
         format!("{}\\{}", format_ds(first), format_ds(second)),
     ));
 }
 
-fn put_tag(object: &mut InMemDicomObject, tag: Tag, value: Tag) {
-    object.put(DataElement::new(
-        tag,
-        VR::AT,
-        PrimitiveValue::Tags(vec![value].into()),
-    ));
+fn put_tag(object: &mut Dataset, tag: Tag, value: Tag) {
+    object.put(Element::new(tag, Vr::AT, PrimitiveValue::Tags(vec![value])));
 }
 
-fn put_sequence(object: &mut InMemDicomObject, tag: Tag, items: Vec<InMemDicomObject>) {
-    object.put(DataElement::<InMemDicomObject>::new(
-        tag,
-        VR::SQ,
-        DataSetSequence::from(items),
-    ));
+fn put_sequence(object: &mut Dataset, tag: Tag, items: Vec<Dataset>) {
+    object.put(Element::new(tag, Vr::SQ, Sequence::from(items)));
 }
 
-fn put_empty_sequence(object: &mut InMemDicomObject, tag: Tag) {
+fn put_empty_sequence(object: &mut Dataset, tag: Tag) {
     put_sequence(object, tag, Vec::new());
 }

@@ -3,8 +3,8 @@
 //! supports (Table 10.4.1-5), their ill-formed values answered 400, and the
 //! optional iccprofile parameter held to the ICC Profiles it embeds.
 
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
 
 use super::client::Exchange;
 use super::rendered::{close, fit_viewport, frame_size, jpeg_baseline_size, VIEWPORT};
@@ -17,7 +17,7 @@ const NAME: &str = "dicomweb-rendered-parameters";
 const SECTIONS: &str = "8.3.5, 8.3.5.1.1 to 8.3.5.1.5 and 10.4.1.2 Table 10.4.1-5";
 const JPEG: &str = "image/jpeg";
 
-pub(super) fn run(session: &mut Session<'_>, target: &Target, object: Option<&InMemDicomObject>) {
+pub(super) fn run(session: &mut Session<'_>, target: &Target, object: Option<&Dataset>) {
     if let Some(reason) = session.unavailable(target, DicomWebTransaction::Rendered) {
         session.not_run(NAME, SECTIONS, &reason);
         return;
@@ -170,7 +170,7 @@ fn viewports(
 
 /// The ICC Profile (0028,2000) of Frame 1: at the top level or in the first
 /// Optical Path Sequence Item.
-fn source_icc(object: &InMemDicomObject) -> Option<Vec<u8>> {
+fn source_icc(object: &Dataset) -> Option<Vec<u8>> {
     let element = object.get(tags::ICC_PROFILE).or_else(|| {
         object
             .get(tags::OPTICAL_PATH_SEQUENCE)?

@@ -81,7 +81,7 @@ fn jpeg_baseline_copies_padded_edge_tiles_whole() {
 
     assert_eq!(report.metrics.routes.jpeg_passthrough_frames, 2);
     assert_eq!(report.metrics.routes.compressed_source_reencoded_frames, 0);
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     let fragments = object
         .element(tags::PIXEL_DATA)
         .unwrap()
@@ -203,7 +203,7 @@ fn rgb_jpeg_with_component_ids_012_is_copied_with_an_adobe_rgb_marker() {
 
     assert_eq!(report.metrics.routes.jpeg_passthrough_frames, 2);
     assert_eq!(report.metrics.routes.compressed_source_reencoded_frames, 0);
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
         object
             .element(tags::PHOTOMETRIC_INTERPRETATION)
@@ -289,7 +289,7 @@ fn export_htj2k_reencodes_jpeg_strips_losslessly_by_default() {
         report.metrics.routes.compressed_source_reencoded_frames,
         frames
     );
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
         object
             .element(tags::LOSSY_IMAGE_COMPRESSION_METHOD)
@@ -399,7 +399,7 @@ fn assert_dicom_instance_geometry_for_test(
     columns: u32,
     frames: u32,
 ) {
-    let object = dicom_object::open_file(path).unwrap();
+    let object = wsi_dicom_core::open_file(path).unwrap();
     assert_eq!(
         object.element(tags::ROWS).unwrap().to_int::<u32>().unwrap(),
         rows
@@ -462,15 +462,15 @@ fn export_dicom_passthrough_writes_jpeg_baseline_vl_wsi_instance() {
         TransferSyntax::JpegBaseline8Bit.uid()
     );
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
-        object.meta().transfer_syntax.trim_end_matches('\0'),
+        object.meta().transfer_syntax_uid.trim_end_matches('\0'),
         TransferSyntax::JpegBaseline8Bit.uid()
     );
-    assert_eq!(object.element(tags::PYRAMID_UID).unwrap().vr(), VR::UI);
+    assert_eq!(object.element(tags::PYRAMID_UID).unwrap().vr(), Vr::UI);
     assert_eq!(
         object.element(tags::FRAME_OF_REFERENCE_UID).unwrap().vr(),
-        VR::UI
+        Vr::UI
     );
     assert_eq!(
         object
@@ -636,7 +636,7 @@ fn export_lossy_htj2k_from_lossy_grayscale_jpeg_preserves_two_ordered_stages() {
     })
     .unwrap();
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
         object
             .element(tags::LOSSY_IMAGE_COMPRESSION_METHOD)
@@ -698,9 +698,9 @@ fn export_ndpi_jpeg_baseline_retiles_restart_strips_without_decode_encode() {
         assert_eq!(report.metrics.routes.cpu_input_frames, 0);
         assert_eq!(report.metrics.route_unclassified_frames(), 0);
 
-        let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+        let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
         assert_eq!(
-            object.meta().transfer_syntax.trim_end_matches('\0'),
+            object.meta().transfer_syntax_uid.trim_end_matches('\0'),
             TransferSyntax::JpegBaseline8Bit.uid()
         );
         assert_eq!(
@@ -1115,7 +1115,7 @@ fn export_aligned_jpeg_baseline_for_test(
 }
 
 fn pixel_data_fragments_for_test(path: &std::path::Path) -> Vec<Vec<u8>> {
-    dicom_object::open_file(path)
+    wsi_dicom_core::open_file(path)
         .unwrap()
         .element(tags::PIXEL_DATA)
         .unwrap()

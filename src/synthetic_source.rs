@@ -1,8 +1,8 @@
 use std::path::Path;
 
-use dicom_core::{DataElement, PrimitiveValue, VR};
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Element, PrimitiveValue, Vr};
 
 use crate::error::allocation_error;
 use crate::tile::checked_sample_count;
@@ -59,38 +59,38 @@ pub(crate) fn write_rgb_source_dicom(
     let elements = [
         (
             tags::SOP_CLASS_UID,
-            VR::UI,
+            Vr::UI,
             PrimitiveValue::from(uids::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE),
         ),
-        (tags::SOP_INSTANCE_UID, VR::UI, sop_instance_uid.into()),
+        (tags::SOP_INSTANCE_UID, Vr::UI, sop_instance_uid.into()),
         (
             tags::SERIES_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             series_instance_uid.into(),
         ),
         (
             tags::IMAGE_TYPE,
-            VR::CS,
+            Vr::CS,
             "ORIGINAL\\PRIMARY\\VOLUME\\NONE".into(),
         ),
-        (tags::ROWS, VR::US, rows.into()),
-        (tags::COLUMNS, VR::US, columns.into()),
-        (tags::TOTAL_PIXEL_MATRIX_ROWS, VR::UL, height.into()),
-        (tags::TOTAL_PIXEL_MATRIX_COLUMNS, VR::UL, width.into()),
-        (tags::PIXEL_SPACING, VR::DS, "0.0005\\0.0005".into()),
-        (tags::NUMBER_OF_FRAMES, VR::IS, 1u32.into()),
-        (tags::SAMPLES_PER_PIXEL, VR::US, 3u16.into()),
-        (tags::PHOTOMETRIC_INTERPRETATION, VR::CS, "RGB".into()),
-        (tags::PLANAR_CONFIGURATION, VR::US, 0u16.into()),
-        (tags::BITS_ALLOCATED, VR::US, 8u16.into()),
-        (tags::BITS_STORED, VR::US, 8u16.into()),
-        (tags::HIGH_BIT, VR::US, 7u16.into()),
-        (tags::PIXEL_REPRESENTATION, VR::US, 0u16.into()),
-        (tags::PIXEL_DATA, VR::OB, pixels.into()),
+        (tags::ROWS, Vr::US, rows.into()),
+        (tags::COLUMNS, Vr::US, columns.into()),
+        (tags::TOTAL_PIXEL_MATRIX_ROWS, Vr::UL, height.into()),
+        (tags::TOTAL_PIXEL_MATRIX_COLUMNS, Vr::UL, width.into()),
+        (tags::PIXEL_SPACING, Vr::DS, "0.0005\\0.0005".into()),
+        (tags::NUMBER_OF_FRAMES, Vr::IS, "1".into()),
+        (tags::SAMPLES_PER_PIXEL, Vr::US, 3u16.into()),
+        (tags::PHOTOMETRIC_INTERPRETATION, Vr::CS, "RGB".into()),
+        (tags::PLANAR_CONFIGURATION, Vr::US, 0u16.into()),
+        (tags::BITS_ALLOCATED, Vr::US, 8u16.into()),
+        (tags::BITS_STORED, Vr::US, 8u16.into()),
+        (tags::HIGH_BIT, Vr::US, 7u16.into()),
+        (tags::PIXEL_REPRESENTATION, Vr::US, 0u16.into()),
+        (tags::PIXEL_DATA, Vr::OB, pixels.into()),
     ];
-    let mut object = InMemDicomObject::new_empty();
+    let mut object = Dataset::new();
     for (tag, vr, value) in elements {
-        object.put(DataElement::new(tag, vr, value));
+        object.put(Element::new(tag, vr, value));
     }
     object
         .with_meta(crate::instance_context::vl_wsi_file_meta(

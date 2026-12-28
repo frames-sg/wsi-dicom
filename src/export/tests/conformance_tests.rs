@@ -25,11 +25,11 @@ fn export(
     .unwrap()
 }
 
-fn open(report: &ExportReport, flavor: ImageFlavor) -> dicom_object::DefaultDicomObject {
-    dicom_object::open_file(&instance(report, flavor).path).unwrap()
+fn open(report: &ExportReport, flavor: ImageFlavor) -> wsi_dicom_core::DicomFile {
+    wsi_dicom_core::open_file(&instance(report, flavor).path).unwrap()
 }
 
-fn optical_path(object: &dicom_object::InMemDicomObject) -> &dicom_object::InMemDicomObject {
+fn optical_path(object: &wsi_dicom_core::Dataset) -> &wsi_dicom_core::Dataset {
     &object
         .element(tags::OPTICAL_PATH_SEQUENCE)
         .unwrap()
@@ -214,7 +214,7 @@ fn required_conformance_pads_absent_tiles_instead_of_tiled_sparse() {
             level_filter: Some(0),
         })
         .unwrap();
-        let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+        let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
         organization.push((
             text(&object, tags::DIMENSION_ORGANIZATION_TYPE),
             report.instances[0].frame_count,

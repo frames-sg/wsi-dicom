@@ -1,5 +1,5 @@
-use dicom_dictionary_std::tags;
-use dicom_object::DefaultDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::DicomFile;
 
 use super::dimensions::validate_dimension_indices;
 use super::fields::{required, required_finite_float64, sequence_items, PixelSpacingMm};
@@ -16,7 +16,7 @@ pub(super) struct SlideCoordinateIdentity {
 /// Pixel Matrix Origin, whose absent Z offset is 0, and the orthogonal unit
 /// vectors of Image Orientation (Slide); or why the object does not say.
 pub(super) fn slide_coordinate_identity(
-    object: &DefaultDicomObject,
+    object: &DicomFile,
 ) -> Result<SlideCoordinateIdentity, String> {
     let origins = sequence_items(
         object,
@@ -89,7 +89,7 @@ pub(super) fn slide_coordinate_identity(
     })
 }
 
-pub(super) fn validate_dimension_rule(object: &DefaultDicomObject) -> Result<(), String> {
+pub(super) fn validate_dimension_rule(object: &DicomFile) -> Result<(), String> {
     let mut violations = validate_dimension_indices(object);
     frame_index_values(object, &mut violations);
     super::violation_result(violations)
@@ -99,7 +99,7 @@ pub(super) fn validate_dimension_rule(object: &DefaultDicomObject) -> Result<(),
 /// index for each Frame. A TILED_FULL image may omit its Frame Content Items
 /// with its Per-Frame Functional Groups (C.7.6.17.3); other images place
 /// their Frames only through them.
-fn frame_index_values(object: &DefaultDicomObject, violations: &mut Vec<String>) {
+fn frame_index_values(object: &DicomFile, violations: &mut Vec<String>) {
     if sequence(object, tags::DIMENSION_INDEX_SEQUENCE).is_empty()
         || string(object, tags::DIMENSION_ORGANIZATION_TYPE).as_deref() == Some("TILED_FULL")
     {
@@ -122,7 +122,7 @@ fn frame_index_values(object: &DefaultDicomObject, violations: &mut Vec<String>)
     }
 }
 
-pub(super) fn validate_tile_geometry_rule(object: &DefaultDicomObject) -> Result<(), String> {
+pub(super) fn validate_tile_geometry_rule(object: &DicomFile) -> Result<(), String> {
     let mut violations = Vec::new();
     super::tiled_full::validate_tiled_full(object, &mut violations);
     imaged_volume(object, &mut violations);
@@ -134,7 +134,7 @@ pub(super) fn validate_tile_geometry_rule(object: &DefaultDicomObject) -> Result
 /// Matrix at the Pixel Spacing, within a pixel. Imaged Volume Width and Height
 /// are required for VOLUME images and may be present otherwise; LABEL and
 /// OVERVIEW images need no Pixel Spacing (C.7.6.16.2.1).
-fn imaged_volume(object: &DefaultDicomObject, violations: &mut Vec<String>) {
+fn imaged_volume(object: &DicomFile, violations: &mut Vec<String>) {
     let volume = strings(object, tags::IMAGE_TYPE)
         .and_then(|values| values.get(2).cloned())
         .is_none_or(|flavor| flavor == "VOLUME");
@@ -186,7 +186,7 @@ fn imaged_volume(object: &DefaultDicomObject, violations: &mut Vec<String>) {
 
 /// C.7.6.17-1: a 3D image is a set of equally spaced parallel planes, so its
 /// Frames' Z offsets step evenly, by Spacing Between Slices when present.
-fn equally_spaced_planes(object: &DefaultDicomObject, violations: &mut Vec<String>) {
+fn equally_spaced_planes(object: &DicomFile, violations: &mut Vec<String>) {
     if string(object, tags::DIMENSION_ORGANIZATION_TYPE).as_deref() != Some("3D") {
         return;
     }

@@ -10,13 +10,13 @@ mod templates;
 
 use std::path::Path;
 
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::Dataset;
 
 use super::{run_key_object_selection_check, run_structured_report_check};
 use crate::validation::{ValidationCheck, ValidationStatus};
 use fixtures::file;
 
-fn check(object: InMemDicomObject) -> ValidationCheck {
+fn check(object: Dataset) -> ValidationCheck {
     let object = file(object);
     run_key_object_selection_check(Path::new("document.dcm"), &object)
         .or_else(|| run_structured_report_check(Path::new("document.dcm"), &object))
@@ -24,14 +24,14 @@ fn check(object: InMemDicomObject) -> ValidationCheck {
 }
 
 #[track_caller]
-fn assert_passes(object: InMemDicomObject) -> ValidationCheck {
+fn assert_passes(object: Dataset) -> ValidationCheck {
     let check = check(object);
     assert_eq!(check.status, ValidationStatus::Passed, "{}", check.message);
     check
 }
 
 #[track_caller]
-fn assert_fails(object: InMemDicomObject, expected: &str) -> ValidationCheck {
+fn assert_fails(object: Dataset, expected: &str) -> ValidationCheck {
     let check = check(object);
     assert_eq!(check.status, ValidationStatus::Failed, "{}", check.message);
     assert!(
@@ -44,9 +44,9 @@ fn assert_fails(object: InMemDicomObject, expected: &str) -> ValidationCheck {
 
 /// The conformant documents and one broken document per kind of departure
 /// the oracles also report, by file name.
-fn oracle_documents() -> Vec<(&'static str, InMemDicomObject)> {
-    use dicom_dictionary_std::tags;
+fn oracle_documents() -> Vec<(&'static str, Dataset)> {
     use fixtures::*;
+    use wsi_dicom_core::tags;
     let mut kos_code = key_object_selection();
     push_child(
         &mut kos_code,

@@ -2,11 +2,11 @@
 //! verified with, read from X.509 certificates (PS3.15 C.1).
 
 use der::{Decode, Encode, Header, SliceReader};
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
 use rsa::pkcs1::RsaPublicKey as Pkcs1PublicKey;
 use rsa::traits::PublicKeyParts;
 use rsa::{BigUint, RsaPublicKey};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
 use x509_cert::spki::{ObjectIdentifier, SubjectPublicKeyInfoOwned};
 use x509_cert::Certificate;
 
@@ -22,7 +22,7 @@ const MAX_MODULUS_BITS: usize = 16384;
 
 /// The RSA public key of Certificate of Signer (0400,0115), an X.509
 /// signature certificate of Certificate Type X509_1993_SIG (PS3.15 C.1).
-pub(super) fn signer_key(signature: &InMemDicomObject) -> Result<RsaPublicKey, String> {
+pub(super) fn signer_key(signature: &Dataset) -> Result<RsaPublicKey, String> {
     let certificate_type = string_value(signature, tags::CERTIFICATE_TYPE, 1);
     if certificate_type.as_deref() != Some("X509_1993_SIG") {
         return Err(format!(

@@ -4,8 +4,8 @@ use super::ihe_dpia::dpia;
 use crate::validation::iod::items;
 use std::collections::BTreeSet;
 
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::facts::{
     differing_z_offsets, distinct_values, pyramid_layers, text, volume_layers, Facts, Kind,
@@ -136,11 +136,11 @@ pub(super) const ENTRIES: &[&ConventionEntry] = &[
 
 const TRUE_COLOR_PHOTOMETRIC: &[&str] = &["RGB", "YBR_FULL_422", "YBR_ICT", "YBR_RCT"];
 
-pub(super) fn file_checks(object: &DefaultDicomObject, facts: &Facts, out: &mut Out) {
+pub(super) fn file_checks(object: &DicomFile, facts: &Facts, out: &mut Out) {
     if facts.kind != Kind::Wsi {
         return;
     }
-    let root: &InMemDicomObject = object;
+    let root: &Dataset = object;
     let file = Subject::File(&facts.path);
     out.check(
         &TRUE_COLOR,
@@ -215,7 +215,7 @@ pub(super) fn pyramid_checks(index: &SetIndex<'_>, out: &mut Out) {
     }
 }
 
-fn tiled_full(root: &InMemDicomObject) -> Result<(), String> {
+fn tiled_full(root: &Dataset) -> Result<(), String> {
     let mut found = Violations::default();
     let organization = text(root, tags::DIMENSION_ORGANIZATION_TYPE);
     if organization.as_deref() != Some("TILED_FULL") {
@@ -238,7 +238,7 @@ fn tiled_full(root: &InMemDicomObject) -> Result<(), String> {
     found.result()
 }
 
-fn offset_table(object: &DefaultDicomObject, facts: &Facts, out: &mut Out) {
+fn offset_table(object: &DicomFile, facts: &Facts, out: &mut Out) {
     let file = Subject::File(&facts.path);
     if let Some(reason) = &facts.gaps.pixel_data {
         out.skip(&OFFSET_TABLE, file, reason.clone());
@@ -518,7 +518,7 @@ fn references(document: &Facts, index: &SetIndex<'_>) -> Result<(), String> {
 /// "`what` is <own> in the KOS, but <theirs> in <image>", the Values of
 /// `tag` shown as `disclosure` allows.
 fn differing(
-    tag: dicom_core::Tag,
+    tag: wsi_dicom_core::Tag,
     what: &str,
     own: Option<&str>,
     theirs: Option<&str>,

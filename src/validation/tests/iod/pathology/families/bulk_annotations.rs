@@ -2,12 +2,8 @@
 
 use super::*;
 
-fn ol(tag: Tag, values: &[u32]) -> InMemElement {
-    DataElement::new(
-        tag,
-        VR::OL,
-        PrimitiveValue::U32(values.iter().copied().collect()),
-    )
+fn ol(tag: Tag, values: &[u32]) -> Element {
+    Element::new(tag, Vr::OL, PrimitiveValue::U32(values.to_vec()))
 }
 
 /// The fixture's Annotation Group made `graphic` Annotations of `points`.
@@ -16,10 +12,10 @@ fn shapes(
     points: &'static [f32],
     annotations: u32,
     indices: Option<&'static [u32]>,
-) -> impl FnOnce(&mut InMemDicomObject) {
+) -> impl FnOnce(&mut Dataset) {
     move |object| {
         first_item(object, tags::ANNOTATION_GROUP_SEQUENCE, |group| {
-            group.put(text(tags::GRAPHIC_TYPE, VR::CS, graphic));
+            group.put(text(tags::GRAPHIC_TYPE, Vr::CS, graphic));
             group.put(of(tags::POINT_COORDINATES_DATA, points));
             group.put(ul(tags::NUMBER_OF_ANNOTATIONS, &[annotations]));
             match indices {
@@ -35,22 +31,22 @@ fn shapes(
 }
 
 /// `edit` after making the coordinates 3D in a slide Frame of Reference.
-fn three_d(edit: impl FnOnce(&mut InMemDicomObject)) -> impl FnOnce(&mut InMemDicomObject) {
+fn three_d(edit: impl FnOnce(&mut Dataset)) -> impl FnOnce(&mut Dataset) {
     move |object| {
-        object.put(text(tags::ANNOTATION_COORDINATE_TYPE, VR::CS, "3D"));
+        object.put(text(tags::ANNOTATION_COORDINATE_TYPE, Vr::CS, "3D"));
         object.remove_element(tags::PIXEL_ORIGIN_INTERPRETATION);
         object.put(text(
             tags::FRAME_OF_REFERENCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.7.34",
         ));
         object.put(text(
             tags::POSITION_REFERENCE_INDICATOR,
-            VR::LO,
+            Vr::LO,
             "SLIDE_CORNER",
         ));
         first_item(object, tags::ANNOTATION_GROUP_SEQUENCE, |group| {
-            group.put(text(tags::ANNOTATION_APPLIES_TO_ALL_Z_PLANES, VR::CS, "NO"));
+            group.put(text(tags::ANNOTATION_APPLIES_TO_ALL_Z_PLANES, Vr::CS, "NO"));
         });
         edit(object);
     }
@@ -106,12 +102,12 @@ fn the_annotation_fixture_and_each_well_formed_shape_pass() {
 #[test]
 fn image_relative_coordinates_reference_one_image_or_frame() {
     assert_family_fails("annotations", BULK_ANNOTATIONS, "Pixel Origin Interpretation (0048,0301) is FRAME, but Referenced Image Sequence (0008,1140) does not specify a single Frame", |object| {
-        object.put(text(tags::PIXEL_ORIGIN_INTERPRETATION, VR::CS, "FRAME"));
+        object.put(text(tags::PIXEL_ORIGIN_INTERPRETATION, Vr::CS, "FRAME"));
     });
     assert_family_passes("annotations", BULK_ANNOTATIONS, |object| {
-        object.put(text(tags::PIXEL_ORIGIN_INTERPRETATION, VR::CS, "FRAME"));
+        object.put(text(tags::PIXEL_ORIGIN_INTERPRETATION, Vr::CS, "FRAME"));
         first_item(object, tags::REFERENCED_IMAGE_SEQUENCE, |image| {
-            image.put(text(tags::REFERENCED_FRAME_NUMBER, VR::IS, "1"));
+            image.put(text(tags::REFERENCED_FRAME_NUMBER, Vr::IS, "1"));
         });
     });
     assert_family_fails(
@@ -120,7 +116,7 @@ fn image_relative_coordinates_reference_one_image_or_frame() {
         "without a subset of Frames",
         |object| {
             first_item(object, tags::REFERENCED_IMAGE_SEQUENCE, |image| {
-                image.put(text(tags::REFERENCED_FRAME_NUMBER, VR::IS, "1"));
+                image.put(text(tags::REFERENCED_FRAME_NUMBER, Vr::IS, "1"));
             });
         },
     );
@@ -368,10 +364,7 @@ fn three_dimensional_outlines_are_coplanar_and_clockwise() {
 
 /// The fixture's Annotation Group with one Measurement of `values`, indexed
 /// by `indices`.
-fn measured(
-    values: &'static [f32],
-    indices: Option<&'static [u32]>,
-) -> impl FnOnce(&mut InMemDicomObject) {
+fn measured(values: &'static [f32], indices: Option<&'static [u32]>) -> impl FnOnce(&mut Dataset) {
     move |object| {
         first_item(object, tags::ANNOTATION_GROUP_SEQUENCE, |group| {
             let mut stored = item(vec![of(tags::FLOATING_POINT_VALUES, values)]);
@@ -403,7 +396,7 @@ fn measurement_values_follow_the_annotations_they_cover() {
     ];
     let polygons = || shapes("POLYGON", two_polygons, 2, Some(&[1, 7]));
     let with = |values, indices| {
-        move |object: &mut InMemDicomObject| {
+        move |object: &mut Dataset| {
             polygons()(object);
             measured(values, indices)(object);
         }
@@ -447,7 +440,7 @@ fn color_space_names_the_space_of_the_icc_profile() {
                 tags::ICC_PROFILE,
                 &crate::icc::synthetic_srgb_icc_profile().unwrap(),
             ));
-            object.put(text(tags::COLOR_SPACE, VR::CS, "DISPLAYP3"));
+            object.put(text(tags::COLOR_SPACE, Vr::CS, "DISPLAYP3"));
         },
     );
 }

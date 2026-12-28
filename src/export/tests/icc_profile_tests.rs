@@ -131,12 +131,12 @@ fn source_calibration_precedes_a_conflicting_embedded_jpeg_profile() {
             .unwrap();
     let source = &first.instances[0].path;
     let source_profile = synthetic_srgb_icc_profile_for_test();
-    let mut object = dicom_object::open_file(source).unwrap();
+    let mut object = wsi_dicom_core::open_file(source).unwrap();
     let mut optical_path_sequence = object.take(tags::OPTICAL_PATH_SEQUENCE).unwrap();
-    optical_path_sequence.items_mut().unwrap()[0].put(dicom_core::DataElement::new(
+    optical_path_sequence.items_mut().unwrap()[0].put(wsi_dicom_core::Element::new(
         tags::ICC_PROFILE,
-        VR::OB,
-        dicom_core::PrimitiveValue::from(source_profile.clone()),
+        Vr::OB,
+        wsi_dicom_core::PrimitiveValue::from(source_profile.clone()),
     ));
     object.put(optical_path_sequence);
     object.write_to_file(source).unwrap();
@@ -328,7 +328,7 @@ fn jpeg_with_icc_profile(jpeg: Vec<u8>, icc_profile: &[u8]) -> Vec<u8> {
 }
 
 fn dicom_instance_icc_profile(path: &std::path::Path) -> Vec<u8> {
-    let object = dicom_object::open_file(path).unwrap();
+    let object = wsi_dicom_core::open_file(path).unwrap();
     let optical_path = object
         .element(tags::OPTICAL_PATH_SEQUENCE)
         .unwrap()

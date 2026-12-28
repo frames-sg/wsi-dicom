@@ -1,9 +1,9 @@
 //! The MAC byte stream, pinned byte for byte against PS3.3 C.12.1.1.3.1.2.
 
-use dicom_core::value::PixelFragmentSequence;
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::PixelSequence;
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
 
 use super::{binary, code, sequence, stream_bytes, text, unsigned, EXPLICIT_LE, JPEG_BASELINE};
 
@@ -26,54 +26,54 @@ const DELIMITER: [u8; 4] = [0xFE, 0xFF, 0xDD, 0xE0];
 
 #[test]
 fn the_mac_byte_stream_follows_c_12_1_1_3_1_2() {
-    let data_set = InMemDicomObject::from_element_iter([
-        DataElement::new(Tag(0x0008, 0x0000), VR::UL, PrimitiveValue::from(0_u32)),
-        text(tags::SPECIFIC_CHARACTER_SET, VR::CS, "ISO_IR 100"),
-        text(tags::SOP_CLASS_UID, VR::UI, "1.2.3"),
-        text(tags::PATIENT_NAME, VR::PN, "Müller"),
-        text(tags::PATIENT_ID, VR::LO, "unsigned"),
+    let data_set = Dataset::from_element_iter([
+        Element::new(Tag(0x0008, 0x0000), Vr::UL, PrimitiveValue::from(0_u32)),
+        text(tags::SPECIFIC_CHARACTER_SET, Vr::CS, "ISO_IR 100"),
+        text(tags::SOP_CLASS_UID, Vr::UI, "1.2.3"),
+        text(tags::PATIENT_NAME, Vr::PN, "Müller"),
+        text(tags::PATIENT_ID, Vr::LO, "unsigned"),
         unsigned(tags::ROWS, 8),
         binary(tags::ICC_PROFILE, vec![1, 2]),
         sequence(tags::ACQUISITION_CONTEXT_SEQUENCE, Vec::new()),
         sequence(
             tags::SPECIMEN_DESCRIPTION_SEQUENCE,
             vec![
-                InMemDicomObject::from_element_iter([text(tags::SPECIMEN_IDENTIFIER, VR::LO, "A")]),
-                InMemDicomObject::new_empty(),
+                Dataset::from_element_iter([text(tags::SPECIMEN_IDENTIFIER, Vr::LO, "A")]),
+                Dataset::new(),
             ],
         ),
         sequence(
             tags::CONTENT_SEQUENCE,
-            vec![InMemDicomObject::from_element_iter([DataElement::new(
+            vec![Dataset::from_element_iter([Element::new(
                 Tag(0x0011, 0x1010),
-                VR::UN,
+                Vr::UN,
                 PrimitiveValue::from(vec![1_u8, 2]),
             )])],
         ),
-        DataElement::new(
+        Element::new(
             tags::PIXEL_DATA,
-            VR::OB,
-            PixelFragmentSequence::new(Vec::new(), vec![vec![1, 2], vec![3, 4, 5, 6]]),
+            Vr::OB,
+            PixelSequence::new(Vec::new(), vec![vec![1, 2], vec![3, 4, 5, 6]]),
         ),
     ]);
-    let signature = InMemDicomObject::from_element_iter([
+    let signature = Dataset::from_element_iter([
         unsigned(tags::MACID_NUMBER, 0),
-        text(tags::DIGITAL_SIGNATURE_UID, VR::UI, "1.2"),
+        text(tags::DIGITAL_SIGNATURE_UID, Vr::UI, "1.2"),
         text(
             tags::DIGITAL_SIGNATURE_DATE_TIME,
-            VR::DT,
+            Vr::DT,
             "20260101000000+0000",
         ),
-        text(tags::CERTIFICATE_TYPE, VR::CS, "X509_1993_SIG"),
+        text(tags::CERTIFICATE_TYPE, Vr::CS, "X509_1993_SIG"),
         binary(tags::CERTIFICATE_OF_SIGNER, vec![0x30, 0x00]),
         binary(tags::SIGNATURE, vec![9; 4]),
-        text(tags::CERTIFIED_TIMESTAMP_TYPE, VR::CS, "CMS_TSP"),
+        text(tags::CERTIFIED_TIMESTAMP_TYPE, Vr::CS, "CMS_TSP"),
         binary(tags::CERTIFIED_TIMESTAMP, vec![0x30, 0x00]),
         sequence(
             tags::DIGITAL_SIGNATURE_PURPOSE_CODE_SEQUENCE,
-            vec![InMemDicomObject::from_element_iter([text(
+            vec![Dataset::from_element_iter([text(
                 tags::CODE_VALUE,
-                VR::SH,
+                Vr::SH,
                 "1",
             )])],
         ),
@@ -143,10 +143,10 @@ fn the_mac_byte_stream_follows_c_12_1_1_3_1_2() {
 
 #[test]
 fn native_pixel_data_keeps_its_value_length() {
-    let data_set = InMemDicomObject::from_element_iter([
-        DataElement::new(
+    let data_set = Dataset::from_element_iter([
+        Element::new(
             tags::PIXEL_DATA,
-            VR::OB,
+            Vr::OB,
             PrimitiveValue::from(vec![7_u8; 4]),
         ),
         sequence(tags::SPECIMEN_TYPE_CODE_SEQUENCE, vec![code("1", "x")]),
@@ -155,7 +155,7 @@ fn native_pixel_data_keeps_its_value_length() {
     expected.extend([0, 0, 4, 0, 0, 0, 7, 7, 7, 7]);
     let stream = stream_bytes(
         &data_set,
-        &InMemDicomObject::new_empty(),
+        &Dataset::new(),
         EXPLICIT_LE,
         EXPLICIT_LE,
         &[tags::PIXEL_DATA],

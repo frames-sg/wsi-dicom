@@ -4,10 +4,10 @@
 
 use std::fmt::Display;
 
-use dicom_core::value::Value;
-use dicom_core::{PrimitiveValue, Tag};
-use dicom_dictionary_std::tags;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{Dataset, DicomFile};
+use wsi_dicom_core::{PrimitiveValue, Tag};
 
 use super::super::pixel_structure::{is_padded_length, NativeFrame};
 use super::fields::optional_u64 as integer;
@@ -23,7 +23,7 @@ use crate::validation::iod::{integer_value, items};
 /// every Icon Image, at the top level or in an Item such as a DICOMDIR's
 /// Directory Record (PS3.3 F.5).
 pub(super) fn validate_pixel_attributes_rule(
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     iod: &str,
     nested: &Nested<'_>,
 ) -> Result<(), String> {
@@ -65,7 +65,7 @@ pub(super) fn validate_pixel_attributes_rule(
 /// File-set check holds F.7; the Image Pixel Macro still binds its sample
 /// format (Table C.7-11c), Pixel Aspect Ratio (C.7.6.3.1.7), Palette Color
 /// Lookup Tables and Pixel Data.
-fn record_icon_image(icon: &InMemDicomObject, label: &dyn Display, violations: &mut Vec<String>) {
+fn record_icon_image(icon: &Dataset, label: &dyn Display, violations: &mut Vec<String>) {
     let allocated = integer(icon, tags::BITS_ALLOCATED);
     let stored = integer(icon, tags::BITS_STORED);
     if let Some(bits) = allocated.filter(|bits| *bits != 1 && bits % 8 != 0) {
@@ -100,7 +100,7 @@ fn record_icon_image(icon: &InMemDicomObject, label: &dyn Display, violations: &
 /// 16 bits in an Image IOD (C.7.6.3.1.5); a Segmentation's C.7.9 entries may
 /// be 8 or 16 bits, and so may the Image Pixel Module's.
 fn top_level_palette(
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     iod: &str,
     single_sample: bool,
     violations: &mut Vec<String>,
@@ -122,7 +122,7 @@ fn top_level_palette(
 }
 
 /// PS3.3 C.7.6.3.1.7: "Both integer values shall be greater than 0."
-fn pixel_aspect_ratio(item: &InMemDicomObject, violations: &mut Vec<String>) {
+fn pixel_aspect_ratio(item: &Dataset, violations: &mut Vec<String>) {
     let Some(values) = item
         .get(tags::PIXEL_ASPECT_RATIO)
         .and_then(|element| element.to_multi_int::<i64>().ok())
@@ -144,7 +144,7 @@ fn pixel_aspect_ratio(item: &InMemDicomObject, violations: &mut Vec<String>) {
 /// PS3.3 C.7.5.1.1.2: padding Values lie within the stored sample range,
 /// and the Value is at the minimum end of the range for MONOCHROME2 and
 /// PALETTE COLOR, at the maximum end for MONOCHROME1.
-fn pixel_padding(object: &DefaultDicomObject, violations: &mut Vec<String>) {
+fn pixel_padding(object: &DicomFile, violations: &mut Vec<String>) {
     let value = integer_value(object, tags::PIXEL_PADDING_VALUE);
     let limit = integer_value(object, tags::PIXEL_PADDING_RANGE_LIMIT);
     if value.is_none() && limit.is_none() {
@@ -182,7 +182,7 @@ fn pixel_padding(object: &DefaultDicomObject, violations: &mut Vec<String>) {
 }
 
 /// Smallest and largest stored sample Values (PS3.5 8.1.1).
-fn stored_range(item: &InMemDicomObject) -> Option<(i64, i64)> {
+fn stored_range(item: &Dataset) -> Option<(i64, i64)> {
     let stored = integer(item, tags::BITS_STORED).filter(|bits| (1..=32).contains(bits))?;
     Some(match integer(item, tags::PIXEL_REPRESENTATION)? {
         0 => (0, (1i64 << stored) - 1),
@@ -192,7 +192,7 @@ fn stored_range(item: &InMemDicomObject) -> Option<(i64, i64)> {
 
 /// PS3.3 C.7.6.1.1.6 restrictions on the Image Pixel Macro of an Icon
 /// Image, with the C.7-11c sample format and PS3.5 8.1.1 Native length.
-fn icon_image(icon: &InMemDicomObject, label: &dyn Display, violations: &mut Vec<String>) {
+fn icon_image(icon: &Dataset, label: &dyn Display, violations: &mut Vec<String>) {
     const CITATION: &str = concat!("PS3.3 ", dicom_edition!(), " C.7.6.1.1.6");
     let samples = integer(icon, tags::SAMPLES_PER_PIXEL);
     if samples.is_some_and(|samples| samples != 1) {
@@ -263,7 +263,7 @@ fn icon_image(icon: &InMemDicomObject, label: &dyn Display, violations: &mut Vec
 }
 
 /// The Icon Image's own Pixel Data: one Frame, Native or Encapsulated.
-fn icon_pixel_data(icon: &InMemDicomObject, label: &dyn Display, violations: &mut Vec<String>) {
+fn icon_pixel_data(icon: &Dataset, label: &dyn Display, violations: &mut Vec<String>) {
     let Some(element) = icon.get(tags::PIXEL_DATA) else {
         return;
     };
@@ -311,7 +311,7 @@ fn icon_pixel_data(icon: &InMemDicomObject, label: &dyn Display, violations: &mu
 /// (C.7.6.3.1.6) or segmented (C.7.9.2). `entry_bits` is the third Value the
 /// enclosing Module requires, if it narrows "8 or 16".
 fn palette_lookup_tables(
-    item: &InMemDicomObject,
+    item: &Dataset,
     label: &dyn Display,
     entry_bits: Option<u16>,
     violations: &mut Vec<String>,
@@ -520,7 +520,7 @@ fn expanded_entries(bytes: &[u8]) -> Result<u64, String> {
 /// A descriptor's three Values as unsigned 16-bit words: the first and
 /// third are unsigned whether the VR is US or SS (PS3.5 A.4), and equality
 /// of the second is the same on the encoded words.
-fn descriptor_values(item: &InMemDicomObject, tag: Tag) -> Option<[u16; 3]> {
+fn descriptor_values(item: &Dataset, tag: Tag) -> Option<[u16; 3]> {
     let words: Vec<u16> = match item.get(tag)?.value() {
         Value::Primitive(PrimitiveValue::U16(values)) => values.to_vec(),
         Value::Primitive(PrimitiveValue::I16(values)) => {
@@ -537,14 +537,14 @@ fn descriptor_values(item: &InMemDicomObject, tag: Tag) -> Option<[u16; 3]> {
     words.try_into().ok()
 }
 
-fn binary(item: &InMemDicomObject, tag: Tag) -> Option<Vec<u8>> {
+fn binary(item: &Dataset, tag: Tag) -> Option<Vec<u8>> {
     item.get(tag)?
         .to_bytes()
         .ok()
         .map(std::borrow::Cow::into_owned)
 }
 
-fn text(item: &InMemDicomObject, tag: Tag) -> Option<String> {
+fn text(item: &Dataset, tag: Tag) -> Option<String> {
     let value = item.get(tag)?.to_str().ok()?;
     let value = value.trim_matches([' ', '\0']);
     (!value.is_empty()).then(|| value.to_string())

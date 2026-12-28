@@ -98,8 +98,8 @@ fn breaking_a_statement_of_each_document_rule_fails_it_in_each_document_iod() {
         // leading zeros.
         let path = write(&dir, "context", document(sop_class), |object| {
             first_item(object, tags::CONCEPT_NAME_CODE_SEQUENCE, |title| {
-                title.put(text(tags::CONTEXT_IDENTIFIER, VR::CS, "07009"));
-                title.put(text(tags::MAPPING_RESOURCE, VR::CS, "DCMR"));
+                title.put(text(tags::CONTEXT_IDENTIFIER, Vr::CS, "07009"));
+                title.put(text(tags::MAPPING_RESOURCE, Vr::CS, "DCMR"));
             });
         });
         assert_check(
@@ -115,7 +115,7 @@ fn breaking_a_statement_of_each_document_rule_fails_it_in_each_document_iod() {
         // PS3.5 9: one UID names one entity, so a Series Instance UID is
         // not also the Study Instance UID.
         let path = write(&dir, "uid-roles", document(sop_class), |object| {
-            object.put(text(tags::SERIES_INSTANCE_UID, VR::UI, STUDY));
+            object.put(text(tags::SERIES_INSTANCE_UID, Vr::UI, STUDY));
         });
         assert_check(
             &check_of(
@@ -133,7 +133,7 @@ fn breaking_a_statement_of_each_document_rule_fails_it_in_each_document_iod() {
         std::fs::create_dir(&copies).unwrap();
         write(&copies, "first", document(sop_class), |_| {});
         write(&copies, "second", document(sop_class), |object| {
-            object.put(text(tags::CONTENT_TIME, VR::TM, "130000"));
+            object.put(text(tags::CONTENT_TIME, Vr::TM, "130000"));
         });
         assert_check(
             &check_of(
@@ -176,9 +176,9 @@ fn a_reference_to_frame_zero_fails_the_relations_rule_in_a_key_object_selection(
                 .items()
                 .unwrap()
                 .to_vec();
-            references[0].put(DataElement::new(
+            references[0].put(Element::new(
                 tags::REFERENCED_FRAME_NUMBER,
-                VR::IS,
+                Vr::IS,
                 PrimitiveValue::from("0"),
             ));
             image.put(sq(tags::REFERENCED_SOP_SEQUENCE, references));

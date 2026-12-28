@@ -3,8 +3,8 @@
 //! Each Content Item is matched to the first Template row with its Value Type
 //! and Concept Name; rows of an INCLUDE row's Template are gated by that row.
 
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
 
 use super::codes::{self, Coded};
 use super::deidentification::{
@@ -64,7 +64,7 @@ fn expand(
 
 /// Whether the Content Item `object` has the Value Type and Concept Name
 /// `row` constrains.
-pub(super) fn row_admits(row: &TemplateRow, object: &InMemDicomObject) -> bool {
+pub(super) fn row_admits(row: &TemplateRow, object: &Dataset) -> bool {
     Item::of(object).matches(row)
 }
 
@@ -76,13 +76,13 @@ pub(super) fn row_concept_text(row: &TemplateRow) -> String {
 
 /// The Value Type and Concept Name of one Content Item.
 struct Item<'a> {
-    object: &'a InMemDicomObject,
+    object: &'a Dataset,
     value_type: Option<String>,
     concept: Option<Coded>,
 }
 
 impl<'a> Item<'a> {
-    fn of(object: &'a InMemDicomObject) -> Self {
+    fn of(object: &'a Dataset) -> Self {
         Self {
             object,
             value_type: string_value(object, tags::VALUE_TYPE, 1),
@@ -128,7 +128,7 @@ impl<'a> Item<'a> {
 /// The PS3.15 Annex E Options the De-identification Method Code Sequence
 /// (0012,0064) of `object` declares, when Clean Structured Content is among
 /// them: its Content Items are then cleaned by Table E.3.4-1 (PS3.15 E.3.4).
-fn cleaned_options(object: &InMemDicomObject) -> Option<Vec<ConfidentialityOption>> {
+fn cleaned_options(object: &Dataset) -> Option<Vec<ConfidentialityOption>> {
     let options: Vec<ConfidentialityOption> =
         sequence_items(object, tags::DEIDENTIFICATION_METHOD_CODE_SEQUENCE)
             .iter()
@@ -184,7 +184,7 @@ struct Matching<'a> {
 }
 
 impl<'a> Matching<'a> {
-    fn new(root: &'static Template, objects: &'a [InMemDicomObject]) -> Self {
+    fn new(root: &'static Template, objects: &'a [Dataset]) -> Self {
         let mut rows = Vec::new();
         expand(root, None, 0, &mut rows);
         let items: Vec<Item<'a>> = objects.iter().map(Item::of).collect();
@@ -354,8 +354,8 @@ pub(super) fn check_items(
     label: &str,
     strength: Strength,
     id: u32,
-    objects: &[InMemDicomObject],
-    object: &InMemDicomObject,
+    objects: &[Dataset],
+    object: &Dataset,
     nesting: Nesting,
 ) {
     let Some(root) = find(id) else {

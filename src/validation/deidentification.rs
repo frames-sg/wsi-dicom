@@ -14,11 +14,11 @@ mod set;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use dicom_core::value::Value;
-use dicom_core::PrimitiveValue;
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Element;
+use wsi_dicom_core::PrimitiveValue;
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::disclosure::{shown, shown_or};
 use super::iod::deidentification::{ConfidentialityOption, BASIC_PROFILE};
@@ -60,7 +60,7 @@ pub(super) struct Declaration {
 }
 
 impl Declaration {
-    pub(super) fn of(object: &InMemDicomObject) -> Self {
+    pub(super) fn of(object: &Dataset) -> Self {
         let mut declaration = Self {
             identity_removed: string_value(object, tags::PATIENT_IDENTITY_REMOVED, 1),
             described: string_value(object, tags::DEIDENTIFICATION_METHOD, 1).is_some(),
@@ -110,7 +110,7 @@ impl Declaration {
 
 /// A coded entry as its message names it, by the identifier whichever of
 /// Code Value, Long Code Value and URN Code Value carries (`code_identifier`).
-fn describe(item: &InMemDicomObject) -> String {
+fn describe(item: &Dataset) -> String {
     let field = |tag| string_value(item, tag, 1).unwrap_or_default();
     format!(
         "({}, {}, \"{}\")",
@@ -134,7 +134,7 @@ pub(super) struct Findings {
 /// an A.35 KOS or SR document.
 pub(in crate::validation) fn run_deidentification_check(
     label: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
 ) -> ValidationCheck {
     let declaration = Declaration::of(object);
     let mut findings = Findings::default();
@@ -250,11 +250,7 @@ fn check_declaration(declaration: &Declaration, findings: &mut Findings) {
 
 /// The Attributes the Basic Profile and each declared Option add (E.2,
 /// E.3.1, E.3.2, E.3.6).
-fn check_option_attributes(
-    object: &InMemDicomObject,
-    declaration: &Declaration,
-    findings: &mut Findings,
-) {
+fn check_option_attributes(object: &Dataset, declaration: &Declaration, findings: &mut Findings) {
     use ConfidentialityOption::{
         RetainLongitudinalTemporalInformationFullDates as FullDates,
         RetainLongitudinalTemporalInformationModifiedDates as ModifiedDates,
@@ -318,11 +314,7 @@ fn check_option_attributes(
 /// or Double Float Pixel Data. For an object with none of them (a KOS or
 /// SR document, Bulk Annotations) an advisory says the Options' Attributes
 /// do not apply, never a failure.
-fn check_pixel_options(
-    object: &InMemDicomObject,
-    declaration: &Declaration,
-    findings: &mut Findings,
-) {
+fn check_pixel_options(object: &Dataset, declaration: &Declaration, findings: &mut Findings) {
     let options = [
         (
             ConfidentialityOption::CleanPixelData,
@@ -360,8 +352,8 @@ fn check_pixel_options(
 }
 
 fn require_value(
-    object: &InMemDicomObject,
-    (tag, name): (dicom_core::Tag, &str),
+    object: &Dataset,
+    (tag, name): (wsi_dicom_core::Tag, &str),
     required: &str,
     clause: &str,
     findings: &mut Findings,
@@ -380,11 +372,7 @@ fn require_value(
 /// PS3.15 E.2 Note: unless the Clean Pixel Data Option is specified, the
 /// Profile does not address information in the pixels, and a LABEL or
 /// OVERVIEW image shows the slide label (PS3.3 C.8.12.4.1.1).
-fn check_label_pixels(
-    object: &InMemDicomObject,
-    declaration: &Declaration,
-    findings: &mut Findings,
-) {
+fn check_label_pixels(object: &Dataset, declaration: &Declaration, findings: &mut Findings) {
     if declaration.has(ConfidentialityOption::CleanPixelData) {
         return;
     }
@@ -400,7 +388,7 @@ fn check_label_pixels(
 
 /// The Value is absent in effect: zero length, or padding alone (PS3.5
 /// 6.2), or a Sequence without Items.
-pub(super) fn is_empty(element: &InMemElement) -> bool {
+pub(super) fn is_empty(element: &Element) -> bool {
     let blank = |text: &str| text.trim_matches([' ', '\0']).is_empty();
     match element.value() {
         Value::Sequence(sequence) => sequence.items().is_empty(),

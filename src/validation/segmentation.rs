@@ -8,10 +8,10 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use dicom_core::value::Value;
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
 use flate2::{Decompress, FlushDecompress, Status};
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::image_semantics::{
     color_space, integer, multiplicity, palette, patient_planes, string, strings, Findings,
@@ -26,13 +26,13 @@ use super::ValidationCheck;
 /// stand-ins.
 pub(super) fn run_segmentation_check(
     path: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     held: Option<usize>,
 ) -> Option<ValidationCheck> {
     if Iod::of(object) != Some(Iod::Segmentation) {
         return None;
     }
-    let root: &InMemDicomObject = object;
+    let root: &Dataset = object;
     let mut findings = Findings::default();
     let groups = FunctionalGroups::of(root);
     let kind = string(root, tags::SEGMENTATION_TYPE);
@@ -70,7 +70,7 @@ pub(super) fn run_segmentation_check(
 }
 
 /// Table C.8.20-2: Image Type is DERIVED\PRIMARY and no other Values.
-fn image_type(root: &InMemDicomObject, findings: &mut Findings) {
+fn image_type(root: &Dataset, findings: &mut Findings) {
     if let Some(values) = strings(root, tags::IMAGE_TYPE).filter(|values| values.len() > 2) {
         findings.push(|| format!(
             "Image Type (0008,0008) has {} Values {values:?}; Value 1 is DERIVED, Value 2 PRIMARY, and no other Values shall be present ({CITATION} Table C.8.20-2)",
@@ -79,7 +79,7 @@ fn image_type(root: &InMemDicomObject, findings: &mut Findings) {
     }
 }
 
-fn conceptual_volume_indices(root: &InMemDicomObject, findings: &mut Findings) {
+fn conceptual_volume_indices(root: &Dataset, findings: &mut Findings) {
     let derivations = items(root, tags::SEGMENT_SEQUENCE)
         .iter()
         .flat_map(|segment| items(segment, tags::CONCEPTUAL_VOLUME_IDENTIFICATION_SEQUENCE))
@@ -101,11 +101,7 @@ fn conceptual_volume_indices(root: &InMemDicomObject, findings: &mut Findings) {
 /// C.8.20.2.4 and Table C.8.20-4: Segment Numbers are unique, and for
 /// BINARY and FRACTIONAL Segmentations they are 1 to the number of Segments
 /// (in any Item order).
-fn segment_numbers(
-    root: &InMemDicomObject,
-    kind: Option<&str>,
-    findings: &mut Findings,
-) -> BTreeSet<i64> {
+fn segment_numbers(root: &Dataset, kind: Option<&str>, findings: &mut Findings) -> BTreeSet<i64> {
     let mut numbers = BTreeSet::new();
     for segment in items(root, tags::SEGMENT_SEQUENCE) {
         let Some(number) = integer(segment, tags::SEGMENT_NUMBER) else {
@@ -159,11 +155,7 @@ fn referenced_segments(
 /// Frame (positions of TILED_FULL Frames follow from the Total Pixel Matrix);
 /// without one, each Frame is derived from a referenced image by the
 /// Derivation Image Functional Group.
-fn coordinate_system(
-    root: &InMemDicomObject,
-    groups: &FunctionalGroups<'_>,
-    findings: &mut Findings,
-) {
+fn coordinate_system(root: &Dataset, groups: &FunctionalGroups<'_>, findings: &mut Findings) {
     let tiled_full =
         string(root, tags::DIMENSION_ORGANIZATION_TYPE).as_deref() == Some("TILED_FULL");
     // The Frames that lack what locates or derives them.
@@ -207,7 +199,7 @@ fn coordinate_system(
 /// C.8.20.2.1: BINARY pixels are packed 8 to a byte, the Frames concatenated
 /// without padding between them (PS3.5 8.1.1), so a Native Pixel Data Value
 /// holds the bits of every Frame padded once to an even length.
-fn packing(object: &DefaultDicomObject, findings: &mut Findings) {
+fn packing(object: &DicomFile, findings: &mut Findings) {
     if super::image_semantics::encapsulated(object) {
         return;
     }
@@ -245,7 +237,7 @@ fn packing(object: &DefaultDicomObject, findings: &mut Findings) {
 /// C.8.20.2.3.3: every LABELMAP value is a Segment Number of an Item of
 /// Segment Sequence.
 fn pixel_values(
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     kind: Option<&str>,
     numbers: &BTreeSet<i64>,
     max_frame_bytes: usize,
@@ -318,7 +310,7 @@ impl Tally {
 /// or JPEG 2000 coded. Any other encoding, or a Frame beyond
 /// `max_frame_bytes`, is the reason it cannot.
 fn scan_samples(
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     max_frame_bytes: usize,
     mut visit: impl FnMut(u16),
 ) -> Result<(), String> {
@@ -373,7 +365,7 @@ struct Geometry {
 }
 
 impl Geometry {
-    fn of(object: &DefaultDicomObject, max_frame_bytes: usize) -> Result<Self, String> {
+    fn of(object: &DicomFile, max_frame_bytes: usize) -> Result<Self, String> {
         let dimension = |tag, name: &str| {
             integer(object, tag)
                 .and_then(|value| usize::try_from(value).ok())

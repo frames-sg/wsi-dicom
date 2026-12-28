@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use dicom_core::DataElement;
+use wsi_dicom_core::Element;
 use wsi_rs::{PixelRect, TileEntry, TileRequest, WsiError};
 
 use super::super::lossless_j2k_plan::native_tile_is_frame;
@@ -161,7 +161,7 @@ fn export_for_test(
 }
 
 fn pixel_data_fragments(path: &std::path::Path) -> Vec<Vec<u8>> {
-    let object = dicom_object::open_file(path).unwrap();
+    let object = wsi_dicom_core::open_file(path).unwrap();
     object
         .element(tags::PIXEL_DATA)
         .unwrap()
@@ -402,7 +402,7 @@ fn native_lossy_j2k_tiles_reencode_to_lossless_htj2k() {
         lossy_compression_method(path).as_deref(),
         Some("ISO_15444_1")
     );
-    let output = dicom_object::open_file(path).unwrap();
+    let output = wsi_dicom_core::open_file(path).unwrap();
     let frame = &output
         .element(tags::PIXEL_DATA)
         .unwrap()
@@ -442,10 +442,10 @@ fn monochrome1_dicom_source_frames_are_decoded_not_relabelled() {
     assert_eq!(copied.metrics.routes.jpeg_passthrough_frames, 2);
 
     // The same frames labelled MONOCHROME1, in a directory of their own.
-    let mut object = dicom_object::open_file(&monochrome2).unwrap();
-    object.put(DataElement::new(
+    let mut object = wsi_dicom_core::open_file(&monochrome2).unwrap();
+    object.put(Element::new(
         tags::PHOTOMETRIC_INTERPRETATION,
-        VR::CS,
+        Vr::CS,
         "MONOCHROME1",
     ));
     std::fs::create_dir(tmp.path().join("monochrome1")).unwrap();
@@ -576,7 +576,7 @@ fn raw_tile_reads_refused_for_stored_bytes_memory_or_size_take_the_decode_route(
 }
 
 fn lossy_compression_method(path: &std::path::Path) -> Option<String> {
-    dicom_object::open_file(path)
+    wsi_dicom_core::open_file(path)
         .unwrap()
         .element(tags::LOSSY_IMAGE_COMPRESSION_METHOD)
         .ok()
@@ -624,7 +624,7 @@ fn padded_tiff_edge_tiles_are_copied_whole_into_edge_frames() {
     );
     assert_eq!(report.metrics.routes.j2k_passthrough_frames, 2);
     assert_eq!(report.metrics.routes.compressed_source_reencoded_frames, 0);
-    let fragments = dicom_object::open_file(&report.instances[0].path)
+    let fragments = wsi_dicom_core::open_file(&report.instances[0].path)
         .unwrap()
         .element(tags::PIXEL_DATA)
         .unwrap()
@@ -709,7 +709,7 @@ fn undersized_tiff_jpeg_tiles_are_reencoded_under_the_policy_with_their_history(
         );
         // Measured from the location: the TIFF's declared 32x32 stored tile
         // against the stored bytes.
-        let ratio = dicom_object::open_file(instance)
+        let ratio = wsi_dicom_core::open_file(instance)
             .unwrap()
             .element(tags::LOSSY_IMAGE_COMPRESSION_RATIO)
             .unwrap()

@@ -5,8 +5,8 @@
 
 use std::collections::BTreeSet;
 
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::facts::{
     describe_code, differing_z_offsets, distinct_values, pyramid_layers, text, volume_layers,
@@ -249,8 +249,8 @@ const JPEG_XL: &[&str] = &[
     uids::JPEGXL,
 ];
 
-pub(super) fn file_checks(object: &DefaultDicomObject, facts: &Facts, out: &mut Out) {
-    let root: &InMemDicomObject = object;
+pub(super) fn file_checks(object: &DicomFile, facts: &Facts, out: &mut Out) {
+    let root: &Dataset = object;
     let file = Subject::File(&facts.path);
     match facts.kind {
         Kind::Annotation => {
@@ -381,7 +381,7 @@ pub(super) fn set_checks(index: &SetIndex<'_>, facts: &[Facts], out: &mut Out) {
     }
 }
 
-fn annotation_coordinate_type(root: &InMemDicomObject) -> Result<(), String> {
+fn annotation_coordinate_type(root: &Dataset) -> Result<(), String> {
     match text(root, tags::ANNOTATION_COORDINATE_TYPE).as_deref() {
         Some("2D") => Ok(()),
         Some(other) => Err(format!(
@@ -391,7 +391,7 @@ fn annotation_coordinate_type(root: &InMemDicomObject) -> Result<(), String> {
     }
 }
 
-fn dimension_organization(root: &InMemDicomObject) -> Result<(), String> {
+fn dimension_organization(root: &Dataset) -> Result<(), String> {
     match text(root, tags::DIMENSION_ORGANIZATION_TYPE).as_deref() {
         None | Some("TILED_FULL") => Ok(()),
         Some(other) => Err(format!(
@@ -400,7 +400,7 @@ fn dimension_organization(root: &InMemDicomObject) -> Result<(), String> {
     }
 }
 
-fn focal_planes(root: &InMemDicomObject) -> Result<(), String> {
+fn focal_planes(root: &Dataset) -> Result<(), String> {
     match integer_value(root, tags::TOTAL_PIXEL_MATRIX_FOCAL_PLANES) {
         Some(1) => Ok(()),
         Some(other) => Err(format!(
@@ -464,13 +464,13 @@ fn primary_anatomic_structure(specimens: &[Specimen<'_>]) -> Result<(), String> 
 
 /// Brightfield is (111744, DCM) and transmitted light (111741, DCM), PS3.16
 /// CID 8123.
-fn brightfield(path: &InMemDicomObject) -> bool {
+fn brightfield(path: &Dataset) -> bool {
     items(path, tags::ILLUMINATION_TYPE_CODE_SEQUENCE)
         .iter()
         .any(|code| is_code(code, "DCM", "111744") || is_code(code, "DCM", "111741"))
 }
 
-fn true_color_brightfield(root: &InMemDicomObject, facts: &Facts) -> Result<(), String> {
+fn true_color_brightfield(root: &Dataset, facts: &Facts) -> Result<(), String> {
     let mut found = Violations::default();
     let samples = integer_value(root, tags::SAMPLES_PER_PIXEL);
     if samples != Some(3) {
@@ -504,7 +504,7 @@ fn true_color_brightfield(root: &InMemDicomObject, facts: &Facts) -> Result<(), 
     found.result()
 }
 
-fn tiled_full(root: &InMemDicomObject) -> Result<(), String> {
+fn tiled_full(root: &Dataset) -> Result<(), String> {
     let mut found = Violations::default();
     match text(root, tags::DIMENSION_ORGANIZATION_TYPE).as_deref() {
         Some("TILED_FULL") => {}
@@ -527,7 +527,7 @@ fn tiled_full(root: &InMemDicomObject) -> Result<(), String> {
     found.result()
 }
 
-pub(super) fn has_bytes(item: &InMemDicomObject, tag: dicom_core::Tag) -> bool {
+pub(super) fn has_bytes(item: &Dataset, tag: wsi_dicom_core::Tag) -> bool {
     item.get(tag).is_some_and(|element| {
         element
             .value()
@@ -536,7 +536,7 @@ pub(super) fn has_bytes(item: &InMemDicomObject, tag: dicom_core::Tag) -> bool {
     })
 }
 
-fn icc_single_optical_path(root: &InMemDicomObject) -> Result<(), String> {
+fn icc_single_optical_path(root: &Dataset) -> Result<(), String> {
     let paths = items(root, tags::OPTICAL_PATH_SEQUENCE);
     match paths {
         [path] if has_bytes(path, tags::ICC_PROFILE) => Ok(()),
@@ -606,7 +606,7 @@ fn specimen_type_sct(specimens: &[Specimen<'_>]) -> Option<Result<(), String>> {
 fn one_series_per_scan(index: &SetIndex<'_>, position: usize) -> Result<(), String> {
     let series = &index.series[position];
     let mut found = Violations::default();
-    let mut mixed = |(tag, what): (dicom_core::Tag, &str), values: &BTreeSet<&str>| {
+    let mut mixed = |(tag, what): (wsi_dicom_core::Tag, &str), values: &BTreeSet<&str>| {
         if values.len() > 1 {
             found.push(|| format!(
                 "the Series mixes {} values of {what} ({}), so it holds more than one slide or scan",

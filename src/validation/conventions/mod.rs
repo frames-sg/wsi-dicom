@@ -16,9 +16,9 @@ mod wg26;
 
 use std::path::{Path, PathBuf};
 
-use dicom_dictionary_std::tags;
-use dicom_object::DefaultDicomObject;
 use serde::{Deserialize, Serialize};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::DicomFile;
 
 use super::ValidationStatus;
 use crate::validation::disclosure::{difference, shown};
@@ -302,7 +302,7 @@ impl ConventionRun {
 
     /// The file results of the PS3.10 file `object`, and the facts the set
     /// results need.
-    pub(in crate::validation) fn observe(&mut self, path: &Path, object: &DefaultDicomObject) {
+    pub(in crate::validation) fn observe(&mut self, path: &Path, object: &DicomFile) {
         self.observe_with(path, object, Gaps::default());
     }
 
@@ -310,7 +310,7 @@ impl ConventionRun {
     pub(in crate::validation) fn observe_with(
         &mut self,
         path: &Path,
-        object: &DefaultDicomObject,
+        object: &DicomFile,
         gaps: Gaps,
     ) {
         if self.out.report.profiles.is_empty() {
@@ -512,7 +512,7 @@ impl Violations {
 
 /// `difference` of two Values of `tag` that may be absent: where they first
 /// differ, when both are present and messages withhold them.
-fn difference_of(tag: dicom_core::Tag, left: Option<&str>, right: Option<&str>) -> String {
+fn difference_of(tag: wsi_dicom_core::Tag, left: Option<&str>, right: Option<&str>) -> String {
     left.zip(right)
         .map(|(left, right)| difference(tag, left, right).to_string())
         .unwrap_or_default()

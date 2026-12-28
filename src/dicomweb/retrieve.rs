@@ -5,9 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Tag;
 
 use super::client::{Exchange, Request, BULKDATA_ACCEPT};
 use super::media::{reported_or_absent, JSON, XML, XML_ACCEPT};
@@ -29,12 +29,12 @@ const MAX_BULK_FETCHES: usize = 8;
 pub(super) struct Metadata {
     pub(super) url: Url,
     pub(super) bytes: Vec<u8>,
-    pub(super) objects: Vec<InMemDicomObject>,
+    pub(super) objects: Vec<Dataset>,
 }
 
 impl Metadata {
     /// The Data Set of SOP Instance `uid`.
-    pub(super) fn object(&self, uid: &str) -> Option<&InMemDicomObject> {
+    pub(super) fn object(&self, uid: &str) -> Option<&Dataset> {
         find_by(&self.objects, tags::SOP_INSTANCE_UID, uid)
     }
 
@@ -61,7 +61,7 @@ impl Metadata {
         &self,
         uid: &str,
         fetched: &BTreeMap<String, Vec<u8>>,
-    ) -> Option<InMemDicomObject> {
+    ) -> Option<Dataset> {
         read_json_data_sets(&self.bytes, fetched)
             .ok()?
             .0
@@ -362,7 +362,7 @@ fn instance_json(
     verdict: &mut Verdict,
     exchange: &Exchange,
     uid: &str,
-    expected: Option<&InMemDicomObject>,
+    expected: Option<&Dataset>,
 ) {
     if !expect_status(verdict, exchange, &[200], "10.4.3.1") {
         return;

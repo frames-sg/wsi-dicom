@@ -1,12 +1,12 @@
 //! The rule over objects signed in-process: every MAC Algorithm, tampering,
 //! MAC Parameters references, certificates and Pixel Data encodings.
 
-use dicom_core::value::{PixelFragmentSequence, Value};
-use dicom_core::{DataElement, PrimitiveValue, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
 use rsa::traits::PublicKeyParts;
 use rsa::{BigUint, RsaPublicKey};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::{Element, PrimitiveValue, Vr};
+use wsi_dicom_core::{PixelSequence, Value};
 use x509_cert::spki::{AlgorithmIdentifierOwned, ObjectIdentifier, SubjectPublicKeyInfoOwned};
 
 use super::super::keys::signature_value;
@@ -18,7 +18,7 @@ use super::{
 use crate::validation::ValidationStatus;
 
 /// The test image signed over all its Data Elements.
-fn signed_image() -> InMemDicomObject {
+fn signed_image() -> Dataset {
     let mut data_set = image();
     let tags = signable_tags(&data_set);
     sign(&mut data_set, JPEG_BASELINE, &tags);
@@ -67,11 +67,11 @@ fn every_mac_algorithm_of_table_c_12_1_1_3_1_2_1_verifies() {
 fn a_changed_signed_data_element_fails() {
     let changes: [(&str, Edit); 4] = [
         ("Patient Name", |data_set| {
-            data_set.put(text(tags::PATIENT_NAME, VR::PN, "Muller^Anna"));
+            data_set.put(text(tags::PATIENT_NAME, Vr::PN, "Muller^Anna"));
         }),
         ("an Item of a signed Sequence", |data_set| {
             edit_first(data_set, tags::SPECIMEN_DESCRIPTION_SEQUENCE, |item| {
-                item.put(text(tags::SPECIMEN_IDENTIFIER, VR::LO, "SPECIMEN-2"));
+                item.put(text(tags::SPECIMEN_IDENTIFIER, Vr::LO, "SPECIMEN-2"));
             });
         }),
         ("a Pixel Data Fragment", |data_set| {
@@ -81,10 +81,10 @@ fn a_changed_signed_data_element_fails() {
             };
             let (offsets, mut fragments) = pixels.into_parts();
             fragments[1][0] ^= 1;
-            data_set.put(DataElement::new(
+            data_set.put(Element::new(
                 tags::PIXEL_DATA,
-                VR::OB,
-                PixelFragmentSequence::new(offsets, fragments),
+                Vr::OB,
+                PixelSequence::new(offsets, fragments),
             ));
         }),
         (
@@ -93,7 +93,7 @@ fn a_changed_signed_data_element_fails() {
                 edit_first(data_set, tags::DIGITAL_SIGNATURES_SEQUENCE, |item| {
                     item.put(text(
                         tags::DIGITAL_SIGNATURE_DATE_TIME,
-                        VR::DT,
+                        Vr::DT,
                         "20260102000000+0000",
                     ));
                 });
@@ -133,12 +133,12 @@ fn unsigned_data_elements_and_excluded_attributes_may_change() {
         JPEG_BASELINE,
         &[tags::SOP_INSTANCE_UID, tags::PIXEL_DATA],
     );
-    data_set.put(text(tags::PATIENT_NAME, VR::PN, "Other^Name"));
+    data_set.put(text(tags::PATIENT_NAME, Vr::PN, "Other^Name"));
     edit_first(&mut data_set, tags::DIGITAL_SIGNATURES_SEQUENCE, |item| {
-        item.put(text(tags::CERTIFIED_TIMESTAMP_TYPE, VR::CS, "CMS_TSP"));
+        item.put(text(tags::CERTIFIED_TIMESTAMP_TYPE, Vr::CS, "CMS_TSP"));
     });
     edit_first(&mut data_set, tags::MAC_PARAMETERS_SEQUENCE, |item| {
-        item.put(text(tags::PATIENT_ID, VR::LO, "outside the MAC"));
+        item.put(text(tags::PATIENT_ID, Vr::LO, "outside the MAC"));
     });
     // Certified Timestamp Type without a Certified Timestamp is unread.
     assert_verified(
@@ -200,25 +200,25 @@ fn mac_parameters_the_rule_cannot_recompute_fail() {
     let cases: [(Edit, &str); 4] = [
         (
             |item| {
-                item.put(text(tags::MAC_ALGORITHM, VR::CS, "BLAKE3"));
+                item.put(text(tags::MAC_ALGORITHM, Vr::CS, "BLAKE3"));
             },
             "MAC Algorithm (0400,0015) is \"BLAKE3\", not a Defined Term of PS3.3 2026e Table C.12.1.1.3.1.2-1, so its MAC cannot be computed",
         ),
         (
             |item| {
-                item.put(text(tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID, VR::UI, "1.2.840.10008.1.2"));
+                item.put(text(tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID, Vr::UI, "1.2.840.10008.1.2"));
             },
             "MAC Calculation Transfer Syntax UID (0400,0010) 1.2.840.10008.1.2 is an Implicit VR Transfer Syntax; a MAC is encoded in an Explicit VR Little Endian Transfer Syntax, so this one is not recomputed (PS3.3 2026e C.12.1.1.3.1.2 and Table C.12-6)",
         ),
         (
             |item| {
-                item.put(text(tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID, VR::UI, "1.2.840.10008.1.2.2"));
+                item.put(text(tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID, Vr::UI, "1.2.840.10008.1.2.2"));
             },
             "1.2.840.10008.1.2.2 is a Big Endian Transfer Syntax",
         ),
         (
             |item| {
-                item.put(text(tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID, VR::UI, "1.2.826.0.1.3680043.10.999.1"));
+                item.put(text(tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID, Vr::UI, "1.2.826.0.1.3680043.10.999.1"));
             },
             "1.2.826.0.1.3680043.10.999.1 is not a Transfer Syntax whose Data Set encoding PS3.5 Annex A defines",
         ),
@@ -266,9 +266,9 @@ fn pixel_data_is_hashed_only_in_the_encoding_the_file_holds() {
 
     // Native Pixel Data in a native file, signed in another native syntax.
     let mut data_set = image();
-    data_set.put(DataElement::new(
+    data_set.put(Element::new(
         tags::PIXEL_DATA,
-        VR::OB,
+        Vr::OB,
         PrimitiveValue::from(vec![9_u8; 64]),
     ));
     let tags = signable_tags(&data_set);
@@ -291,7 +291,7 @@ fn certificates_the_rule_cannot_read_fail() {
     let cases: [(Edit, &str); 3] = [
         (
             |item| {
-                item.put(text(tags::CERTIFICATE_TYPE, VR::CS, "X509_1993_ENC"));
+                item.put(text(tags::CERTIFICATE_TYPE, Vr::CS, "X509_1993_ENC"));
             },
             "Certificate Type (0400,0110) is \"X509_1993_ENC\"; X509_1993_SIG is the certificate type of the Digital Signature Profiles, so Certificate of Signer (0400,0115) cannot be read (PS3.15 2026e C.1)",
         ),
@@ -364,7 +364,7 @@ fn a_signature_in_a_sequence_item_is_verified_against_its_item() {
     );
 
     edit_first(&mut data_set, tags::SPECIMEN_DESCRIPTION_SEQUENCE, |item| {
-        item.put(text(tags::SPECIMEN_IDENTIFIER, VR::LO, "SPECIMEN-9"));
+        item.put(text(tags::SPECIMEN_IDENTIFIER, Vr::LO, "SPECIMEN-9"));
     });
     let check = check(&file(data_set, JPEG_BASELINE));
     assert_eq!(check.status, ValidationStatus::Failed, "{}", check.message);

@@ -183,7 +183,7 @@ pub(super) fn write_htj2k_rpcl_dicom_source_for_test(
     })
     .unwrap();
     let path = source_report.instances[0].path.clone();
-    let object = dicom_object::open_file(&path).unwrap();
+    let object = wsi_dicom_core::open_file(&path).unwrap();
     let fragments = object
         .element(tags::PIXEL_DATA)
         .unwrap()
@@ -492,7 +492,7 @@ pub(super) fn patch_j2k_cod_wavelet_transform(codestream: &mut [u8], transform: 
 }
 
 pub(super) fn first_pixel_data_fragment_payload_len(path: &std::path::Path) -> usize {
-    let object = dicom_object::open_file(path).unwrap();
+    let object = wsi_dicom_core::open_file(path).unwrap();
     let fragments = object
         .element(tags::PIXEL_DATA)
         .unwrap()
@@ -568,7 +568,7 @@ fn run_dicom3tools_validators_for_test(path: &std::path::Path, sparse_error: Opt
 }
 
 fn expected_sparse_dciodvfy_cardinality_error(path: &std::path::Path) -> String {
-    let object = dicom_object::open_file(path).expect("open sparse DICOM validation fixture");
+    let object = wsi_dicom_core::open_file(path).expect("open sparse DICOM validation fixture");
     assert_eq!(
         object
             .element(tags::DIMENSION_ORGANIZATION_TYPE)
@@ -613,7 +613,7 @@ fn expected_sparse_dciodvfy_cardinality_error(path: &std::path::Path) -> String 
 }
 
 /// The 1-based (row, column) Plane Position (Slide) of each Per-Frame item.
-pub(super) fn frame_positions_for_test(object: &dicom_object::InMemDicomObject) -> Vec<(u32, u32)> {
+pub(super) fn frame_positions_for_test(object: &wsi_dicom_core::Dataset) -> Vec<(u32, u32)> {
     object
         .element(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
         .expect("Per-frame Functional Groups Sequence")
@@ -654,8 +654,8 @@ fn dciodvfy_failure_is_sparse_cardinality_false_positive(
 }
 
 pub(super) fn run_htj2k_dicom_validators_for_test(path: &std::path::Path) {
-    let object = dicom_object::open_file(path).expect("open exported HTJ2K DICOM");
-    let transfer_syntax = object.meta().transfer_syntax.trim_end_matches('\0');
+    let object = wsi_dicom_core::open_file(path).expect("open exported HTJ2K DICOM");
+    let transfer_syntax = object.meta().transfer_syntax_uid.trim_end_matches('\0');
     assert!(
         matches!(
             transfer_syntax,
@@ -884,7 +884,7 @@ fn htj2k_validator_runner_accepts_the_known_dcentvfy_incapability() {
     ));
 }
 
-pub(super) fn text(object: &dicom_object::InMemDicomObject, tag: dicom_core::Tag) -> String {
+pub(super) fn text(object: &wsi_dicom_core::Dataset, tag: wsi_dicom_core::Tag) -> String {
     object
         .element(tag)
         .unwrap_or_else(|err| panic!("missing {tag:?}: {err}"))
@@ -897,16 +897,16 @@ pub(super) fn text(object: &dicom_object::InMemDicomObject, tag: dicom_core::Tag
 /// Declares lossy source history: Lossy Image Compression "01" with the
 /// backslash-separated `methods` and `ratios`.
 pub(super) fn declare_lossy_history_for_test(
-    object: &mut dicom_object::InMemDicomObject,
+    object: &mut wsi_dicom_core::Dataset,
     methods: &str,
     ratios: &str,
 ) {
     for (tag, vr, value) in [
-        (tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01"),
-        (tags::LOSSY_IMAGE_COMPRESSION_METHOD, VR::CS, methods),
-        (tags::LOSSY_IMAGE_COMPRESSION_RATIO, VR::DS, ratios),
+        (tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "01"),
+        (tags::LOSSY_IMAGE_COMPRESSION_METHOD, Vr::CS, methods),
+        (tags::LOSSY_IMAGE_COMPRESSION_RATIO, Vr::DS, ratios),
     ] {
-        object.put(dicom_core::DataElement::new(tag, vr, value));
+        object.put(wsi_dicom_core::Element::new(tag, vr, value));
     }
 }
 

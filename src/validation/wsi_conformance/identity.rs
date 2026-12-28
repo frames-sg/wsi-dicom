@@ -1,12 +1,12 @@
-use dicom_dictionary_std::tags;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::fields::{optional_string, required_string, required_type_two_string, sequence_items};
 use crate::uid::is_valid_dicom_uid;
 use crate::validation::disclosure::shown;
 use crate::validation::iod::code_identifier;
 
-pub(super) fn validate_specimen_container_rule(object: &DefaultDicomObject) -> Result<(), String> {
+pub(super) fn validate_specimen_container_rule(object: &DicomFile) -> Result<(), String> {
     required_string(object, tags::CONTAINER_IDENTIFIER, "Container Identifier")?;
     read_issuer_sequence(
         object,
@@ -68,8 +68,8 @@ pub(super) fn validate_specimen_container_rule(object: &DefaultDicomObject) -> R
 }
 
 fn read_issuer_sequence(
-    object: &InMemDicomObject,
-    tag: dicom_core::Tag,
+    object: &Dataset,
+    tag: wsi_dicom_core::Tag,
     name: &str,
 ) -> Result<Option<IssuerIdentity>, String> {
     let items = sequence_items(object, tag, name)?;
@@ -100,14 +100,16 @@ fn read_issuer_sequence(
     }))
 }
 
-pub(super) fn validate_file_meta_identity(object: &DefaultDicomObject) -> Result<(), String> {
+pub(super) fn validate_file_meta_identity(object: &DicomFile) -> Result<(), String> {
     let sop_class = required_string(object, tags::SOP_CLASS_UID, "SOP Class UID")?;
     let sop_instance = required_string(object, tags::SOP_INSTANCE_UID, "SOP Instance UID")?;
     let meta = object.meta();
-    if meta.media_storage_sop_class_uid.trim_end_matches('\0') != sop_class {
+    let media_class = meta.media_storage_sop_class_uid.trim_end_matches('\0');
+    if !media_class.is_empty() && media_class != sop_class {
         return Err("Media Storage SOP Class UID differs from data-set SOP Class UID".into());
     }
-    if meta.media_storage_sop_instance_uid.trim_end_matches('\0') != sop_instance {
+    let media_instance = meta.media_storage_sop_instance_uid.trim_end_matches('\0');
+    if !media_instance.is_empty() && media_instance != sop_instance {
         return Err("Media Storage SOP Instance UID differs from data-set SOP Instance UID".into());
     }
     Ok(())
@@ -140,7 +142,7 @@ pub(super) struct ClinicalIdentity {
     pub(super) container_issuer: Option<IssuerIdentity>,
 }
 
-pub(super) fn clinical_identity(object: &DefaultDicomObject) -> Result<ClinicalIdentity, String> {
+pub(super) fn clinical_identity(object: &DicomFile) -> Result<ClinicalIdentity, String> {
     for (tag, name) in [
         (tags::PATIENT_NAME, "Patient Name"),
         (tags::PATIENT_ID, "Patient ID"),
@@ -204,9 +206,7 @@ pub(super) fn clinical_identity(object: &DefaultDicomObject) -> Result<ClinicalI
     })
 }
 
-pub(super) fn specimen_identities(
-    object: &DefaultDicomObject,
-) -> Result<Vec<SpecimenIdentity>, String> {
+pub(super) fn specimen_identities(object: &DicomFile) -> Result<Vec<SpecimenIdentity>, String> {
     let items = sequence_items(
         object,
         tags::SPECIMEN_DESCRIPTION_SEQUENCE,
@@ -239,7 +239,7 @@ pub(super) fn specimen_identities(
 }
 
 fn specimen_issuer(
-    specimen: &InMemDicomObject,
+    specimen: &Dataset,
     specimen_index: usize,
 ) -> Result<Option<IssuerIdentity>, String> {
     let identity = read_issuer_sequence(

@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -85,8 +84,8 @@ pub enum ValidationProfile {
 pub struct ValidationOptions {
     /// Select the intrinsic rule set explicitly. Defaults to general.
     pub profile: ValidationProfile,
-    /// Maximum encoded file bytes admitted before parsing (default 1 GiB).
-    /// This bounds input, not the parser's heap amplification.
+    /// Maximum encoded file size, inflated data set size and retained value budget
+    /// in bytes (default 1 GiB). Container allocations have separate limits.
     pub max_input_bytes: u64,
     /// Treat missing required validators as failures.
     pub strict: bool,
@@ -558,26 +557,53 @@ pub(crate) fn validate_dicom_path_with_runner(
                 ),
             });
         }
-        // Limiting the opened handle prevents reading beyond policy if the file grows.
-        let object = match dicom_object::OpenFileOptions::new()
-            .read_preamble(dicom_object::file::ReadPreamble::Auto)
-            .from_reader(input_file.take(options.max_input_bytes))
+        let options_for_file =
+            wsi_dicom_core::OpenFileOptions::new().limits(wsi_dicom_core::ReadLimits {
+                max_total_bytes: options.max_input_bytes,
+                max_value_bytes: options.max_input_bytes,
+                ..Default::default()
+            });
+        let source = input_file.try_clone().map_err(|err| Error::Validation {
+            reason: format!("cannot retain {} for validation: {err}", file.display()),
+        })?;
+        let (object, encoding_check) = match options_for_file
+            .from_limited_file(source, options.max_input_bytes)
         {
-            Ok(object) => object,
+            Ok(object) => (object, None),
             Err(err) => {
-                checks.push(failed_check(
-                    PIXEL_STRUCTURE_RULE,
-                    Some(file),
-                    format!("failed to read DICOM file: {err}"),
-                ));
-                checks.push(iod::run_unparsed_file_meta_check(file));
-                checks.push(encoding::run_encoding_check(
-                    file,
-                    None,
-                    options.max_input_bytes,
-                ));
-                convention_run.unreadable(file);
-                continue;
+                let encoding_check =
+                    encoding::run_encoding_check(file, None, options.max_input_bytes);
+                // WHY: an encoding violation can leave usable attributes. Keep the raw
+                // failure and inspect those attributes without reclassifying it as a pixel error.
+                let recovered = if encoding_check.status == ValidationStatus::Failed
+                    && matches!(err, wsi_dicom_core::Error::InvalidData(_))
+                {
+                    options_for_file
+                        .inspect_invalid_encoding()
+                        .from_limited_file(input_file, options.max_input_bytes)
+                        .ok()
+                } else {
+                    None
+                };
+                let Some(object) = recovered else {
+                    checks.push(failed_check(
+                        PIXEL_STRUCTURE_RULE,
+                        Some(file),
+                        match &err {
+                            wsi_dicom_core::Error::UnsupportedTransferSyntax(uid) => {
+                                pixel_structure::check_file_syntax(uid)
+                                    .err()
+                                    .unwrap_or_else(|| format!("failed to read DICOM file: {err}"))
+                            }
+                            _ => format!("failed to read DICOM file: {err}"),
+                        },
+                    ));
+                    checks.push(iod::run_unparsed_file_meta_check(file));
+                    checks.push(encoding_check);
+                    convention_run.unreadable(file);
+                    continue;
+                };
+                (object, Some(encoding_check))
             }
         };
         checks.push(run_intrinsic_pixel_structure_check(
@@ -585,11 +611,11 @@ pub(crate) fn validate_dicom_path_with_runner(
             &object,
             options.max_pixel_frame_bytes,
         ));
-        checks.push(encoding::run_encoding_check(
-            file,
-            Some(&object),
-            options.max_input_bytes,
-        ));
+        let complete = encoding::run_encoding_check(file, Some(&object), options.max_input_bytes);
+        checks.push(match encoding_check {
+            Some(raw) if complete.status != ValidationStatus::Failed => raw,
+            _ => complete,
+        });
         checks.push(digital_signatures::run_digital_signatures_check(
             file, &object,
         ));
@@ -707,7 +733,7 @@ pub(crate) struct SetCorpus {
 impl SetCorpus {
     /// Records `object`, read from `path` as `origin` says, for every set
     /// check.
-    fn observe(&mut self, path: &Path, object: &dicom_object::DefaultDicomObject, origin: Origin) {
+    fn observe(&mut self, path: &Path, object: &wsi_dicom_core::DicomFile, origin: Origin) {
         self.wsi.observe(path, object, origin);
         self.family.observe(path, object);
         self.deidentification.observe(path, object);

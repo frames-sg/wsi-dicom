@@ -15,10 +15,10 @@ const SERIES: &str = "1.2.826.0.1.3680043.10.999.7.94";
 const SYNCHRONIZATION_FRAME: &str = "1.2.840.10008.15.1.1";
 
 /// The SR fixture document `name`, written in `dir`, after `edit`.
-fn document(dir: &Path, name: &str, edit: impl FnOnce(&mut DefaultDicomObject)) -> PathBuf {
+fn document(dir: &Path, name: &str, edit: impl FnOnce(&mut DicomFile)) -> PathBuf {
     write_documents(dir);
     let path = dir.join(format!("{name}.dcm"));
-    let mut file = dicom_object::open_file(&path).expect("SR fixture");
+    let mut file = wsi_dicom_core::open_file(&path).expect("SR fixture");
     edit(&mut file);
     file.write_to_file(&path).expect("write SR fixture");
     path
@@ -36,7 +36,7 @@ fn synchronization_check(path: &Path) -> Option<ValidationCheck> {
 fn the_ntp_source_address_of_a_parametric_map_is_an_ip_address() {
     for address in ["192.168.1.1", "12:34:56:78:9a:bc:de:f0", "fe80::1"] {
         assert_family_passes("parametric-map", SYNCHRONIZATION, move |object| {
-            object.put(text(tags::NTP_SOURCE_ADDRESS, VR::LO, address));
+            object.put(text(tags::NTP_SOURCE_ADDRESS, Vr::LO, address));
         });
     }
     for address in ["ntp.example.org", "192.168.1", "12:34:zz::1"] {
@@ -45,7 +45,7 @@ fn the_ntp_source_address_of_a_parametric_map_is_an_ip_address() {
             SYNCHRONIZATION,
             "is neither an IPv4 address in dotted decimal",
             move |object| {
-                object.put(text(tags::NTP_SOURCE_ADDRESS, VR::LO, address));
+                object.put(text(tags::NTP_SOURCE_ADDRESS, Vr::LO, address));
             },
         );
     }
@@ -56,7 +56,7 @@ fn an_sr_document_with_the_synchronization_module_holds_its_ntp_source_address()
     let tmp = tempfile::tempdir().unwrap();
     for name in SYNCHRONIZED_DOCUMENTS {
         let valid = document(tmp.path(), name, |file| {
-            file.put(text(tags::NTP_SOURCE_ADDRESS, VR::LO, "192.168.1.1"));
+            file.put(text(tags::NTP_SOURCE_ADDRESS, Vr::LO, "192.168.1.1"));
         });
         let check = synchronization_check(&valid).expect("the check runs on the document");
         assert_eq!(
@@ -66,7 +66,7 @@ fn an_sr_document_with_the_synchronization_module_holds_its_ntp_source_address()
             check.message
         );
         let malformed = document(tmp.path(), name, |file| {
-            file.put(text(tags::NTP_SOURCE_ADDRESS, VR::LO, "ntp.example.org"));
+            file.put(text(tags::NTP_SOURCE_ADDRESS, Vr::LO, "ntp.example.org"));
         });
         let check = synchronization_check(&malformed).expect("the check runs on the document");
         assert_eq!(
@@ -96,19 +96,19 @@ fn an_sr_document_with_the_synchronization_module_holds_its_ntp_source_address()
 fn set_checks(paths: &[PathBuf]) -> Vec<ValidationCheck> {
     let mut corpus = FamilyCorpus::default();
     for path in paths {
-        corpus.observe(path, &dicom_object::open_file(path).expect("object"));
+        corpus.observe(path, &wsi_dicom_core::open_file(path).expect("object"));
     }
     run_family_set_checks(&corpus)
 }
 
 /// Puts the object in the synchronized Series `SERIES`.
-fn synchronize(object: &mut InMemDicomObject) {
+fn synchronize(object: &mut Dataset) {
     object.put(text(
         tags::SYNCHRONIZATION_FRAME_OF_REFERENCE_UID,
-        VR::UI,
+        Vr::UI,
         SYNCHRONIZATION_FRAME,
     ));
-    object.put(text(tags::SERIES_INSTANCE_UID, VR::UI, SERIES));
+    object.put(text(tags::SERIES_INSTANCE_UID, Vr::UI, SERIES));
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn a_synchronized_series_of_a_parametric_map_and_an_sr_document_shares_one_frame
         let report = document(tmp.path(), name, |file| {
             synchronize(file);
             if let Some(uid) = frame {
-                file.put(text(tags::FRAME_OF_REFERENCE_UID, VR::UI, uid));
+                file.put(text(tags::FRAME_OF_REFERENCE_UID, Vr::UI, uid));
             }
         });
         let checks = set_checks(&[map.clone(), report.clone()]);

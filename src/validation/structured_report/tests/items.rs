@@ -2,10 +2,9 @@
 //! documents and through `content_item_violations`, which DICOMDIR record
 //! Content Sequences are held to.
 
-use dicom_core::{DataElement, PrimitiveValue, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::{Element, PrimitiveValue, Vr};
 
 use super::fixtures::*;
 use super::{assert_fails, assert_passes};
@@ -13,12 +12,12 @@ use crate::test_support::NoExternalTools;
 use crate::validation::structured_report::content_item_violations;
 
 /// Puts `element` into `item`, discarding the element it replaces.
-fn drop_put(item: &mut InMemDicomObject, element: InMemElement) {
+fn drop_put(item: &mut Dataset, element: Element) {
     item.put(element);
 }
 
 /// The report with the Measured Value Sequence Item of its NUM edited.
-fn measured(edit: impl FnOnce(&mut InMemDicomObject)) -> InMemDicomObject {
+fn measured(edit: impl FnOnce(&mut Dataset)) -> Dataset {
     let mut object = measurement_report(COMPREHENSIVE_SR);
     edit_first(&mut object, &AREA, tags::MEASURED_VALUE_SEQUENCE, edit);
     object
@@ -33,7 +32,7 @@ fn text_values_hold_no_format_control_characters() {
         ("Carriage\rreturn", "CR without a following LF"),
     ] {
         let mut object = key_object_selection();
-        put_at(&mut object, &[0], text(tags::TEXT_VALUE, VR::UT, value));
+        put_at(&mut object, &[0], text(tags::TEXT_VALUE, Vr::UT, value));
         assert_fails(
             object,
             &format!("Content Sequence[1] > Text Value (0040,A160) holds {name}"),
@@ -44,7 +43,7 @@ fn text_values_hold_no_format_control_characters() {
     put_at(
         &mut object,
         &[0],
-        text(tags::TEXT_VALUE, VR::UT, "A \u{1b}$B text"),
+        text(tags::TEXT_VALUE, Vr::UT, "A \u{1b}$B text"),
     );
     assert_passes(object);
 }
@@ -53,29 +52,29 @@ fn text_values_hold_no_format_control_characters() {
 fn each_measured_value_attribute_holds_a_single_value() {
     for (element, name) in [
         (
-            text(tags::NUMERIC_VALUE, VR::DS, "600\\601"),
+            text(tags::NUMERIC_VALUE, Vr::DS, "600\\601"),
             "Numeric Value (0040,A30A) has 2 Values",
         ),
         (
-            DataElement::new(
+            Element::new(
                 tags::FLOATING_POINT_VALUE,
-                VR::FD,
+                Vr::FD,
                 PrimitiveValue::F64([600.0, 601.0].into_iter().collect()),
             ),
             "Floating Point Value (0040,A161) has 2 Values",
         ),
         (
-            DataElement::new(
+            Element::new(
                 tags::RATIONAL_NUMERATOR_VALUE,
-                VR::SL,
+                Vr::SL,
                 PrimitiveValue::I32([600, 1].into_iter().collect()),
             ),
             "Rational Numerator Value (0040,A162) has 2 Values",
         ),
         (
-            DataElement::new(
+            Element::new(
                 tags::RATIONAL_DENOMINATOR_VALUE,
-                VR::UL,
+                Vr::UL,
                 PrimitiveValue::U32([1, 1].into_iter().collect()),
             ),
             "Rational Denominator Value (0040,A163) has 2 Values",
@@ -89,24 +88,24 @@ fn each_measured_value_attribute_holds_a_single_value() {
     }
 }
 
-fn floating(value: f64) -> InMemElement {
-    DataElement::new(
+fn floating(value: f64) -> Element {
+    Element::new(
         tags::FLOATING_POINT_VALUE,
-        VR::FD,
+        Vr::FD,
         PrimitiveValue::F64([value].into_iter().collect()),
     )
 }
 
-fn rational(numerator: i32, denominator: u32) -> [InMemElement; 2] {
+fn rational(numerator: i32, denominator: u32) -> [Element; 2] {
     [
-        DataElement::new(
+        Element::new(
             tags::RATIONAL_NUMERATOR_VALUE,
-            VR::SL,
+            Vr::SL,
             PrimitiveValue::I32([numerator].into_iter().collect()),
         ),
-        DataElement::new(
+        Element::new(
             tags::RATIONAL_DENOMINATOR_VALUE,
-            VR::UL,
+            Vr::UL,
             PrimitiveValue::U32([denominator].into_iter().collect()),
         ),
     ]
@@ -116,7 +115,7 @@ fn rational(numerator: i32, denominator: u32) -> [InMemElement; 2] {
 fn measured_values_represent_integers_or_real_numbers() {
     assert_passes(measured(|value| drop_put(value, floating(600.4))));
     assert_passes(measured(|value| {
-        value.put(text(tags::NUMERIC_VALUE, VR::DS, "0.3333"));
+        value.put(text(tags::NUMERIC_VALUE, Vr::DS, "0.3333"));
         value.put(floating(1.0 / 3.0));
         rational(1, 3).into_iter().for_each(|element| {
             value.put(element);
@@ -149,7 +148,7 @@ fn measured_values_represent_integers_or_real_numbers() {
 }
 
 /// The KOS with the Referenced SOP Sequence Item of its IMAGE edited.
-fn referenced(edit: impl FnOnce(&mut InMemDicomObject)) -> InMemDicomObject {
+fn referenced(edit: impl FnOnce(&mut Dataset)) -> Dataset {
     let mut object = key_object_selection();
     edit_first(&mut object, &[1], tags::REFERENCED_SOP_SEQUENCE, edit);
     object
@@ -158,10 +157,10 @@ fn referenced(edit: impl FnOnce(&mut InMemDicomObject)) -> InMemDicomObject {
 #[test]
 fn referenced_frame_numbers_count_from_one() {
     assert_passes(referenced(|sop| {
-        drop_put(sop, text(tags::REFERENCED_FRAME_NUMBER, VR::IS, "1\\2"))
+        drop_put(sop, text(tags::REFERENCED_FRAME_NUMBER, Vr::IS, "1\\2"))
     }));
     assert_fails(
-        referenced(|sop| drop_put(sop, text(tags::REFERENCED_FRAME_NUMBER, VR::IS, "0"))),
+        referenced(|sop| drop_put(sop, text(tags::REFERENCED_FRAME_NUMBER, Vr::IS, "0"))),
         "Referenced Frame Number (0008,1160) has Value 0; the first Frame shall be denoted as Frame number 1 (PS3.3 2026e Table C.18.4-1)",
     );
 }
@@ -172,8 +171,8 @@ fn an_icon_image_is_at_most_128_by_128() {
         sq(
             tags::ICON_IMAGE_SEQUENCE,
             vec![item(vec![
-                text(tags::ROWS, VR::US, rows),
-                text(tags::COLUMNS, VR::US, columns),
+                text(tags::ROWS, Vr::US, rows),
+                text(tags::COLUMNS, Vr::US, columns),
             ])],
         )
     };
@@ -185,12 +184,12 @@ fn an_icon_image_is_at_most_128_by_128() {
 }
 
 /// The report with its SCOORD's Graphic Type and Graphic Data replaced.
-fn outline(graphic_type: &str, values: &[f32]) -> InMemDicomObject {
+fn outline(graphic_type: &str, values: &[f32]) -> Dataset {
     let mut object = measurement_report(COMPREHENSIVE_SR);
     put_at(
         &mut object,
         &REGION,
-        text(tags::GRAPHIC_TYPE, VR::CS, graphic_type),
+        text(tags::GRAPHIC_TYPE, Vr::CS, graphic_type),
     );
     put_at(&mut object, &REGION, floats(tags::GRAPHIC_DATA, values));
     object
@@ -232,7 +231,7 @@ fn graphic_data_is_at_least_0_0() {
 
 /// A Comprehensive 3D report whose group holds an SCOORD3D of
 /// `graphic_type` instead of the SCOORD (TID 1410 Row 7b).
-fn volume(graphic_type: &str, values: &[f32]) -> InMemDicomObject {
+fn volume(graphic_type: &str, values: &[f32]) -> Dataset {
     let mut object = measurement_report(COMPREHENSIVE_3D_SR);
     let replacement = content(
         "CONTAINS",
@@ -241,10 +240,10 @@ fn volume(graphic_type: &str, values: &[f32]) -> InMemDicomObject {
         vec![
             text(
                 tags::REFERENCED_FRAME_OF_REFERENCE_UID,
-                VR::UI,
+                Vr::UI,
                 "1.2.826.0.1.3680043.10.999.60.40",
             ),
-            text(tags::GRAPHIC_TYPE, VR::CS, graphic_type),
+            text(tags::GRAPHIC_TYPE, Vr::CS, graphic_type),
             floats(tags::GRAPHIC_DATA, values),
         ],
     );
@@ -286,7 +285,7 @@ fn graphic_data_3d_has_the_triplets_of_its_graphic_type() {
 
 /// The report with a TCOORD of `range` and `values` sample positions,
 /// selected from the slide image.
-fn timed(range: &str, positions: &str) -> InMemDicomObject {
+fn timed(range: &str, positions: &str) -> Dataset {
     let mut object = measurement_report(COMPREHENSIVE_SR);
     push_child(
         &mut object,
@@ -296,8 +295,8 @@ fn timed(range: &str, positions: &str) -> InMemDicomObject {
             "TCOORD",
             Some(code("DCM", "111030", "Image Region")),
             vec![
-                text(tags::TEMPORAL_RANGE_TYPE, VR::CS, range),
-                text(tags::REFERENCED_TIME_OFFSETS, VR::DS, positions),
+                text(tags::TEMPORAL_RANGE_TYPE, Vr::CS, range),
+                text(tags::REFERENCED_TIME_OFFSETS, Vr::DS, positions),
                 sq(tags::CONTENT_SEQUENCE, vec![image("SELECTED FROM")]),
             ],
         ),
@@ -327,8 +326,8 @@ fn sample_positions_count_from_one() {
             "TCOORD",
             None,
             vec![
-                text(tags::TEMPORAL_RANGE_TYPE, VR::CS, "POINT"),
-                text(tags::REFERENCED_SAMPLE_POSITIONS, VR::UL, "0"),
+                text(tags::TEMPORAL_RANGE_TYPE, Vr::CS, "POINT"),
+                text(tags::REFERENCED_SAMPLE_POSITIONS, Vr::UL, "0"),
                 sq(tags::CONTENT_SEQUENCE, vec![image("SELECTED FROM")]),
             ],
         ),
@@ -337,11 +336,7 @@ fn sample_positions_count_from_one() {
 }
 
 /// A TABLE Content Item of 2 rows and 2 columns, with these Items.
-fn table(
-    rows: Vec<InMemDicomObject>,
-    columns: Vec<InMemDicomObject>,
-    cells: Vec<InMemDicomObject>,
-) -> InMemDicomObject {
+fn table(rows: Vec<Dataset>, columns: Vec<Dataset>, cells: Vec<Dataset>) -> Dataset {
     content(
         "HAS CONCEPT MOD",
         "TABLE",
@@ -349,8 +344,8 @@ fn table(
         vec![sq(
             tags::TABULATED_VALUES_SEQUENCE,
             vec![item(vec![
-                text(tags::NUMBER_OF_TABLE_ROWS, VR::UL, "2"),
-                text(tags::NUMBER_OF_TABLE_COLUMNS, VR::UL, "2"),
+                text(tags::NUMBER_OF_TABLE_ROWS, Vr::UL, "2"),
+                text(tags::NUMBER_OF_TABLE_COLUMNS, Vr::UL, "2"),
                 sq(tags::TABLE_ROW_DEFINITION_SEQUENCE, rows),
                 sq(tags::TABLE_COLUMN_DEFINITION_SEQUENCE, columns),
                 sq(tags::CELL_VALUES_SEQUENCE, cells),
@@ -359,9 +354,9 @@ fn table(
     )
 }
 
-fn definition(number: dicom_core::Tag, value: &str) -> InMemDicomObject {
+fn definition(number: wsi_dicom_core::Tag, value: &str) -> Dataset {
     item(vec![
-        text(number, VR::UL, value),
+        text(number, Vr::UL, value),
         sq(
             tags::CONCEPT_NAME_CODE_SEQUENCE,
             vec![code("DCM", "113734", "X-Ray Tube Current")],
@@ -369,13 +364,13 @@ fn definition(number: dicom_core::Tag, value: &str) -> InMemDicomObject {
     ])
 }
 
-fn cell(row: Option<&str>, column: Option<&str>, values: &str) -> InMemDicomObject {
+fn cell(row: Option<&str>, column: Option<&str>, values: &str) -> Dataset {
     let mut elements = vec![
-        text(tags::SELECTOR_ATTRIBUTE_VR, VR::CS, "IS"),
-        text(tags::SELECTOR_IS_VALUE, VR::IS, values),
+        text(tags::SELECTOR_ATTRIBUTE_VR, Vr::CS, "IS"),
+        text(tags::SELECTOR_IS_VALUE, Vr::IS, values),
     ];
-    elements.extend(row.map(|row| text(tags::TABLE_ROW_NUMBER, VR::UL, row)));
-    elements.extend(column.map(|column| text(tags::TABLE_COLUMN_NUMBER, VR::UL, column)));
+    elements.extend(row.map(|row| text(tags::TABLE_ROW_NUMBER, Vr::UL, row)));
+    elements.extend(column.map(|column| text(tags::TABLE_COLUMN_NUMBER, Vr::UL, column)));
     item(elements)
 }
 
@@ -407,7 +402,7 @@ fn table_rows_columns_and_cells_are_sorted_and_within_the_table() {
         Vec::<String>::new()
     );
 
-    let violations = |item: InMemDicomObject| content_item_violations(&[item]).join("; ");
+    let violations = |item: Dataset| content_item_violations(&[item]).join("; ");
     let unsorted = violations(table(
         rows().into_iter().rev().collect(),
         columns(),
@@ -474,7 +469,7 @@ fn record_content_items_are_held_to_the_macros_of_their_value_types() {
             "HAS CONCEPT MOD",
             "TEXT",
             Some(code("DCM", "121106", "Comment")),
-            vec![text(tags::TEXT_VALUE, VR::UT, value)],
+            vec![text(tags::TEXT_VALUE, Vr::UT, value)],
         )
     };
     assert!(content_item_violations(&[language.clone(), comment("fine")]).is_empty());
@@ -491,7 +486,7 @@ fn record_content_items_are_held_to_the_macros_of_their_value_types() {
         "SCOORD",
         None,
         vec![
-            text(tags::GRAPHIC_TYPE, VR::CS, "POINT"),
+            text(tags::GRAPHIC_TYPE, Vr::CS, "POINT"),
             floats(tags::GRAPHIC_DATA, &[1.0, 1.0]),
         ],
     );
@@ -505,13 +500,13 @@ fn record_content_items_are_held_to_the_macros_of_their_value_types() {
 
 #[test]
 fn record_violations_are_bounded() {
-    let tabbed: Vec<InMemDicomObject> = (0..60)
+    let tabbed: Vec<Dataset> = (0..60)
         .map(|_| {
             content(
                 "HAS CONCEPT MOD",
                 "TEXT",
                 None,
-                vec![text(tags::TEXT_VALUE, VR::UT, "\t")],
+                vec![text(tags::TEXT_VALUE, Vr::UT, "\t")],
             )
         })
         .collect();
@@ -530,10 +525,10 @@ fn identifying_content_item_values_are_withheld_from_every_message() {
     let mut object = measurement_report(COMPREHENSIVE_SR);
     object.remove_element(tags::CONTENT_TEMPLATE_SEQUENCE);
     let subject_age = item(vec![
-        text(tags::NUMERIC_VALUE, VR::DS, "8675309"),
-        DataElement::new(
+        text(tags::NUMERIC_VALUE, Vr::DS, "8675309"),
+        Element::new(
             tags::FLOATING_POINT_VALUE,
-            VR::FD,
+            Vr::FD,
             PrimitiveValue::F64([8675400.0].into_iter().collect()),
         ),
         sq(
@@ -548,19 +543,19 @@ fn identifying_content_item_values_are_withheld_from_every_message() {
                 "CONTAINS",
                 "TEXT",
                 Some(code("DCM", "121071", "Finding")),
-                vec![text(tags::TEXT_VALUE, VR::UT, "DOE^JANE\u{7}")],
+                vec![text(tags::TEXT_VALUE, Vr::UT, "DOE^JANE\u{7}")],
             ),
             content(
                 "CONTAINS",
                 "PNAME",
                 Some(code("DCM", "121008", "Person Observer Name")),
-                vec![text(tags::PERSON_NAME, VR::PN, "DOE^JANE\u{7}")],
+                vec![text(tags::PERSON_NAME, Vr::PN, "DOE^JANE\u{7}")],
             ),
             content(
                 "CONTAINS",
                 "DATETIME",
                 Some(code("DCM", "111702", "DateTime of processing")),
-                vec![text(tags::DATE_TIME, VR::DT, "DOE^JANE")],
+                vec![text(tags::DATE_TIME, Vr::DT, "DOE^JANE")],
             ),
             content(
                 "CONTAINS",

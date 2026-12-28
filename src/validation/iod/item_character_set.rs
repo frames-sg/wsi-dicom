@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
-use dicom_core::{Tag, VR};
+use wsi_dicom_core::{Tag, Vr};
 
 use super::engine::{dynamic_tables, flatten_level, Definition};
 use super::model::{Node, Table};
@@ -78,7 +78,7 @@ fn collect(
     for row in level_rows(nodes, table) {
         let attribute = row.attribute;
         let is_sequence = entry(super::scope::tag_of(attribute.tag))
-            .is_some_and(|entry| entry.vr.contains(&VR::SQ));
+            .is_some_and(|entry| entry.vr.contains(&Vr::SQ));
         if !is_sequence {
             continue;
         }

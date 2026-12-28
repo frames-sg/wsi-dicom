@@ -2,10 +2,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use dicom_core::VR;
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Element;
+use wsi_dicom_core::Vr;
 
 use super::conditions::evaluate;
 use super::model::{Attribute, AttributeType, ItemCount, Node, Selection, Table, ValueSet};
@@ -268,7 +268,7 @@ impl Walk<'_> {
         path: &str,
         tag: u32,
         group: &[Definition],
-        element: Option<&InMemElement>,
+        element: Option<&Element>,
         presence: Presence,
     ) {
         // PS3.3 C.1.2.3: when Modules overlap, the lowest Type applies.
@@ -343,7 +343,7 @@ impl Walk<'_> {
         path: &str,
         tag: u32,
         group: &[Definition],
-        element: &InMemElement,
+        element: &Element,
     ) {
         // Most rows have none; skipping them also keeps binary Values such as
         // native Pixel Data from being converted to one string per sample.
@@ -411,7 +411,7 @@ impl Walk<'_> {
         scope: &Scope<'_>,
         path: &str,
         group: &[Definition],
-        items: &[InMemDicomObject],
+        items: &[Dataset],
         depth: usize,
     ) {
         let name = group[0].attribute.name;
@@ -441,7 +441,7 @@ impl Walk<'_> {
         scope: &Scope<'_>,
         path: &str,
         group: &[Definition],
-        items: &[InMemDicomObject],
+        items: &[Dataset],
     ) {
         for definition in group {
             let attribute = definition.attribute;
@@ -541,10 +541,10 @@ pub(super) fn requirement(definition: &Definition, scope: &Scope<'_>) -> Require
     }
 }
 
-fn is_numeric(vr: VR) -> bool {
+fn is_numeric(vr: Vr) -> bool {
     matches!(
         vr,
-        VR::IS | VR::DS | VR::US | VR::SS | VR::UL | VR::SL | VR::UV | VR::SV | VR::FL | VR::FD
+        Vr::IS | Vr::DS | Vr::US | Vr::SS | Vr::UL | Vr::SL | Vr::UV | Vr::SV | Vr::FL | Vr::FD
     )
 }
 

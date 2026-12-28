@@ -19,9 +19,9 @@ use std::fmt;
 mod external;
 pub(super) use external::diagnostics as external_diagnostics;
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Tag;
 
 use super::iod::deidentification::{
     confidentiality_attribute, structured_content_concept, DeidentificationAction as A,
@@ -117,7 +117,7 @@ pub(crate) fn withholds_content(value_type: &str, concept: Option<(&str, &str)>)
 /// Whether messages withhold the Value of Content Item `item`, from its
 /// Value Type (0040,A040) and Concept Name Code Sequence (0040,A043); `false`
 /// for an Item that is not a Content Item.
-pub(crate) fn withholds_item_content(item: &InMemDicomObject) -> bool {
+pub(crate) fn withholds_item_content(item: &Dataset) -> bool {
     let Some(value_type) = string_value(item, tags::VALUE_TYPE, 1) else {
         return false;
     };
@@ -205,12 +205,12 @@ impl Nesting {
         Shown::new(value, self.withholds(tag))
     }
 
-    pub(crate) fn item(self, sequence: Tag, item: &InMemDicomObject) -> Self {
+    pub(crate) fn item(self, sequence: Tag, item: &Dataset) -> Self {
         self.below(sequence).content_item(item)
     }
 
     /// This Nesting for `item`, a Content Item or other Item.
-    pub(crate) fn content_item(self, item: &InMemDicomObject) -> Self {
+    pub(crate) fn content_item(self, item: &Dataset) -> Self {
         self.with_content(withholds_item_content(item))
     }
 
@@ -355,8 +355,7 @@ impl fmt::Display for Difference<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dicom_core::{DataElement, PrimitiveValue, VR};
-    use dicom_object::mem::InMemElement;
+    use wsi_dicom_core::{Element, PrimitiveValue, Vr};
 
     #[test]
     fn identifying_attributes_are_withheld_and_others_shown() {
@@ -465,28 +464,28 @@ mod tests {
         assert!(!withholds_content("NUM", Some(("DCM", "121206"))));
     }
 
-    fn content_item(value_type: &str, scheme: &str, value: &str) -> InMemDicomObject {
-        let mut concept = InMemDicomObject::new_empty();
-        concept.put(InMemElement::new(
+    fn content_item(value_type: &str, scheme: &str, value: &str) -> Dataset {
+        let mut concept = Dataset::new();
+        concept.put(Element::new(
             tags::CODING_SCHEME_DESIGNATOR,
-            VR::SH,
+            Vr::SH,
             PrimitiveValue::from(scheme),
         ));
-        concept.put(InMemElement::new(
+        concept.put(Element::new(
             tags::CODE_VALUE,
-            VR::SH,
+            Vr::SH,
             PrimitiveValue::from(value),
         ));
-        let mut item = InMemDicomObject::new_empty();
-        item.put(InMemElement::new(
+        let mut item = Dataset::new();
+        item.put(Element::new(
             tags::VALUE_TYPE,
-            VR::CS,
+            Vr::CS,
             PrimitiveValue::from(value_type),
         ));
-        item.put(DataElement::new(
+        item.put(Element::new(
             tags::CONCEPT_NAME_CODE_SEQUENCE,
-            VR::SQ,
-            dicom_core::value::DataSetSequence::from(vec![concept]),
+            Vr::SQ,
+            wsi_dicom_core::Sequence::from(vec![concept]),
         ));
         item
     }
@@ -494,7 +493,7 @@ mod tests {
     #[test]
     fn nesting_withholds_below_removed_sequences_and_in_identifying_content_items() {
         let top = Nesting::default();
-        let plain = InMemDicomObject::new_empty();
+        let plain = Dataset::new();
         assert!(!top.withholds(tags::CODE_MEANING));
         // Person Identification Code Sequence (0040,1101) is D: its Code
         // Meaning is a person's name (PS3.3 Table 10-1).

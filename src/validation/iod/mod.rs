@@ -52,8 +52,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::{
     intrinsic_check, OptionalConformance, RequirementDisposition, RequirementEntry,
@@ -128,7 +128,7 @@ pub(in crate::validation) struct Unavailable {
 }
 
 /// The top-level Pixel Data Attributes of PS3.3 C.7.6.3, C.7.6.24 and C.7.6.25.
-pub(in crate::validation) const PIXEL_DATA_TAGS: [dicom_core::Tag; 3] = [
+pub(in crate::validation) const PIXEL_DATA_TAGS: [wsi_dicom_core::Tag; 3] = [
     tags::PIXEL_DATA,
     tags::FLOAT_PIXEL_DATA,
     tags::DOUBLE_FLOAT_PIXEL_DATA,
@@ -138,8 +138,8 @@ pub(in crate::validation) const PIXEL_DATA_TAGS: [dicom_core::Tag; 3] = [
 /// Provider URL (0028,7FE0), Pixel Data (7FE0,0010), Float Pixel Data
 /// (7FE0,0008) or Double Float Pixel Data (7FE0,0009) in the top level Data
 /// Set."
-fn single_pixel_data(findings: &mut Findings, root: &InMemDicomObject) {
-    let present: Vec<dicom_core::Tag> = [tags::PIXEL_DATA_PROVIDER_URL]
+fn single_pixel_data(findings: &mut Findings, root: &Dataset) {
+    let present: Vec<wsi_dicom_core::Tag> = [tags::PIXEL_DATA_PROVIDER_URL]
         .into_iter()
         .chain(PIXEL_DATA_TAGS)
         .filter(|tag| root.get(*tag).is_some())
@@ -165,7 +165,7 @@ fn single_pixel_data(findings: &mut Findings, root: &InMemDicomObject) {
 /// SOP Class gets one check saying that no IOD rules apply to it.
 pub(super) fn run_iod_checks(
     path: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     conformance: crate::ConformanceLevel,
 ) -> (Vec<ValidationCheck>, Option<OptionalNotes>) {
     run_iod_checks_on(path, object, &Unavailable::default(), conformance)
@@ -178,7 +178,7 @@ pub(super) fn run_iod_checks(
 /// Transfer Syntax and the fallback SOP Class.
 pub(in crate::validation) fn run_iod_checks_on(
     label: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     unavailable: &Unavailable,
     conformance: crate::ConformanceLevel,
 ) -> (Vec<ValidationCheck>, Option<OptionalNotes>) {
@@ -311,7 +311,7 @@ impl ValidatedAs {
     /// when the Data Set's names no SOP Class of these IODs. PS3.10 7.1
     /// gives both the same Value, and the File Meta and identity checks
     /// report an object in which they differ.
-    fn of(object: &DefaultDicomObject) -> Result<Self, NoIod> {
+    fn of(object: &DicomFile) -> Result<Self, NoIod> {
         let encoded = declared_sop_class(object);
         let declared = encoded
             .as_deref()
@@ -352,9 +352,7 @@ impl ValidatedAs {
 /// Media Storage SOP Class UID (0002,0002), as the IOD checks select it.
 /// `None` when neither names a SOP Class of the pathology-slide IODs or of a
 /// DICOMDIR, so no IOD rules apply to the object.
-pub(in crate::validation) fn validated_sop_class(
-    object: &DefaultDicomObject,
-) -> Option<&'static str> {
+pub(in crate::validation) fn validated_sop_class(object: &DicomFile) -> Option<&'static str> {
     ValidatedAs::of(object)
         .ok()
         .map(|validated| validated.sop_class)
@@ -364,7 +362,7 @@ pub(in crate::validation) fn validated_sop_class(
 /// which names a SOP Class once `unpadded`. SOP Class UID has one Value
 /// (PS3.6) and a UID is padded at its end alone (PS3.5 6.2 and 9.1), so a
 /// Value with a second Value or a leading space names no SOP Class.
-fn declared_sop_class(object: &DefaultDicomObject) -> Option<Cow<'_, str>> {
+fn declared_sop_class(object: &DicomFile) -> Option<Cow<'_, str>> {
     object
         .element(tags::SOP_CLASS_UID)
         .ok()
@@ -398,7 +396,7 @@ fn sop_class_name(uid: &str) -> &'static str {
 }
 
 /// Whether the Data Set's SOP Class UID is VL Whole Slide Microscopy.
-pub(super) fn declares_vl_wsi(object: &DefaultDicomObject) -> bool {
+pub(super) fn declares_vl_wsi(object: &DicomFile) -> bool {
     declared_sop_class(object).is_some_and(|uid| unpadded(&uid) == crate::VL_WSI_SOP_CLASS_UID)
 }
 
@@ -423,7 +421,7 @@ pub(super) fn run_unparsed_file_meta_check(path: &Path) -> ValidationCheck {
 
 fn evaluate(
     path: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     validated: ValidatedAs,
     unavailable: &Unavailable,
 ) -> Findings {
@@ -433,7 +431,7 @@ fn evaluate(
         let directory = std::ptr::eq(iod, &tables::BASIC_DIRECTORY);
         file_meta::check_file_meta(path, object, directory, &mut findings);
     }
-    let root: &InMemDicomObject = object;
+    let root: &Dataset = object;
     let transfer_syntax = object.meta().transfer_syntax();
     let scope = Scope::top(root, transfer_syntax).validated_as(validated.sop_class);
     modules::check_modules(&mut findings, &scope, iod);
@@ -499,14 +497,14 @@ pub(in crate::validation) fn catalog() -> Vec<RequirementEntry> {
 /// The Value's Attribute is not named, so the reason names an offending
 /// character by position and class, as for a withheld Value
 /// (`disclosure`): the writer's metadata is mostly identifying.
-pub(crate) fn check_value_format(vr: dicom_core::VR, value: &str) -> Result<(), String> {
+pub(crate) fn check_value_format(vr: wsi_dicom_core::Vr, value: &str) -> Result<(), String> {
     check_shown_value_format(vr, value, crate::validation::disclosure::withheld(value))
 }
 
 /// `check_value_format` for a Value a message shows as `shown`: the reason
 /// names an offending character of a withheld Value by position and class.
 pub(in crate::validation) fn check_shown_value_format(
-    vr: dicom_core::VR,
+    vr: wsi_dicom_core::Vr,
     value: &str,
     shown: crate::validation::disclosure::Shown<'_>,
 ) -> Result<(), String> {
@@ -522,13 +520,13 @@ pub(crate) fn is_image_storage_sop_class(uid: &str) -> bool {
 
 /// The PS3.6 VR alternatives and Value Multiplicity bounds of a registered tag.
 pub(crate) fn registered(
-    tag: dicom_core::Tag,
-) -> Option<(&'static [dicom_core::VR], u32, Option<u32>)> {
+    tag: wsi_dicom_core::Tag,
+) -> Option<(&'static [wsi_dicom_core::Vr], u32, Option<u32>)> {
     values::entry(tag).map(|entry| (entry.vr, entry.vm.min, entry.vm.max))
 }
 
 /// Whether Specific Character Set names a repertoire beyond ISO-IR 6.
-fn extended_character_set(root: &InMemDicomObject) -> bool {
+fn extended_character_set(root: &Dataset) -> bool {
     root.get(tags::SPECIFIC_CHARACTER_SET)
         .and_then(|element| element.to_multi_str().ok())
         .is_some_and(|terms| {

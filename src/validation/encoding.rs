@@ -1,11 +1,7 @@
 //! PS3.5 Data Set encoding as written in the file's bytes.
 //!
-//! dicom-object sorts and deduplicates elements, maps unrecognized VR bytes
-//! to UN, discards reserved bytes and delimiter lengths, reads the Items of
-//! a UN of Undefined Length as Explicit VR and decodes text by Value 1 of
-//! Specific Character Set alone, so these rules re-read the encoded Data Set
-//! after the File Meta Information. Attribute Values whose encoding the
-//! standard constrains beyond their VR are read from the parsed object.
+//! WHY: typed attributes cannot preserve original ordering, duplicate tags,
+//! reserved bytes or delimiter lengths. These checks inspect the encoded bytes.
 
 mod attributes;
 mod charset;
@@ -21,8 +17,8 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use dicom_dictionary_std::uids;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::uids;
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::iod::{data_set_start, Family, EDITION};
 use super::transfer_syntaxes::{pixel_encoding, PixelEncoding};
@@ -125,7 +121,7 @@ fn citation() -> String {
 /// when the parser could read it into `object`.
 pub(super) fn run_encoding_check(
     path: &Path,
-    object: Option<&DefaultDicomObject>,
+    object: Option<&DicomFile>,
     max_input_bytes: u64,
 ) -> ValidationCheck {
     let citation = citation();
@@ -168,7 +164,7 @@ pub(super) fn run_encoding_check(
         Err(error) => findings.push(|| format!("cannot read the Data Set: {error}")),
     }
     if let Some(object) = object {
-        let root: &InMemDicomObject = object;
+        let root: &Dataset = object;
         Attributes {
             findings: &mut findings,
             little_endian: (!encoding.syntax.layout.big_endian).then_some(encoding.syntax.annex),

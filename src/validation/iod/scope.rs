@@ -1,10 +1,9 @@
 //! Evaluation context and three-valued logic for PS3.3 conditions.
 
-use dicom_core::header::HasLength;
-use dicom_core::value::Value;
-use dicom_core::{PrimitiveValue, Tag};
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{PrimitiveValue, Tag};
 
 use crate::validation::disclosure::Nesting;
 
@@ -105,15 +104,15 @@ pub(super) fn permitted_only_if(condition: Tri) -> Requirement {
 /// The Functional Group Items that describe one Frame.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Frame<'a> {
-    pub(super) shared: Option<&'a InMemDicomObject>,
-    pub(super) per_frame: Option<&'a InMemDicomObject>,
+    pub(super) shared: Option<&'a Dataset>,
+    pub(super) per_frame: Option<&'a Dataset>,
 }
 
 /// The Data Set in which a condition is evaluated, with its enclosing Data Sets.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Scope<'a> {
-    pub(super) root: &'a InMemDicomObject,
-    pub(super) item: &'a InMemDicomObject,
+    pub(super) root: &'a Dataset,
+    pub(super) item: &'a Dataset,
     pub(super) parent: Option<&'a Scope<'a>>,
     pub(super) frame: Option<Frame<'a>>,
     pub(super) transfer_syntax: &'a str,
@@ -126,7 +125,7 @@ pub(super) struct Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    pub(super) fn top(root: &'a InMemDicomObject, transfer_syntax: &'a str) -> Self {
+    pub(super) fn top(root: &'a Dataset, transfer_syntax: &'a str) -> Self {
         Self {
             root,
             item: root,
@@ -146,7 +145,7 @@ impl<'a> Scope<'a> {
         }
     }
 
-    pub(super) fn child(&'a self, item: &'a InMemDicomObject) -> Self {
+    pub(super) fn child(&'a self, item: &'a Dataset) -> Self {
         Self {
             root: self.root,
             item,
@@ -159,7 +158,7 @@ impl<'a> Scope<'a> {
     }
 
     /// A Functional Group Item of one Frame.
-    pub(super) fn frame_item(&'a self, item: &'a InMemDicomObject, frame: Frame<'a>) -> Self {
+    pub(super) fn frame_item(&'a self, item: &'a Dataset, frame: Frame<'a>) -> Self {
         Self {
             item,
             parent: Some(self),
@@ -172,7 +171,7 @@ impl<'a> Scope<'a> {
         std::ptr::eq(self.item, self.root)
     }
 
-    pub(super) fn parent_item(&self) -> Option<&'a InMemDicomObject> {
+    pub(super) fn parent_item(&self) -> Option<&'a Dataset> {
         self.parent.map(|parent| parent.item)
     }
 
@@ -196,7 +195,7 @@ impl<'a> Scope<'a> {
     }
 
     /// Searches this Frame's Per-Frame Item first, then the Shared Item.
-    pub(super) fn frame_groups(&self) -> impl Iterator<Item = &'a InMemDicomObject> {
+    pub(super) fn frame_groups(&self) -> impl Iterator<Item = &'a Dataset> {
         let frame = self.frame;
         frame
             .and_then(|frame| frame.per_frame)
@@ -205,7 +204,7 @@ impl<'a> Scope<'a> {
     }
 
     /// Items of the Shared and every Per-Frame Functional Groups Sequence Item.
-    pub(super) fn all_functional_group_items(&self) -> impl Iterator<Item = &'a InMemDicomObject> {
+    pub(super) fn all_functional_group_items(&self) -> impl Iterator<Item = &'a Dataset> {
         items(self.root, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE)
             .iter()
             .chain(items(self.root, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE))
@@ -220,26 +219,26 @@ pub(in crate::validation) fn raw_tag(tag: Tag) -> u32 {
     u32::from(tag.group()) << 16 | u32::from(tag.element())
 }
 
-pub(super) fn has(object: &InMemDicomObject, tag: Tag) -> bool {
+pub(super) fn has(object: &Dataset, tag: Tag) -> bool {
     object.get(tag).is_some()
 }
 
-pub(super) fn present(object: &InMemDicomObject, tag: Tag) -> Tri {
+pub(super) fn present(object: &Dataset, tag: Tag) -> Tri {
     has(object, tag).into()
 }
 
-pub(super) fn absent(object: &InMemDicomObject, tag: Tag) -> Tri {
+pub(super) fn absent(object: &Dataset, tag: Tag) -> Tri {
     (!has(object, tag)).into()
 }
 
 /// Present with at least one non-empty Value (PS3.5 7.4.1).
-pub(super) fn has_value(object: &InMemDicomObject, tag: Tag) -> bool {
+pub(super) fn has_value(object: &Dataset, tag: Tag) -> bool {
     object
         .get(tag)
         .is_some_and(|element| element_has_value(element.value()))
 }
 
-pub(super) fn element_has_value(value: &Value<InMemDicomObject>) -> bool {
+pub(super) fn element_has_value(value: &Value) -> bool {
     match value {
         Value::Sequence(sequence) => !sequence.items().is_empty(),
         Value::PixelSequence(_) => true,
@@ -262,7 +261,7 @@ fn text_has_value(text: &str) -> bool {
         .any(|character| !matches!(character, ' ' | '\0' | '^' | '='))
 }
 
-pub(in crate::validation) fn items(object: &InMemDicomObject, tag: Tag) -> &[InMemDicomObject] {
+pub(in crate::validation) fn items(object: &Dataset, tag: Tag) -> &[Dataset] {
     object
         .get(tag)
         .and_then(|element| element.items())
@@ -277,7 +276,7 @@ pub(crate) fn unpadded(value: &str) -> &str {
 
 /// Value `index` (1-based) of a string Attribute, without padding.
 pub(in crate::validation) fn string_value(
-    object: &InMemDicomObject,
+    object: &Dataset,
     tag: Tag,
     index: usize,
 ) -> Option<String> {
@@ -302,18 +301,18 @@ pub(in crate::validation) fn string_value(
 }
 
 /// Whether Value `index` (1-based) is one of `values`; absent counts as not.
-pub(super) fn value_in(object: &InMemDicomObject, tag: Tag, index: usize, values: &[&str]) -> Tri {
+pub(super) fn value_in(object: &Dataset, tag: Tag, index: usize, values: &[&str]) -> Tri {
     Tri::from(
         string_value(object, tag, index).is_some_and(|value| values.contains(&value.as_str())),
     )
 }
 
-pub(in crate::validation) fn integer_value(object: &InMemDicomObject, tag: Tag) -> Option<i64> {
+pub(in crate::validation) fn integer_value(object: &Dataset, tag: Tag) -> Option<i64> {
     object.get(tag)?.to_int::<i64>().ok()
 }
 
 /// Data Element Tag Values of an AT Attribute.
-pub(in crate::validation) fn tag_values(object: &InMemDicomObject, tag: Tag) -> Vec<Tag> {
+pub(in crate::validation) fn tag_values(object: &Dataset, tag: Tag) -> Vec<Tag> {
     match object.get(tag).map(|element| element.value()) {
         Some(Value::Primitive(PrimitiveValue::Tags(values))) => values.to_vec(),
         _ => Vec::new(),
@@ -331,6 +330,6 @@ pub(in crate::validation) fn is_private_creator(tag: Tag) -> bool {
 }
 
 /// The element's header-declared length, when defined.
-pub(super) fn declared_length(element: &dicom_object::mem::InMemElement) -> Option<u32> {
+pub(super) fn declared_length(element: &wsi_dicom_core::Element) -> Option<u32> {
     element.header().length().get()
 }

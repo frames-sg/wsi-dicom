@@ -6,33 +6,25 @@ const RELATIONS: &str = "intrinsic-wsi-dicom-attribute-relations";
 const SERIES_SET: &str = "intrinsic-wsi-dicom-series-set";
 const PARENT: &str = "1.2.826.0.1.3680043.10.999.922";
 
-fn texts(tag: Tag, vr: VR, values: &[&str]) -> InMemElement {
-    DataElement::new(
+fn texts(tag: Tag, vr: Vr, values: &[&str]) -> Element {
+    Element::new(
         tag,
         vr,
         PrimitiveValue::Strs(values.iter().map(|value| value.to_string()).collect()),
     )
 }
 
-fn pointers(tag: Tag, values: &[Tag]) -> InMemElement {
-    DataElement::new(
-        tag,
-        VR::AT,
-        PrimitiveValue::Tags(values.iter().copied().collect()),
-    )
+fn pointers(tag: Tag, values: &[Tag]) -> Element {
+    Element::new(tag, Vr::AT, PrimitiveValue::Tags(values.to_vec()))
 }
 
-fn us(tag: Tag, values: &[u16]) -> InMemElement {
-    DataElement::new(
-        tag,
-        VR::US,
-        PrimitiveValue::U16(values.iter().copied().collect()),
-    )
+fn us(tag: Tag, values: &[u16]) -> Element {
+    Element::new(tag, Vr::US, PrimitiveValue::U16(values.to_vec()))
 }
 
 /// An Original Attributes Sequence Item recording `nonconforming` with
 /// `modified` as the prior Values.
-fn original(modified: Vec<InMemElement>, nonconforming: Vec<InMemElement>) -> InMemElement {
+fn original(modified: Vec<Element>, nonconforming: Vec<Element>) -> Element {
     sq(
         tags::ORIGINAL_ATTRIBUTES_SEQUENCE,
         vec![item(vec![
@@ -45,20 +37,20 @@ fn original(modified: Vec<InMemElement>, nonconforming: Vec<InMemElement>) -> In
     )
 }
 
-fn empty_body_part() -> InMemElement {
-    DataElement::new(tags::BODY_PART_EXAMINED, VR::CS, PrimitiveValue::Empty)
+fn empty_body_part() -> Element {
+    Element::new(tags::BODY_PART_EXAMINED, Vr::CS, PrimitiveValue::Empty)
 }
 
-fn preparation_step(datetime: &str) -> InMemDicomObject {
+fn preparation_step(datetime: &str) -> Dataset {
     item(vec![sq(
         tags::SPECIMEN_PREPARATION_STEP_CONTENT_ITEM_SEQUENCE,
         vec![item(vec![
-            text(tags::VALUE_TYPE, VR::CS, "DATETIME"),
+            text(tags::VALUE_TYPE, Vr::CS, "DATETIME"),
             sq(
                 tags::CONCEPT_NAME_CODE_SEQUENCE,
                 vec![code("DCM", "111702", "DateTime of processing")],
             ),
-            text(tags::DATE_TIME, VR::DT, datetime),
+            text(tags::DATE_TIME, Vr::DT, datetime),
         ])],
     )])
 }
@@ -75,8 +67,8 @@ fn exported_wsi_passes_the_attribute_relations_rule() {
 fn conformant_relations_pass() {
     let cases: [(&str, Edit); 4] = [
         ("quadruped-orientation", |object| {
-            object.put(text(tags::ANATOMICAL_ORIENTATION_TYPE, VR::CS, "QUADRUPED"));
-            object.put(texts(tags::PATIENT_ORIENTATION, VR::CS, &["CRDIPA", "LE"]));
+            object.put(text(tags::ANATOMICAL_ORIENTATION_TYPE, Vr::CS, "QUADRUPED"));
+            object.put(texts(tags::PATIENT_ORIENTATION, Vr::CS, &["CRDIPA", "LE"]));
         }),
         ("nonconforming-recorded", |object| {
             object.put(original(
@@ -90,12 +82,12 @@ fn conformant_relations_pass() {
         ("calibration-pairs", |object| {
             object.put(texts(
                 tags::DATE_OF_LAST_CALIBRATION,
-                VR::DA,
+                Vr::DA,
                 &["20240101", "20250101"],
             ));
             object.put(texts(
                 tags::TIME_OF_LAST_CALIBRATION,
-                VR::TM,
+                Vr::TM,
                 &["120000", "080000"],
             ));
         }),
@@ -122,9 +114,9 @@ fn attribute_relations_fail_their_violations() {
         (
             "zero-concatenation-frames",
             |object| {
-                object.put(DataElement::new(
+                object.put(Element::new(
                     Tag(0x0020, 0x9168),
-                    VR::UL,
+                    Vr::UL,
                     PrimitiveValue::from(0_u32),
                 ));
             },
@@ -196,7 +188,7 @@ fn attribute_relations_fail_their_violations() {
                         ),
                         text(
                             tags::SELECTOR_SEQUENCE_POINTER_PRIVATE_CREATOR,
-                            VR::LO,
+                            Vr::LO,
                             "ACME",
                         ),
                     ],
@@ -218,7 +210,7 @@ fn attribute_relations_fail_their_violations() {
             "nonconforming-not-empty",
             |object| {
                 object.put(original(
-                    vec![text(tags::BODY_PART_EXAMINED, VR::CS, "CHEST")],
+                    vec![text(tags::BODY_PART_EXAMINED, Vr::CS, "CHEST")],
                     vec![pointers(
                         tags::SELECTOR_ATTRIBUTE,
                         &[tags::BODY_PART_EXAMINED],
@@ -231,8 +223,8 @@ fn attribute_relations_fail_their_violations() {
             "context-identifier",
             |object| {
                 let mut region = code("SCT", "818981001", "Abdomen");
-                region.put(text(tags::CONTEXT_IDENTIFIER, VR::CS, "0004"));
-                region.put(text(tags::MAPPING_RESOURCE, VR::CS, "DCMR"));
+                region.put(text(tags::CONTEXT_IDENTIFIER, Vr::CS, "0004"));
+                region.put(text(tags::MAPPING_RESOURCE, Vr::CS, "DCMR"));
                 object.put(sq(tags::ANATOMIC_REGION_SEQUENCE, vec![region]));
             },
             "without leading zeros",
@@ -245,15 +237,15 @@ fn attribute_relations_fail_their_violations() {
                     vec![item(vec![
                         text(
                             tags::REFERENCED_SOP_CLASS_UID,
-                            VR::UI,
+                            Vr::UI,
                             "1.2.840.10008.5.1.4.1.1.77.1.6",
                         ),
                         text(
                             tags::REFERENCED_SOP_INSTANCE_UID,
-                            VR::UI,
+                            Vr::UI,
                             "1.2.826.0.1.3680043.10.999.910",
                         ),
-                        text(tags::REFERENCED_FRAME_NUMBER, VR::IS, "0"),
+                        text(tags::REFERENCED_FRAME_NUMBER, Vr::IS, "0"),
                     ])],
                 ));
             },
@@ -264,7 +256,7 @@ fn attribute_relations_fail_their_violations() {
             |object| {
                 object.put(texts(
                     tags::PERFORMING_PHYSICIAN_NAME,
-                    VR::PN,
+                    Vr::PN,
                     &["A^B", "C^D", "E^F"],
                 ));
                 object.put(sq(
@@ -280,7 +272,7 @@ fn attribute_relations_fail_their_violations() {
                 object.put(sq(
                     tags::CONTRIBUTING_EQUIPMENT_SEQUENCE,
                     vec![item(vec![
-                        texts(tags::OPERATORS_NAME, VR::PN, &["A^B", "C^D"]),
+                        texts(tags::OPERATORS_NAME, Vr::PN, &["A^B", "C^D"]),
                         sq(
                             tags::OPERATOR_IDENTIFICATION_SEQUENCE,
                             vec![item(Vec::new())],
@@ -295,10 +287,10 @@ fn attribute_relations_fail_their_violations() {
             |object| {
                 object.put(texts(
                     tags::DATE_OF_LAST_CALIBRATION,
-                    VR::DA,
+                    Vr::DA,
                     &["20240101", "20250101"],
                 ));
-                object.put(texts(tags::TIME_OF_LAST_CALIBRATION, VR::TM, &["120000"]));
+                object.put(texts(tags::TIME_OF_LAST_CALIBRATION, Vr::TM, &["120000"]));
             },
             "when both are present they are pairs",
         ),
@@ -307,7 +299,7 @@ fn attribute_relations_fail_their_violations() {
             |object| {
                 object.put(texts(
                     tags::DATE_OF_LAST_CALIBRATION,
-                    VR::DA,
+                    Vr::DA,
                     &["20250101", "20240101"],
                 ));
             },
@@ -319,7 +311,7 @@ fn attribute_relations_fail_their_violations() {
                 object.put(sq(
                     tags::GROUP_OF_PATIENTS_IDENTIFICATION_SEQUENCE,
                     vec![item(vec![
-                        text(tags::PATIENT_ID, VR::LO, "M1"),
+                        text(tags::PATIENT_ID, Vr::LO, "M1"),
                         us(tags::SUBJECT_RELATIVE_POSITION_IN_IMAGE, &[0, 1, 1]),
                     ])],
                 ));
@@ -330,7 +322,7 @@ fn attribute_relations_fail_their_violations() {
             "color-space",
             |object| {
                 first_item(object, tags::OPTICAL_PATH_SEQUENCE, |path| {
-                    path.put(text(tags::COLOR_SPACE, VR::CS, "ADOBERGB"));
+                    path.put(text(tags::COLOR_SPACE, Vr::CS, "ADOBERGB"));
                 });
             },
             "are not those of ADOBERGB",
@@ -395,10 +387,10 @@ fn attribute_relations_fail_their_violations() {
                     vec![item(vec![sq(
                         tags::MEASURED_VALUE_SEQUENCE,
                         vec![item(vec![
-                            texts(tags::NUMERIC_VALUE, VR::DS, &["1", "2"]),
-                            DataElement::new(
+                            texts(tags::NUMERIC_VALUE, Vr::DS, &["1", "2"]),
+                            Element::new(
                                 tags::FLOATING_POINT_VALUE,
-                                VR::FD,
+                                Vr::FD,
                                 PrimitiveValue::F64([1.0].into_iter().collect()),
                             ),
                         ])],
@@ -413,15 +405,15 @@ fn attribute_relations_fail_their_violations() {
                 object.put(sq(
                     tags::ACQUISITION_CONTEXT_SEQUENCE,
                     vec![item(vec![
-                        text(tags::VALUE_TYPE, VR::CS, "NUMERIC"),
+                        text(tags::VALUE_TYPE, Vr::CS, "NUMERIC"),
                         sq(
                             tags::CONCEPT_NAME_CODE_SEQUENCE,
                             vec![code("SCT", "246205007", "Quantity")],
                         ),
-                        text(tags::NUMERIC_VALUE, VR::DS, "1"),
-                        DataElement::new(
+                        text(tags::NUMERIC_VALUE, Vr::DS, "1"),
+                        Element::new(
                             tags::FLOATING_POINT_VALUE,
-                            VR::FD,
+                            Vr::FD,
                             PrimitiveValue::F64([1.0, 2.0].into_iter().collect()),
                         ),
                         sq(
@@ -449,30 +441,30 @@ fn attribute_relations_fail_their_violations() {
         (
             "biped-orientation",
             |object| {
-                object.put(texts(tags::PATIENT_ORIENTATION, VR::CS, &["A", "FX"]));
+                object.put(texts(tags::PATIENT_ORIENTATION, Vr::CS, &["A", "FX"]));
             },
             "Value \"FX\" is not one to three of the abbreviations",
         ),
         (
             "quadruped-orientation",
             |object| {
-                object.put(text(tags::ANATOMICAL_ORIENTATION_TYPE, VR::CS, "QUADRUPED"));
-                object.put(texts(tags::PATIENT_ORIENTATION, VR::CS, &["LE", "CRDIPAL"]));
+                object.put(text(tags::ANATOMICAL_ORIENTATION_TYPE, Vr::CS, "QUADRUPED"));
+                object.put(texts(tags::PATIENT_ORIENTATION, Vr::CS, &["LE", "CRDIPAL"]));
             },
             "Value \"CRDIPAL\" is not one to three",
         ),
         (
             "laterality",
             |object| {
-                object.put(text(tags::IMAGE_LATERALITY, VR::CS, "R"));
-                object.put(text(tags::LATERALITY, VR::CS, "L"));
+                object.put(text(tags::IMAGE_LATERALITY, Vr::CS, "R"));
+                object.put(text(tags::LATERALITY, Vr::CS, "L"));
             },
             "Image Laterality (0020,0062) is R but Laterality (0020,0060) is L",
         ),
         (
             "laterality-modifier",
             |object| {
-                object.put(text(tags::IMAGE_LATERALITY, VR::CS, "L"));
+                object.put(text(tags::IMAGE_LATERALITY, Vr::CS, "L"));
                 let mut structure = code("SCT", "76752008", "Breast");
                 structure.put(sq(
                     tags::PRIMARY_ANATOMIC_STRUCTURE_MODIFIER_SEQUENCE,
@@ -496,7 +488,7 @@ fn attribute_relations_fail_their_violations() {
                             tags::REFERENCED_SOP_SEQUENCE,
                             vec![item(vec![text(
                                 tags::REFERENCED_SOP_CLASS_UID,
-                                VR::UI,
+                                Vr::UI,
                                 "1.2.840.10008.5.1.4.1.1.77.1.6",
                             )])],
                         )])],
@@ -512,7 +504,7 @@ fn attribute_relations_fail_their_violations() {
                     tags::HL7_STRUCTURED_DOCUMENT_REFERENCE_SEQUENCE,
                     vec![item(vec![text(
                         tags::REFERENCED_SOP_CLASS_UID,
-                        VR::UI,
+                        Vr::UI,
                         "1.2.840.10008.5.1.4.1.1.88.11",
                     )])],
                 ));
@@ -541,7 +533,7 @@ fn source_instances_are_not_images() {
                 "1.2.840.10008.5.1.4.1.1.30",
             ]
             .into_iter()
-            .map(|uid| item(vec![text(tags::REFERENCED_SOP_CLASS_UID, VR::UI, uid)]))
+            .map(|uid| item(vec![text(tags::REFERENCED_SOP_CLASS_UID, Vr::UI, uid)]))
             .collect(),
         ));
     });
@@ -567,8 +559,8 @@ fn icon_image_color_space_names_the_space_of_its_icc_profile() {
         object.put(sq(
             tags::ICON_IMAGE_SEQUENCE,
             vec![item(vec![
-                DataElement::new(tags::ICC_PROFILE, VR::OB, PrimitiveValue::from(profile)),
-                text(tags::COLOR_SPACE, VR::CS, "ADOBERGB"),
+                Element::new(tags::ICC_PROFILE, Vr::OB, PrimitiveValue::from(profile)),
+                text(tags::COLOR_SPACE, Vr::CS, "ADOBERGB"),
             ])],
         ));
     });
@@ -593,30 +585,30 @@ fn pair(root: &Path, name: &str, original: Edit, edit: Edit) -> PathBuf {
     std::fs::copy(&export, &copy).unwrap();
     edited(copy, |object| {
         let uid = "1.2.826.0.1.3680043.10.999.920";
-        object.put(text(tags::SOP_INSTANCE_UID, VR::UI, uid));
+        object.put(text(tags::SOP_INSTANCE_UID, Vr::UI, uid));
         object.meta_mut().media_storage_sop_instance_uid = uid.to_string();
-        object.put(text(tags::INSTANCE_NUMBER, VR::IS, "78"));
+        object.put(text(tags::INSTANCE_NUMBER, Vr::IS, "78"));
         edit(object);
     });
     directory
 }
 
-fn extraction(source: &str) -> InMemDicomObject {
+fn extraction(source: &str) -> Dataset {
     item(vec![
-        text(tags::MULTI_FRAME_SOURCE_SOP_INSTANCE_UID, VR::UI, source),
-        DataElement::new(
+        text(tags::MULTI_FRAME_SOURCE_SOP_INSTANCE_UID, Vr::UI, source),
+        Element::new(
             tags::SIMPLE_FRAME_LIST,
-            VR::UL,
+            Vr::UL,
             PrimitiveValue::U32([1].into_iter().collect()),
         ),
     ])
 }
 
-fn group(patient: &str, positions: [u16; 3]) -> InMemElement {
+fn group(patient: &str, positions: [u16; 3]) -> Element {
     sq(
         tags::GROUP_OF_PATIENTS_IDENTIFICATION_SEQUENCE,
         vec![item(vec![
-            text(tags::PATIENT_ID, VR::LO, patient),
+            text(tags::PATIENT_ID, Vr::LO, patient),
             us(tags::SUBJECT_RELATIVE_POSITION_IN_IMAGE, &positions),
         ])],
     )
@@ -629,7 +621,7 @@ fn set_relations_fail_their_violations() {
             "frame-extraction",
             // The parent, itself extracted from an Instance outside the set.
             |object| {
-                object.put(text(tags::SOP_INSTANCE_UID, VR::UI, PARENT));
+                object.put(text(tags::SOP_INSTANCE_UID, Vr::UI, PARENT));
                 object.meta_mut().media_storage_sop_instance_uid = PARENT.to_string();
                 object.put(sq(
                     tags::FRAME_EXTRACTION_SEQUENCE,
@@ -657,12 +649,12 @@ fn set_relations_fail_their_violations() {
             // Organism M1 imaged in a group the export describes as male...
             |object| {
                 object.put(group("M1", [1, 1, 1]));
-                object.put(text(tags::PATIENT_SEX, VR::CS, "M"));
+                object.put(text(tags::PATIENT_SEX, Vr::CS, "M"));
             },
             // ...and imaged alone as female.
             |object| {
-                object.put(text(tags::PATIENT_ID, VR::LO, "M1"));
-                object.put(text(tags::PATIENT_SEX, VR::CS, "F"));
+                object.put(text(tags::PATIENT_ID, Vr::LO, "M1"));
+                object.put(text(tags::PATIENT_SEX, Vr::CS, "F"));
             },
             "with Patient's Sex (0010,0040) (value withheld: identifying; 1 character), but member (value withheld: identifying; 2 characters) is (value withheld: identifying; 1 character), first differing at character 1 in",
         ),
@@ -670,14 +662,14 @@ fn set_relations_fail_their_violations() {
             "lossy-version",
             // Two files of one SOP Instance, the later reset to 00.
             |object| {
-                object.put(text(tags::SOP_INSTANCE_UID, VR::UI, PARENT));
+                object.put(text(tags::SOP_INSTANCE_UID, Vr::UI, PARENT));
                 object.meta_mut().media_storage_sop_instance_uid = PARENT.to_string();
-                object.put(text(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01"));
-                object.put(text(tags::LOSSY_IMAGE_COMPRESSION_RATIO, VR::DS, "10"));
-                object.put(text(tags::LOSSY_IMAGE_COMPRESSION_METHOD, VR::CS, "ISO_10918_1"));
+                object.put(text(tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "01"));
+                object.put(text(tags::LOSSY_IMAGE_COMPRESSION_RATIO, Vr::DS, "10"));
+                object.put(text(tags::LOSSY_IMAGE_COMPRESSION_METHOD, Vr::CS, "ISO_10918_1"));
             },
             |object| {
-                object.put(text(tags::SOP_INSTANCE_UID, VR::UI, PARENT));
+                object.put(text(tags::SOP_INSTANCE_UID, Vr::UI, PARENT));
                 object.meta_mut().media_storage_sop_instance_uid = PARENT.to_string();
             },
             "has Lossy Image Compression (0028,2110) 01 in",
@@ -693,16 +685,12 @@ fn set_relations_fail_their_violations() {
 
 /// Specimen Identifier `identifier` of the first Specimen Description Item,
 /// and its Specimen UID `uid` when given.
-fn identify_specimen(
-    object: &mut dicom_object::DefaultDicomObject,
-    identifier: &str,
-    uid: Option<&str>,
-) {
+fn identify_specimen(object: &mut wsi_dicom_core::DicomFile, identifier: &str, uid: Option<&str>) {
     let mut specimens = object.take(tags::SPECIMEN_DESCRIPTION_SEQUENCE).unwrap();
     let specimen = &mut specimens.items_mut().unwrap()[0];
-    specimen.put(text(tags::SPECIMEN_IDENTIFIER, VR::LO, identifier));
+    specimen.put(text(tags::SPECIMEN_IDENTIFIER, Vr::LO, identifier));
     if let Some(uid) = uid {
-        specimen.put(text(tags::SPECIMEN_UID, VR::UI, uid));
+        specimen.put(text(tags::SPECIMEN_UID, Vr::UI, uid));
     }
     object.put(specimens);
 }
@@ -727,20 +715,20 @@ fn set_relation_messages_withhold_identifying_values() {
             "withheld-shared",
             |object| {
                 object.put(group("MRN12345", [1, 1, 1]));
-                object.put(text(tags::PATIENT_SEX, VR::CS, "M"));
+                object.put(text(tags::PATIENT_SEX, Vr::CS, "M"));
             },
             |object| {
-                object.put(text(tags::PATIENT_ID, VR::LO, "MRN12345"));
-                object.put(text(tags::PATIENT_SEX, VR::CS, "F"));
+                object.put(text(tags::PATIENT_ID, Vr::LO, "MRN12345"));
+                object.put(text(tags::PATIENT_SEX, Vr::CS, "F"));
             },
         ),
         (
             "withheld-slide",
             |object| {
-                object.put(text(tags::CONTAINER_IDENTIFIER, VR::LO, "DOE^JANE"));
+                object.put(text(tags::CONTAINER_IDENTIFIER, Vr::LO, "DOE^JANE"));
             },
             |object| {
-                object.put(text(tags::CONTAINER_IDENTIFIER, VR::LO, "DOE^JOHN"));
+                object.put(text(tags::CONTAINER_IDENTIFIER, Vr::LO, "DOE^JOHN"));
             },
         ),
         (

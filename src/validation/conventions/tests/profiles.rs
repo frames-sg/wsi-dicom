@@ -84,10 +84,10 @@ fn conventions_do_not_change_dicom_results() {
     let dir = FixtureDir::new("dicom-unchanged");
     // A scan that fails conventions of every profile.
     let scan = Scan::conformant(3).edit_images(|object| {
-        object.remove_element(dicom_dictionary_std::tags::SPECIMEN_DESCRIPTION_SEQUENCE);
+        object.remove_element(wsi_dicom_core::tags::SPECIMEN_DESCRIPTION_SEQUENCE);
         object.put(fixture::text(
-            dicom_dictionary_std::tags::MODALITY,
-            dicom_core::VR::CS,
+            wsi_dicom_core::tags::MODALITY,
+            wsi_dicom_core::Vr::CS,
             "OT",
         ));
     });
@@ -153,7 +153,7 @@ fn an_unparsable_file_is_reported_not_evaluated_by_each_profile() {
 #[test]
 fn an_image_without_a_series_is_reported_not_evaluated() {
     let scan = Scan::conformant(6).edit(VOLUME_3, |object| {
-        object.remove_element(dicom_dictionary_std::tags::SERIES_INSTANCE_UID);
+        object.remove_element(wsi_dicom_core::tags::SERIES_INSTANCE_UID);
     });
     let dir = FixtureDir::new("no-series");
     let report = report(&scan.write(&dir.path), &[ConventionProfile::IheDpiaPyramid]);
@@ -202,8 +202,8 @@ fn the_catalog_names_and_cites_every_convention() {
 fn legacy_draft_selection_reports_the_published_dpia_options() {
     let scan = Scan::conformant(7).edit(VOLUME_1, |object| {
         object.put(fixture::text(
-            dicom_dictionary_std::tags::DIMENSION_ORGANIZATION_TYPE,
-            dicom_core::VR::CS,
+            wsi_dicom_core::tags::DIMENSION_ORGANIZATION_TYPE,
+            wsi_dicom_core::Vr::CS,
             "TILED_SPARSE",
         ));
     });
@@ -274,8 +274,7 @@ fn fail_on_conventions_fails_validation_on_a_failed_check() {
     // Type 3 in DICOM, Type 1 under WG26SP2025.
     let scan = Scan::conformant(9).edit(VOLUME_1, |object| {
         super::wg26::edit_specimen(object, |specimen| {
-            specimen
-                .remove_element(dicom_dictionary_std::tags::PRIMARY_ANATOMIC_STRUCTURE_SEQUENCE);
+            specimen.remove_element(wsi_dicom_core::tags::PRIMARY_ANATOMIC_STRUCTURE_SEQUENCE);
         });
     });
     let ungated = gated_report(&scan, "gate-off", false);

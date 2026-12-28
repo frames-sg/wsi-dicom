@@ -12,9 +12,9 @@ mod directory;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Tag;
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::{report, Declaration};
 use crate::validation::disclosure::{shown, shown_or};
@@ -94,7 +94,7 @@ impl Field {
         shown(self.tag(), value).to_string()
     }
 
-    fn value(self, object: &InMemDicomObject) -> Option<String> {
+    fn value(self, object: &Dataset) -> Option<String> {
         match self {
             Self::Tag(tag, _) => string_value(object, tag, 1),
             Self::SpecimenUids => {
@@ -141,7 +141,7 @@ struct Facts {
 impl DeidentificationCorpus {
     /// Records what the set check needs of `object`, read from `path`; an
     /// object of no pathology-slide IOD adds nothing.
-    pub(in crate::validation) fn observe(&mut self, path: &Path, object: &DefaultDicomObject) {
+    pub(in crate::validation) fn observe(&mut self, path: &Path, object: &DicomFile) {
         if iod_of(object).is_none() {
             return;
         }

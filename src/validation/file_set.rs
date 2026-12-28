@@ -47,7 +47,7 @@ pub(super) mod tests;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use dicom_core::Tag;
+use wsi_dicom_core::Tag;
 
 use super::disclosure::shown;
 use super::iod::file_set::basic_directory_sop_class;

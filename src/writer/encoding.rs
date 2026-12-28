@@ -7,7 +7,7 @@
 
 use std::io::{self, Write};
 
-use dicom_core::Tag;
+use wsi_dicom_core::Tag;
 
 pub(super) use wsi_dicom_annotations::format_dicom_decimal as format_ds;
 

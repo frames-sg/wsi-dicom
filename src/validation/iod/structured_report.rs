@@ -9,7 +9,7 @@
 //! inclusion; the Relationship Content Constraints, the Value Types an IOD
 //! permits, and the Templates are the content rule's to apply.
 
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::Dataset;
 
 use super::tables::DOCUMENT_CONSTRAINTS;
 use super::templates;
@@ -129,7 +129,7 @@ impl Template {
 impl TemplateRow {
     /// Whether the Content Item `item` has the Value Type and Concept Name
     /// this row constrains; for a by-reference row, `item` is the Target.
-    pub(in crate::validation) fn admits(&self, item: &InMemDicomObject) -> bool {
+    pub(in crate::validation) fn admits(&self, item: &Dataset) -> bool {
         templates::row_admits(self, item)
     }
 

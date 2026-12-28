@@ -2,8 +2,8 @@
 //! and the conventions that read the Transfer Syntax or the encoded Pixel
 //! Data, which Metadata does not hold, report that instead of a result.
 
-use dicom_core::VR;
-use dicom_dictionary_std::{tags, uids};
+use wsi_dicom_core::Vr;
+use wsi_dicom_core::{tags, uids};
 
 use super::fixture::text;
 use super::wg26::edit_specimen;
@@ -164,7 +164,7 @@ fn a_document_that_is_not_dicom_json_is_reported_not_evaluated() {
 fn fail_on_conventions_gates_a_json_document_on_failed_checks_only() {
     // A Barcode Value that is not a DICOM requirement but a WG-26 one.
     let failing = Scan::conformant(123).edit(LABEL, |object| {
-        object.put(text(tags::BARCODE_VALUE, VR::LT, ""));
+        object.put(text(tags::BARCODE_VALUE, Vr::LT, ""));
     });
     let dir = FixtureDir::new("json-gate");
     let path = document(&failing, &dir.path);

@@ -7,8 +7,8 @@
 use std::fmt;
 use std::ops::Range;
 
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
 
 use super::Findings;
 use crate::validation::iod::{items as sequence_items, string_value, MAX_NESTING};
@@ -19,7 +19,7 @@ pub(super) const MAX_DEPTH: usize = MAX_NESTING;
 pub(super) const MAX_ITEMS: usize = 200_000;
 
 pub(super) struct Node<'a> {
-    pub(super) object: &'a InMemDicomObject,
+    pub(super) object: &'a Dataset,
     pub(super) parent: Option<usize>,
     /// 1-based position in the parent's Content Sequence; 1 for the root.
     pub(super) position: u32,
@@ -40,12 +40,7 @@ pub(super) struct Tree<'a> {
 }
 
 impl<'a> Node<'a> {
-    fn new(
-        object: &'a InMemDicomObject,
-        parent: Option<usize>,
-        position: u32,
-        depth: usize,
-    ) -> Self {
+    fn new(object: &'a Dataset, parent: Option<usize>, position: u32, depth: usize) -> Self {
         let reference = object
             .get(tags::REFERENCED_CONTENT_ITEM_IDENTIFIER)
             .map(|element| element.to_multi_int::<i64>().unwrap_or_default());
@@ -75,7 +70,7 @@ impl<'a> Node<'a> {
 }
 
 impl<'a> Tree<'a> {
-    pub(super) fn of(root: &'a InMemDicomObject) -> Self {
+    pub(super) fn of(root: &'a Dataset) -> Self {
         let mut nodes = vec![Node::new(root, None, 1, 0)];
         let mut unread = 0;
         let mut next = 0;
@@ -166,7 +161,7 @@ impl<'a> Tree<'a> {
     /// The Referenced SOP Sequence Items of Content Item `index` when it is
     /// an IMAGE, WAVEFORM or COMPOSITE Item by value: the Composite SOP
     /// Instances it references (C.18.3 to C.18.5).
-    pub(super) fn instance_references(&self, index: usize) -> &'a [InMemDicomObject] {
+    pub(super) fn instance_references(&self, index: usize) -> &'a [Dataset] {
         let node = &self.nodes[index];
         if node.is_by_reference()
             || !matches!(node.value_type(), Some("IMAGE" | "WAVEFORM" | "COMPOSITE"))
@@ -213,9 +208,7 @@ impl<'a> Tree<'a> {
 /// the Instances the tree references: "not only the images and waveforms
 /// ..., but also all presentation states, Real World Value maps and other
 /// accompanying Composite Instances".
-pub(super) fn with_accompanying(
-    reference: &InMemDicomObject,
-) -> impl Iterator<Item = &InMemDicomObject> {
+pub(super) fn with_accompanying(reference: &Dataset) -> impl Iterator<Item = &Dataset> {
     let accompanying = [
         tags::REFERENCED_SOP_SEQUENCE,
         tags::REFERENCED_REAL_WORLD_VALUE_MAPPING_INSTANCE_SEQUENCE,

@@ -1,8 +1,8 @@
 //! The Search Transaction, QIDO-RS (PS3.18 10.6 and 8.3.4).
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Tag;
 
 use super::client::{Exchange, Request};
 use super::media::{reported_or_absent, JSON, XML, XML_ACCEPT};
@@ -180,7 +180,7 @@ fn studies(session: &mut Session<'_>, target: &mut Target) {
 /// The Study's Series, hierarchical (Table 10.6.1-1), with Instance Number
 /// asked for as an includefield: an Instance Level Attribute, which a Series
 /// search "shall not" return (10.6.3.3.2).
-fn series(session: &mut Session<'_>, target: &mut Target, study: &str) -> Vec<InMemDicomObject> {
+fn series(session: &mut Session<'_>, target: &mut Target, study: &str) -> Vec<Dataset> {
     let section = sec("10.6.1 Table 10.6.1-1, 10.6.3.3.2 Table 10.6.3-4");
     let mut verdict = Verdict::default();
     let path = format!("/studies/{study}/series");
@@ -240,7 +240,7 @@ fn instances(
     target: &mut Target,
     study: &str,
     series: &str,
-) -> Vec<InMemDicomObject> {
+) -> Vec<Dataset> {
     let section = sec("10.6.1 Table 10.6.1-1, 10.6.3.3.3 Table 10.6.3-5");
     let mut verdict = Verdict::default();
     let path = format!("/studies/{study}/series/{series}/instances");
@@ -296,7 +296,7 @@ fn instances(
 }
 
 /// The Instance to retrieve: the one given, else the Series' default.
-fn choose_instance(target: &mut Target, results: &[InMemDicomObject], verdict: &mut Verdict) {
+fn choose_instance(target: &mut Target, results: &[Dataset], verdict: &mut Verdict) {
     if let Some(instance) = &target.instance {
         match find_by(results, tags::SOP_INSTANCE_UID, instance) {
             Some(result) => target.frames = integer(result, tags::NUMBER_OF_FRAMES),
@@ -316,7 +316,7 @@ fn choose_instance(target: &mut Target, results: &[InMemDicomObject], verdict: &
     }
 }
 
-fn is_slide(object: &InMemDicomObject) -> bool {
+fn is_slide(object: &Dataset) -> bool {
     text(object, tags::SOP_CLASS_UID).as_deref() == Some(crate::VL_WSI_SOP_CLASS_UID)
 }
 
@@ -325,8 +325,8 @@ fn is_slide(object: &InMemDicomObject) -> bool {
 /// Microscopy Instance with the fewest Frames beyond one, so that a Frames
 /// request names two Frames and stays small; else any VL Whole Slide
 /// Microscopy Instance; else the first Instance.
-pub(super) fn default_instance(objects: &[InMemDicomObject]) -> Option<&InMemDicomObject> {
-    let frames = |object: &&InMemDicomObject| integer(object, tags::NUMBER_OF_FRAMES).unwrap_or(1);
+pub(super) fn default_instance(objects: &[Dataset]) -> Option<&Dataset> {
+    let frames = |object: &&Dataset| integer(object, tags::NUMBER_OF_FRAMES).unwrap_or(1);
     objects
         .iter()
         .filter(|object| is_slide(object))
@@ -345,8 +345,8 @@ fn paging(
     session: &mut Session<'_>,
     study: &str,
     series: Option<&str>,
-    all_series: &[InMemDicomObject],
-    instances: &[InMemDicomObject],
+    all_series: &[Dataset],
+    instances: &[Dataset],
 ) {
     let section = sec("8.3.4.4, 8.3.4.4.1 and 10.6.3.1 Table 10.6.3-1");
     let mut verdict = Verdict::default();
@@ -455,12 +455,7 @@ pub(super) fn warning_agent(verdict: &mut Verdict, line: &str, value: &str) {
 /// NativeDicomModel for XML (8.3.4.4.1); a Study that does not exist has no
 /// Series (the Hierarchical Search Method, PS3.4 C.4.1.3.1.1); Study Date
 /// and Study Time ranges match as one date-time (8.3.4.1.1).
-fn matching(
-    session: &mut Session<'_>,
-    target: &Target,
-    study: &str,
-    all_series: &[InMemDicomObject],
-) {
+fn matching(session: &mut Session<'_>, target: &Target, study: &str, all_series: &[Dataset]) {
     let section = sec("8.3.4.1, 8.3.4.1.1, 10.6.1.2.3 Table 10.6.1-5, 10.6.2 and 8.3.4.4.1");
     let mut verdict = Verdict::default();
     let series = format!("/studies/{study}/series");
@@ -505,8 +500,8 @@ fn matching(
 fn modality_matches(
     verdict: &mut Verdict,
     exchange: &Exchange,
-    results: &[InMemDicomObject],
-    all_series: &[InMemDicomObject],
+    results: &[Dataset],
+    all_series: &[Dataset],
 ) {
     let mut returned: Vec<String> = Vec::new();
     for result in results {
@@ -545,7 +540,7 @@ fn modality_matches(
 /// single Attribute of VR DT"): from the Study's date two minutes before its
 /// time until a time one minute before it, on a later date; or, near
 /// midnight, the mirror image.
-fn combined_date_time(study: &InMemDicomObject) -> Option<String> {
+fn combined_date_time(study: &Dataset) -> Option<String> {
     let date = text(study, tags::STUDY_DATE)?;
     if date.len() != 8 || !date.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -721,7 +716,7 @@ pub(super) fn search(
     verdict: &mut Verdict,
     path: &str,
     query: &str,
-) -> Option<(Exchange, Vec<InMemDicomObject>)> {
+) -> Option<(Exchange, Vec<Dataset>)> {
     let exchange = session.get(verdict, path, Some(query), JSON)?;
     let results = search_results(verdict, &exchange)?;
     Some((exchange, results))
@@ -729,10 +724,7 @@ pub(super) fn search(
 
 /// The results of a Search response: 200, application/dicom+json (10.6.4)
 /// and the DICOM JSON Model.
-pub(super) fn search_results(
-    verdict: &mut Verdict,
-    exchange: &Exchange,
-) -> Option<Vec<InMemDicomObject>> {
+pub(super) fn search_results(verdict: &mut Verdict, exchange: &Exchange) -> Option<Vec<Dataset>> {
     if !expect_status(verdict, exchange, &[200], "10.6.3.1") {
         return None;
     }
@@ -745,7 +737,7 @@ pub(super) fn search_results(
 fn no_instance_level(
     verdict: &mut Verdict,
     index: usize,
-    result: &InMemDicomObject,
+    result: &Dataset,
     level: &str,
     section: &str,
 ) {
@@ -763,7 +755,7 @@ fn no_instance_level(
 pub(super) fn return_keys(
     verdict: &mut Verdict,
     index: usize,
-    result: &InMemDicomObject,
+    result: &Dataset,
     keys: &[(Tag, &str)],
     table: &str,
 ) {

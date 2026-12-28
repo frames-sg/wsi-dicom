@@ -6,8 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dicom_dictionary_std::tags;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::facts::{describe_code, text, Facts, Kind};
 use super::specimen::{
@@ -192,7 +192,7 @@ pub(super) const ENTRIES: &[&ConventionEntry] = &[
 ];
 
 /// The order-number Attributes DPIA puts in the Request Attributes Sequence.
-const ORDER_NUMBERS: [(dicom_core::Tag, &str); 4] = [
+const ORDER_NUMBERS: [(wsi_dicom_core::Tag, &str); 4] = [
     (
         tags::PLACER_ORDER_NUMBER_IMAGING_SERVICE_REQUEST,
         "Placer Order Number / Imaging Service Request (0040,2016)",
@@ -211,11 +211,11 @@ const ORDER_NUMBERS: [(dicom_core::Tag, &str); 4] = [
     ),
 ];
 
-pub(super) fn file_checks(object: &DefaultDicomObject, facts: &Facts, out: &mut Out) {
+pub(super) fn file_checks(object: &DicomFile, facts: &Facts, out: &mut Out) {
     if facts.kind != Kind::Wsi {
         return;
     }
-    let root: &InMemDicomObject = object;
+    let root: &Dataset = object;
     let file = Subject::File(&facts.path);
     out.check(&REQUEST_ATTRIBUTES, file, request_attributes(root));
     order_numbers(root, facts, out);
@@ -340,7 +340,7 @@ fn each(
 }
 
 /// The Issuer of Accession Number Sequence's first Item, as compared.
-fn issuer(object: &InMemDicomObject) -> Option<(Option<String>, Option<String>, Option<String>)> {
+fn issuer(object: &Dataset) -> Option<(Option<String>, Option<String>, Option<String>)> {
     items(object, tags::ISSUER_OF_ACCESSION_NUMBER_SEQUENCE)
         .first()
         .map(|item| {
@@ -352,7 +352,7 @@ fn issuer(object: &InMemDicomObject) -> Option<(Option<String>, Option<String>, 
         })
 }
 
-fn request_attributes(root: &InMemDicomObject) -> Result<(), String> {
+fn request_attributes(root: &Dataset) -> Result<(), String> {
     let requests = items(root, tags::REQUEST_ATTRIBUTES_SEQUENCE);
     if requests.is_empty() {
         return Err("the Request Attributes Sequence (0040,0275) is absent or empty, but Appendix B maps the accession and Study Instance UID into it".into());
@@ -386,7 +386,7 @@ fn request_attributes(root: &InMemDicomObject) -> Result<(), String> {
     found.result()
 }
 
-fn order_numbers(root: &InMemDicomObject, facts: &Facts, out: &mut Out) {
+fn order_numbers(root: &Dataset, facts: &Facts, out: &mut Out) {
     let present: Vec<&str> = items(root, tags::REQUEST_ATTRIBUTES_SEQUENCE)
         .iter()
         .flat_map(|request| {
@@ -590,14 +590,14 @@ fn step_order(specimens: &[Specimen<'_>]) -> (Result<(), String>, bool) {
 }
 
 /// Patient Identity Removed YES with the Clean Structured Content Option.
-fn clean_structured_content(root: &InMemDicomObject) -> bool {
+fn clean_structured_content(root: &Dataset) -> bool {
     text(root, tags::PATIENT_IDENTITY_REMOVED).as_deref() == Some("YES")
         && items(root, tags::DEIDENTIFICATION_METHOD_CODE_SEQUENCE)
             .iter()
             .any(|code| is_code(code, "DCM", "113104"))
 }
 
-fn label_advisories(root: &InMemDicomObject, facts: &Facts, out: &mut Out) {
+fn label_advisories(root: &Dataset, facts: &Facts, out: &mut Out) {
     let file = Subject::File(&facts.path);
     if let (Some(barcode), Some(container)) = (&facts.barcode_value, &facts.container_identifier) {
         if barcode != container {

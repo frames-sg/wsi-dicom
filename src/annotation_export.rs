@@ -4,13 +4,13 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use dicom_dictionary_std::uids;
 use serde::Serialize;
 use wsi_dicom_annotations::{
     DiagnosticDisposition, DiagnosticSeverity, DicomAnnotationContext, DicomBundlePublication,
     PathologyAnnotationSet, PathologyCoordinateSpace, PathologyDicomDocuments,
     PathologyDicomTarget, PathologyDocumentWriteError,
 };
+use wsi_dicom_core::uids;
 
 use crate::calibration::sha256_hex;
 use crate::error::io_error;

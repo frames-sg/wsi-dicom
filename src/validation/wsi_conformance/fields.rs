@@ -1,9 +1,9 @@
 use std::fmt::Display;
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Element;
+use wsi_dicom_core::Tag;
+use wsi_dicom_core::{Dataset, DicomFile};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PixelSpacingMm {
@@ -12,9 +12,7 @@ pub(super) struct PixelSpacingMm {
 }
 
 impl PixelSpacingMm {
-    pub(super) fn from_shared_functional_groups(
-        object: &DefaultDicomObject,
-    ) -> Result<Self, String> {
+    pub(super) fn from_shared_functional_groups(object: &DicomFile) -> Result<Self, String> {
         let shared = sequence_items(
             object,
             tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE,
@@ -63,11 +61,7 @@ impl PixelSpacingMm {
 }
 
 /// The Attribute `tag`, which the reason it is missing calls `name`.
-fn present<'a>(
-    object: &'a InMemDicomObject,
-    tag: Tag,
-    name: &str,
-) -> Result<&'a InMemElement, String> {
+fn present<'a>(object: &'a Dataset, tag: Tag, name: &str) -> Result<&'a Element, String> {
     object
         .element(tag)
         .map_err(|_| format!("{name} is missing"))
@@ -76,29 +70,25 @@ fn present<'a>(
 /// The Value of the Attribute `tag` as `read` converts it; the reason it is
 /// missing or invalid calls it `name`.
 pub(super) fn required<'a, T, E: Display>(
-    object: &'a InMemDicomObject,
+    object: &'a Dataset,
     tag: Tag,
     name: &str,
-    read: impl FnOnce(&'a InMemElement) -> Result<T, E>,
+    read: impl FnOnce(&'a Element) -> Result<T, E>,
 ) -> Result<T, String> {
     read(present(object, tag, name)?).map_err(|err| format!("{name} is invalid: {err}"))
 }
 
 pub(super) fn sequence_items<'a>(
-    object: &'a InMemDicomObject,
+    object: &'a Dataset,
     tag: Tag,
     name: &str,
-) -> Result<&'a [InMemDicomObject], String> {
+) -> Result<&'a [Dataset], String> {
     present(object, tag, name)?
         .items()
         .ok_or_else(|| format!("{name} is not a sequence"))
 }
 
-pub(super) fn required_string(
-    object: &InMemDicomObject,
-    tag: Tag,
-    name: &str,
-) -> Result<String, String> {
+pub(super) fn required_string(object: &Dataset, tag: Tag, name: &str) -> Result<String, String> {
     let value = required_type_two_string(object, tag, name)?;
     if value.is_empty() {
         Err(format!("{name} is empty"))
@@ -108,17 +98,14 @@ pub(super) fn required_string(
 }
 
 pub(super) fn required_type_two_string(
-    object: &InMemDicomObject,
+    object: &Dataset,
     tag: Tag,
     name: &str,
 ) -> Result<String, String> {
-    required(object, tag, name, InMemElement::to_str).map(|value| value.trim().to_string())
+    required(object, tag, name, Element::to_str).map(|value| value.trim().to_string())
 }
 
-pub(super) fn optional_string(
-    object: &InMemDicomObject,
-    tag: Tag,
-) -> Result<Option<String>, String> {
+pub(super) fn optional_string(object: &Dataset, tag: Tag) -> Result<Option<String>, String> {
     match object.element(tag) {
         Ok(element) => {
             let value = element
@@ -137,19 +124,15 @@ pub(super) fn optional_string(
 }
 
 /// An integer Attribute's Value, when it is present and not negative.
-pub(super) fn optional_u64(object: &InMemDicomObject, tag: Tag) -> Option<u64> {
+pub(super) fn optional_u64(object: &Dataset, tag: Tag) -> Option<u64> {
     object.get(tag)?.to_int::<u64>().ok()
 }
 
-pub(super) fn required_u64(object: &InMemDicomObject, tag: Tag, name: &str) -> Result<u64, String> {
-    required(object, tag, name, InMemElement::to_int::<u64>)
+pub(super) fn required_u64(object: &Dataset, tag: Tag, name: &str) -> Result<u64, String> {
+    required(object, tag, name, Element::to_int::<u64>)
 }
 
-pub(super) fn required_positive_u64(
-    object: &InMemDicomObject,
-    tag: Tag,
-    name: &str,
-) -> Result<u64, String> {
+pub(super) fn required_positive_u64(object: &Dataset, tag: Tag, name: &str) -> Result<u64, String> {
     let value = required_u64(object, tag, name)?;
     if value == 0 {
         Err(format!("{name} must be positive"))
@@ -159,11 +142,11 @@ pub(super) fn required_positive_u64(
 }
 
 pub(super) fn required_finite_float64(
-    object: &InMemDicomObject,
+    object: &Dataset,
     tag: Tag,
     name: &str,
 ) -> Result<f64, String> {
-    let value = required(object, tag, name, InMemElement::to_float64)?;
+    let value = required(object, tag, name, Element::to_float64)?;
     if value.is_finite() {
         Ok(value)
     } else {
@@ -172,12 +155,12 @@ pub(super) fn required_finite_float64(
 }
 
 pub(super) fn require_numeric_value(
-    object: &InMemDicomObject,
+    object: &Dataset,
     tag: Tag,
     name: &str,
     expected: f64,
 ) -> Result<(), String> {
-    let value = required(object, tag, name, InMemElement::to_float64)?;
+    let value = required(object, tag, name, Element::to_float64)?;
     if value == expected {
         Ok(())
     } else {

@@ -418,9 +418,7 @@ fn a_fragment_holds_one_component_collection_per_transform_stage() {
     // A retrieved Frame has no Item delimiters, so it gives no evidence
     // that the source held its collections in only one Fragment.
     let mut metadata = super::rule::image((8, 16), 3, "YBR_RCT", vec![two.clone()]);
-    metadata
-        .take(dicom_dictionary_std::tags::PIXEL_DATA)
-        .unwrap();
+    metadata.take(wsi_dicom_core::tags::PIXEL_DATA).unwrap();
     let retrieved = super::super::check_retrieved_frames(
         std::path::Path::new("retrieved"),
         &metadata,

@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::Dataset;
 
 use super::records::REFERENCED_FILE_ID;
 use super::{content, file_id, read_dicomdir, structure, DICOMDIR};
@@ -25,8 +25,8 @@ pub(in crate::validation) struct DirectoryRecord {
     /// for a record of the Root Directory Entity and for one no Directory
     /// Entity reaches.
     pub(in crate::validation) ancestry: Vec<usize>,
-    /// Its own Attributes, as dicom-object reads its Item.
-    pub(in crate::validation) attributes: InMemDicomObject,
+    /// Attributes of the parsed Item.
+    pub(in crate::validation) attributes: Dataset,
     /// The canonical path of the file its Referenced File ID (0004,1500)
     /// names, when that resolves to a regular file inside the File-set root
     /// without leaving it.

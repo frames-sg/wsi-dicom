@@ -118,4 +118,4 @@ pub mod prelude {
 }
 
 pub(crate) const VL_WSI_SOP_CLASS_UID: &str =
-    dicom_dictionary_std::uids::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE;
+    wsi_dicom_core::uids::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE;

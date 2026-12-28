@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
+use wsi_dicom_core::{Dataset, FileMetaBuilder};
 
 use crate::coordinate::InstanceCoordinate;
 use crate::metadata::DicomMetadata;
@@ -87,7 +87,7 @@ impl DicomInstanceContext {
     pub(crate) fn build_dicom_object(
         &self,
         params: InstanceDicomObjectParams<'_>,
-    ) -> Result<InMemDicomObject, Error> {
+    ) -> Result<Dataset, Error> {
         build_dicom_object(DicomObjectParams {
             metadata: params.metadata,
             identifiers: DicomObjectIdentifiers {
@@ -144,7 +144,7 @@ impl DicomInstanceContext {
         }
     }
 
-    pub(crate) fn file_meta(&self, transfer_syntax_uid: &'static str) -> FileMetaTableBuilder {
+    pub(crate) fn file_meta(&self, transfer_syntax_uid: &'static str) -> FileMetaBuilder {
         vl_wsi_file_meta(&self.sop_instance_uid, transfer_syntax_uid)
     }
 
@@ -181,8 +181,8 @@ impl DicomInstanceContext {
 pub(crate) fn vl_wsi_file_meta(
     sop_instance_uid: &str,
     transfer_syntax_uid: &str,
-) -> FileMetaTableBuilder {
-    FileMetaTableBuilder::new()
+) -> FileMetaBuilder {
+    FileMetaBuilder::new()
         .media_storage_sop_class_uid(VL_WSI_SOP_CLASS_UID)
         .media_storage_sop_instance_uid(sop_instance_uid)
         .transfer_syntax(transfer_syntax_uid)

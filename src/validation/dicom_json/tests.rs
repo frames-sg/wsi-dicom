@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use dicom_dictionary_std::tags;
+use wsi_dicom_core::tags;
 
 use super::{validate_dicom_json_path, validate_json_bytes, DicomJsonOptions, JsonRun, Source};
 use crate::dicomweb::tests::fixture::{export_wsi, open, to_json};
@@ -302,7 +302,7 @@ fn exported(root: &Path, transfer_syntax: TransferSyntax) -> (String, Vec<u8>) {
     (json, icc)
 }
 
-fn icc(object: &dicom_object::InMemDicomObject) -> Option<Vec<u8>> {
+fn icc(object: &wsi_dicom_core::Dataset) -> Option<Vec<u8>> {
     if let Some(element) = object.get(tags::ICC_PROFILE) {
         return element.to_bytes().ok().map(|bytes| bytes.to_vec());
     }
@@ -553,7 +553,7 @@ fn search_results_read_with_their_model_violations() {
 /// the Values read all the same.
 #[test]
 fn string_and_numeric_string_values_are_checked_and_read_alike() {
-    use dicom_core::Tag;
+    use wsi_dicom_core::Tag;
     for (attribute, violations, read) in [
         (
             r#""00080008":{"vr":"CS","Value":["A","",null]}"#,
@@ -626,8 +626,8 @@ fn string_and_numeric_string_values_are_checked_and_read_alike() {
 /// VR, a trailing partial word left out, and text as it stands.
 #[test]
 fn fetched_bulk_data_is_read_by_value_representation() {
-    use dicom_core::value::PrimitiveValue;
-    use dicom_core::Tag;
+    use wsi_dicom_core::PrimitiveValue;
+    use wsi_dicom_core::Tag;
     let cases: Vec<(&str, &str, Vec<u8>, PrimitiveValue)> = vec![
         (
             "00280010",

@@ -1,8 +1,8 @@
 //! The IOD's Value Types and Relationship Content Constraints, by-reference
 //! relationships, and the SELECTED FROM Targets of SCOORD and TCOORD.
 
-use dicom_core::{DataElement, PrimitiveValue, VR};
-use dicom_dictionary_std::tags;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::{Element, PrimitiveValue, Vr};
 
 use super::fixtures::*;
 use super::{assert_fails, assert_passes};
@@ -53,7 +53,7 @@ fn a_relationship_the_table_does_not_permit_fails() {
 #[test]
 fn the_root_content_item_is_a_container() {
     let mut object = text_report();
-    object.put(text(tags::VALUE_TYPE, VR::CS, "TEXT"));
+    object.put(text(tags::VALUE_TYPE, Vr::CS, "TEXT"));
     assert_fails(
         object,
         "the root Content Item has Value Type (0040,A040) TEXT",
@@ -76,7 +76,7 @@ fn by_value_iods_forbid_by_reference_relationships() {
 }
 
 /// The NUM's INFERRED FROM the SCOORD of its Measurement Group, by-reference.
-fn inferred_from_region(class: &str) -> dicom_object::InMemDicomObject {
+fn inferred_from_region(class: &str) -> wsi_dicom_core::Dataset {
     let mut object = measurement_report(class);
     push_child(
         &mut object,
@@ -150,7 +150,7 @@ fn a_loop_of_by_reference_relationships_fails() {
             "TEXT",
             Some(code("DCM", "121071", "Finding")),
             vec![
-                text(tags::TEXT_VALUE, VR::UT, name),
+                text(tags::TEXT_VALUE, Vr::UT, name),
                 sq(
                     tags::CONTENT_SEQUENCE,
                     vec![by_reference("INFERRED FROM", &[1, other])],
@@ -243,9 +243,9 @@ fn the_image_an_scoord_is_selected_from_is_an_image() {
     );
 }
 
-fn temporal(elements: Vec<dicom_object::mem::InMemElement>) -> dicom_object::InMemDicomObject {
+fn temporal(elements: Vec<wsi_dicom_core::Element>) -> wsi_dicom_core::Dataset {
     let mut elements = elements;
-    elements.push(text(tags::TEMPORAL_RANGE_TYPE, VR::CS, "POINT"));
+    elements.push(text(tags::TEMPORAL_RANGE_TYPE, Vr::CS, "POINT"));
     content(
         "CONTAINS",
         "TCOORD",
@@ -254,15 +254,15 @@ fn temporal(elements: Vec<dicom_object::mem::InMemElement>) -> dicom_object::InM
     )
 }
 
-fn waveform(channels: &[u16]) -> dicom_object::InMemDicomObject {
+fn waveform(channels: &[u16]) -> wsi_dicom_core::Dataset {
     let mut sop = reference(
         "1.2.840.10008.5.1.4.1.1.9.1.1",
         "1.2.826.0.1.3680043.10.999.60.30",
     );
-    sop.put(DataElement::new(
+    sop.put(Element::new(
         tags::REFERENCED_WAVEFORM_CHANNELS,
-        VR::US,
-        PrimitiveValue::U16(channels.iter().copied().collect()),
+        Vr::US,
+        PrimitiveValue::U16(channels.to_vec()),
     ));
     content(
         "SELECTED FROM",
@@ -278,7 +278,7 @@ fn a_tcoord_is_selected_from_coordinates_images_or_waveforms() {
     push_child(
         &mut object,
         &GROUP,
-        temporal(vec![text(tags::REFERENCED_TIME_OFFSETS, VR::DS, "1.5")]),
+        temporal(vec![text(tags::REFERENCED_TIME_OFFSETS, Vr::DS, "1.5")]),
     );
     assert_fails(
         object,
@@ -288,7 +288,7 @@ fn a_tcoord_is_selected_from_coordinates_images_or_waveforms() {
 
 #[test]
 fn referenced_sample_positions_need_a_single_multiplex_group() {
-    let positions = || text(tags::REFERENCED_SAMPLE_POSITIONS, VR::UL, "5");
+    let positions = || text(tags::REFERENCED_SAMPLE_POSITIONS, Vr::UL, "5");
     let single = temporal(vec![
         positions(),
         sq(tags::CONTENT_SEQUENCE, vec![waveform(&[1, 1, 1, 2])]),

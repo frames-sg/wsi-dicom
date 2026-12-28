@@ -6,11 +6,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use dicom_core::value::{DataSetSequence, PrimitiveValue};
-use dicom_core::{DataElement, VR};
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
 use moxcms::ColorProfile;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, FileMetaBuilder};
+use wsi_dicom_core::{Element, Vr};
+use wsi_dicom_core::{PrimitiveValue, Sequence};
 
 use super::fixture::{export_wsi, frames, open, to_json};
 use super::mock::{MockRequest, MockResponse};
@@ -236,9 +236,9 @@ impl Slide {
     pub(super) fn export(root: &Path) -> Self {
         let path = export_wsi(root, "served", (4, 2, 2), TransferSyntax::Jpeg2000Lossless);
         let mut object = open(&path);
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::STUDY_DESCRIPTION,
-            VR::LO,
+            Vr::LO,
             PrimitiveValue::from(STUDY_DESCRIPTION),
         ));
         object.write_to_file(&path).unwrap();
@@ -265,9 +265,9 @@ impl Slide {
         let metadata = to_json(&object, &bulk);
         let mut coerced = (*object).clone();
         let original = coerced.get(tags::PATIENT_ID).cloned();
-        coerced.put(DataElement::new(
+        coerced.put(Element::new(
             tags::PATIENT_ID,
-            VR::LO,
+            Vr::LO,
             PrimitiveValue::from("COERCED"),
         ));
         let mut recorded = coerced.clone();
@@ -301,45 +301,43 @@ impl Slide {
     }
 }
 
-fn original_attributes(
-    original: Option<dicom_object::mem::InMemElement>,
-) -> dicom_object::mem::InMemElement {
-    let mut modified = InMemDicomObject::new_empty();
+fn original_attributes(original: Option<wsi_dicom_core::Element>) -> wsi_dicom_core::Element {
+    let mut modified = Dataset::new();
     if let Some(original) = original {
         modified.put(original);
     }
-    let mut item = InMemDicomObject::new_empty();
-    item.put(DataElement::new(
+    let mut item = Dataset::new();
+    item.put(Element::new(
         tags::ATTRIBUTE_MODIFICATION_DATE_TIME,
-        VR::DT,
+        Vr::DT,
         PrimitiveValue::from("20260101120000"),
     ));
-    item.put(DataElement::new(
+    item.put(Element::new(
         tags::MODIFYING_SYSTEM,
-        VR::LO,
+        Vr::LO,
         PrimitiveValue::from("MOCK"),
     ));
-    item.put(DataElement::new(
+    item.put(Element::new(
         tags::REASON_FOR_THE_ATTRIBUTE_MODIFICATION,
-        VR::CS,
+        Vr::CS,
         PrimitiveValue::from("COERCE"),
     ));
-    item.put(DataElement::new(
+    item.put(Element::new(
         tags::MODIFIED_ATTRIBUTES_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![modified]),
+        Vr::SQ,
+        Sequence::from(vec![modified]),
     ));
-    DataElement::new(
+    Element::new(
         tags::ORIGINAL_ATTRIBUTES_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![item]),
+        Vr::SQ,
+        Sequence::from(vec![item]),
     )
 }
 
 /// The Instance in Explicit VR Little Endian with native Pixel Data of its
 /// size; only its File Meta Information is read by the checks.
-fn explicit_copy(object: &dicom_object::DefaultDicomObject) -> Vec<u8> {
-    let mut data: InMemDicomObject = (**object).clone();
+fn explicit_copy(object: &wsi_dicom_core::DicomFile) -> Vec<u8> {
+    let mut data: Dataset = (**object).clone();
     let dimension = |tag| {
         object
             .get(tag)
@@ -347,12 +345,12 @@ fn explicit_copy(object: &dicom_object::DefaultDicomObject) -> Vec<u8> {
             .unwrap()
     };
     let size = dimension(tags::ROWS) * dimension(tags::COLUMNS) * 3 * frames(object).len();
-    data.put(DataElement::new(
+    data.put(Element::new(
         tags::PIXEL_DATA,
-        VR::OB,
+        Vr::OB,
         PrimitiveValue::from(vec![0u8; size + size % 2]),
     ));
-    let meta = FileMetaTableBuilder::new()
+    let meta = FileMetaBuilder::new()
         .transfer_syntax(uids::EXPLICIT_VR_LITTLE_ENDIAN)
         .media_storage_sop_class_uid(object.meta().media_storage_sop_class_uid())
         .media_storage_sop_instance_uid(object.meta().media_storage_sop_instance_uid());
@@ -364,7 +362,7 @@ fn explicit_copy(object: &dicom_object::DefaultDicomObject) -> Vec<u8> {
 
 /// The first ICC Profile (0028,2000), at the top level or in an Optical Path
 /// Sequence Item.
-fn icc_profile(object: &InMemDicomObject) -> Option<Vec<u8>> {
+fn icc_profile(object: &Dataset) -> Option<Vec<u8>> {
     if let Some(element) = object.get(tags::ICC_PROFILE) {
         return element.to_bytes().ok().map(|bytes| bytes.to_vec());
     }

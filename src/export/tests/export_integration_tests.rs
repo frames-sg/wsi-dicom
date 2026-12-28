@@ -141,9 +141,9 @@ fn export_dicom_writes_jpeg2000_lossless_vl_wsi_instances() {
     );
     assert!(report.instances[0].path.starts_with(&out));
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
-        object.meta().transfer_syntax,
+        object.meta().transfer_syntax_uid,
         TransferSyntax::Jpeg2000Lossless.uid()
     );
     assert_eq!(
@@ -185,11 +185,11 @@ fn export_dicom_writes_jpeg2000_lossless_vl_wsi_instances() {
         "TILED_FULL"
     );
     assert!(object.element(tags::PYRAMID_UID).is_ok());
-    assert_eq!(object.element(tags::PYRAMID_UID).unwrap().vr(), VR::UI);
-    assert_eq!(object.element(tags::PYRAMID_LABEL).unwrap().vr(), VR::LO);
+    assert_eq!(object.element(tags::PYRAMID_UID).unwrap().vr(), Vr::UI);
+    assert_eq!(object.element(tags::PYRAMID_LABEL).unwrap().vr(), Vr::LO);
     assert_eq!(
         object.element(tags::FRAME_OF_REFERENCE_UID).unwrap().vr(),
-        VR::UI
+        Vr::UI
     );
     assert_eq!(
         object
@@ -215,8 +215,8 @@ fn export_dicom_writes_jpeg2000_lossless_vl_wsi_instances() {
             .unwrap(),
         2
     );
-    assert_eq!(object.element(tags::SERIES_NUMBER).unwrap().vr(), VR::IS);
-    assert_eq!(object.element(tags::INSTANCE_NUMBER).unwrap().vr(), VR::IS);
+    assert_eq!(object.element(tags::SERIES_NUMBER).unwrap().vr(), Vr::IS);
+    assert_eq!(object.element(tags::INSTANCE_NUMBER).unwrap().vr(), Vr::IS);
     assert_eq!(
         object
             .element(tags::ACQUISITION_DATE)
@@ -237,7 +237,7 @@ fn export_dicom_writes_jpeg2000_lossless_vl_wsi_instances() {
     );
     assert_eq!(
         object.element(tags::NUMBER_OF_OPTICAL_PATHS).unwrap().vr(),
-        VR::UL
+        Vr::UL
     );
     assert!(object.element(tags::EXTENDED_OFFSET_TABLE).is_ok());
     assert!(object.element(tags::EXTENDED_OFFSET_TABLE_LENGTHS).is_ok());
@@ -291,7 +291,7 @@ fn grayscale_export_writes_the_monochrome2_conformance_attributes() {
     );
     assert!(report.instances[0].icc_profile_sha256.is_none());
     assert!(report.instances[0].icc_calibration_id.is_none());
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
         object
             .element(tags::PHOTOMETRIC_INTERPRETATION)
@@ -338,27 +338,23 @@ fn grayscale_export_writes_the_monochrome2_conformance_attributes() {
 
 #[test]
 fn export_rejects_multiple_source_optical_paths_without_publishing_an_instance() {
-    use dicom_core::{value::DataSetSequence, DataElement, VR};
-    use dicom_object::InMemDicomObject;
+    use wsi_dicom_core::Dataset;
+    use wsi_dicom_core::{Element, Sequence, Vr};
 
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("source.dcm");
     write_source_dicom(&source);
-    let mut object = dicom_object::open_file(&source).unwrap();
-    let paths: Vec<InMemDicomObject> = ["A", "B"]
+    let mut object = wsi_dicom_core::open_file(&source).unwrap();
+    let paths: Vec<Dataset> = ["A", "B"]
         .into_iter()
         .map(|id| {
-            InMemDicomObject::from_element_iter([DataElement::new(
-                tags::OPTICAL_PATH_IDENTIFIER,
-                VR::SH,
-                id,
-            )])
+            Dataset::from_element_iter([Element::new(tags::OPTICAL_PATH_IDENTIFIER, Vr::SH, id)])
         })
         .collect();
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::OPTICAL_PATH_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(paths),
+        Vr::SQ,
+        Sequence::from(paths),
     ));
     object.write_to_file(&source).unwrap();
     let out = tmp.path().join("out");
@@ -393,7 +389,7 @@ fn lossless_export_preserves_declared_source_lossy_history() {
     let raw_source = tmp.path().join("raw-source.dcm");
     let source = tmp.path().join("lossy-history-source.dcm");
     write_source_dicom(&raw_source);
-    let mut source_object = dicom_object::open_file(&raw_source).unwrap();
+    let mut source_object = wsi_dicom_core::open_file(&raw_source).unwrap();
     declare_lossy_history_for_test(&mut source_object, "ISO_10918_1\\ISO_15444_1", "8.5\\3.25");
     source_object.write_to_file(&source).unwrap();
 
@@ -412,7 +408,7 @@ fn lossless_export_preserves_declared_source_lossy_history() {
     })
     .unwrap();
 
-    let output = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let output = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
         output
             .element(tags::LOSSY_IMAGE_COMPRESSION)
@@ -450,7 +446,7 @@ fn folder_export_preserves_lossy_history_for_the_matching_level_only() {
     let source_level1 = source_dir.join("level1.dcm");
     write_source_dicom_with_dimensions(&source_level0, "1.2.826.0.1.3680043.10.999.901", 4, 4);
     write_source_dicom_with_dimensions(&source_level1, "1.2.826.0.1.3680043.10.999.902", 2, 2);
-    let mut lossy_level = dicom_object::open_file(&source_level0).unwrap();
+    let mut lossy_level = wsi_dicom_core::open_file(&source_level0).unwrap();
     declare_lossy_history_for_test(&mut lossy_level, "ISO_10918_1", "8.5");
     lossy_level.write_to_file(&source_level0).unwrap();
 
@@ -470,8 +466,8 @@ fn folder_export_preserves_lossy_history_for_the_matching_level_only() {
     .unwrap();
 
     assert_eq!(report.instances.len(), 2);
-    let level0 = dicom_object::open_file(&report.instances[0].path).unwrap();
-    let level1 = dicom_object::open_file(&report.instances[1].path).unwrap();
+    let level0 = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
+    let level1 = wsi_dicom_core::open_file(&report.instances[1].path).unwrap();
     assert_eq!(text(&level0, tags::LOSSY_IMAGE_COMPRESSION), "01");
     assert_eq!(
         text(&level0, tags::LOSSY_IMAGE_COMPRESSION_METHOD),
@@ -517,7 +513,7 @@ fn unicode_metadata_and_corrected_depth_round_trip_through_a_dicom_file() {
     })
     .unwrap();
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
         object
             .element(tags::SPECIFIC_CHARACTER_SET)
@@ -787,9 +783,9 @@ fn export_dicom_writes_htj2k_lossless_vl_wsi_instances() {
         TransferSyntax::Htj2kLossless.uid()
     );
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
-        object.meta().transfer_syntax.trim_end_matches('\0'),
+        object.meta().transfer_syntax_uid.trim_end_matches('\0'),
         TransferSyntax::Htj2kLossless.uid()
     );
     assert_eq!(
@@ -840,8 +836,8 @@ fn export_dicom_tags_sibling_levels_as_one_pyramid_series() {
 
     assert_eq!(report.instances.len(), 2);
 
-    let level0 = dicom_object::open_file(&report.instances[0].path).unwrap();
-    let level1 = dicom_object::open_file(&report.instances[1].path).unwrap();
+    let level0 = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
+    let level1 = wsi_dicom_core::open_file(&report.instances[1].path).unwrap();
     let series_uid = level0
         .element(tags::SERIES_INSTANCE_UID)
         .unwrap()
@@ -964,7 +960,7 @@ fn export_dicom_can_limit_to_single_pyramid_level() {
     assert_eq!(report.instances[0].level, 1);
     assert_eq!(report.instances[0].frame_count, 1);
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
         object
             .element(tags::TOTAL_PIXEL_MATRIX_COLUMNS)
@@ -1017,9 +1013,9 @@ fn export_dicom_jpeg_baseline_reencodes_non_passthrough_source() {
     assert_eq!(report.metrics.routes.cpu_fallback_frames, 2);
     assert_eq!(report.metrics.route_unclassified_frames(), 0);
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
-        object.meta().transfer_syntax.trim_end_matches('\0'),
+        object.meta().transfer_syntax_uid.trim_end_matches('\0'),
         TransferSyntax::JpegBaseline8Bit.uid()
     );
     assert_eq!(
@@ -1085,7 +1081,7 @@ fn jpeg_baseline_fallback_frame_decodes_to_source_pixels() {
     })
     .unwrap();
     assert_eq!(report.metrics.routes.jpeg_decode_fallback_frames, 1);
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     let fragments = object
         .element(tags::PIXEL_DATA)
         .unwrap()

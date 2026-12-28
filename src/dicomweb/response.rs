@@ -4,9 +4,9 @@
 
 use std::collections::BTreeMap;
 
-use dicom_core::Tag;
-use dicom_object::mem::InMemElement;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Element;
+use wsi_dicom_core::Tag;
 
 use super::client::Exchange;
 use super::media::{MediaType, JSON};
@@ -93,17 +93,14 @@ pub(crate) fn expect_json(
     verdict: &mut Verdict,
     exchange: &Exchange,
     reference: &str,
-) -> Option<Vec<InMemDicomObject>> {
+) -> Option<Vec<Dataset>> {
     expect_media_type(verdict, exchange, JSON, reference)?;
     data_sets(verdict, exchange)
 }
 
 /// The Data Sets of a DICOM JSON payload, its JSON Model violations
 /// recorded.
-pub(crate) fn data_sets(
-    verdict: &mut Verdict,
-    exchange: &Exchange,
-) -> Option<Vec<InMemDicomObject>> {
+pub(crate) fn data_sets(verdict: &mut Verdict, exchange: &Exchange) -> Option<Vec<Dataset>> {
     match read_json_data_sets(&exchange.body, &BTreeMap::new()) {
         Ok((objects, violations)) => {
             if let Some(violations) = violations {
@@ -185,12 +182,12 @@ pub(crate) fn expect_multipart<'e>(
 }
 
 /// The trimmed text of a Data Set's Attribute.
-pub(crate) fn text(object: &InMemDicomObject, tag: Tag) -> Option<String> {
+pub(crate) fn text(object: &Dataset, tag: Tag) -> Option<String> {
     object.get(tag).and_then(element_text)
 }
 
 /// The trimmed text of an Attribute's Values.
-pub(crate) fn element_text(element: &InMemElement) -> Option<String> {
+pub(crate) fn element_text(element: &Element) -> Option<String> {
     element
         .to_str()
         .ok()
@@ -198,18 +195,14 @@ pub(crate) fn element_text(element: &InMemElement) -> Option<String> {
 }
 
 /// The first of `objects` whose Attribute `tag` is `value`.
-pub(crate) fn find_by<'o>(
-    objects: &'o [InMemDicomObject],
-    tag: Tag,
-    value: &str,
-) -> Option<&'o InMemDicomObject> {
+pub(crate) fn find_by<'o>(objects: &'o [Dataset], tag: Tag, value: &str) -> Option<&'o Dataset> {
     objects
         .iter()
         .find(|object| text(object, tag).as_deref() == Some(value))
 }
 
 /// An Attribute's first Value as an unsigned integer.
-pub(crate) fn integer(object: &InMemDicomObject, tag: Tag) -> Option<u64> {
+pub(crate) fn integer(object: &Dataset, tag: Tag) -> Option<u64> {
     object
         .get(tag)
         .and_then(|element| element.to_int::<u64>().ok())

@@ -33,10 +33,10 @@ mod tests;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use dicom_core::value::DataSetSequence;
-use dicom_core::{DataElement, Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Sequence;
+use wsi_dicom_core::{Dataset, DicomFile};
+use wsi_dicom_core::{Element, Tag, Vr};
 
 use super::iod::structured_report::{document_constraints_of_sop_class, DocumentConstraints};
 use super::iod::{dicom_edition, items, validated_sop_class, Family, EDITION};
@@ -88,7 +88,7 @@ const MAX_RETURNED: usize = 50;
 /// The SR document check of an object of A.35.1, A.35.2, A.35.3 or A.35.13.
 pub(in crate::validation) fn run_structured_report_check(
     label: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
 ) -> Option<ValidationCheck> {
     let constraints = constraints(object).filter(|found| found.iod != KEY_OBJECT_SELECTION)?;
     Some(check_document(
@@ -102,7 +102,7 @@ pub(in crate::validation) fn run_structured_report_check(
 /// The Key Object Selection Document check of an object of A.35.4.
 pub(in crate::validation) fn run_key_object_selection_check(
     label: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
 ) -> Option<ValidationCheck> {
     let constraints = constraints(object).filter(|found| found.iod == KEY_OBJECT_SELECTION)?;
     Some(check_document(
@@ -120,11 +120,11 @@ pub(in crate::validation) fn run_key_object_selection_check(
 /// and TCOORD Items. A by-reference Item there names a Content Item of the
 /// referenced document, which the record does not hold, so its Target is not
 /// examined. The record parse bounds the nesting this walk reads.
-pub(in crate::validation) fn content_item_violations(items: &[InMemDicomObject]) -> Vec<String> {
-    let root = InMemDicomObject::from_element_iter([DataElement::new(
+pub(in crate::validation) fn content_item_violations(items: &[Dataset]) -> Vec<String> {
+    let root = Dataset::from_element_iter([Element::new(
         tags::CONTENT_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(items.to_vec()),
+        Vr::SQ,
+        Sequence::from(items.to_vec()),
     )]);
     let tree = Tree::of(&root);
     let mut findings = Findings::returning();
@@ -136,14 +136,14 @@ pub(in crate::validation) fn content_item_violations(items: &[InMemDicomObject])
 /// The Content Constraints of the document IOD of the SOP Class the object
 /// is validated as (`validated_sop_class`), as the IOD checks select it;
 /// `None` for an object of another IOD.
-fn constraints(object: &DefaultDicomObject) -> Option<&'static DocumentConstraints> {
+fn constraints(object: &DicomFile) -> Option<&'static DocumentConstraints> {
     validated_sop_class(object).and_then(document_constraints_of_sop_class)
 }
 
 /// The Referenced SOP Sequence Items of `study`, one Item of a Hierarchical
 /// SOP Instance Reference Macro Sequence (Table C.17-3): the Instances it
 /// lists, Series by Series.
-fn study_instances(study: &InMemDicomObject) -> impl Iterator<Item = &InMemDicomObject> {
+fn study_instances(study: &Dataset) -> impl Iterator<Item = &Dataset> {
     items(study, tags::REFERENCED_SERIES_SEQUENCE)
         .iter()
         .flat_map(|series| items(series, tags::REFERENCED_SOP_SEQUENCE))
@@ -151,17 +151,17 @@ fn study_instances(study: &InMemDicomObject) -> impl Iterator<Item = &InMemDicom
 
 /// The Instances every Study of the Hierarchical SOP Instance Reference
 /// Macro Sequence `tag` lists.
-fn listed_instances(root: &InMemDicomObject, tag: Tag) -> impl Iterator<Item = &InMemDicomObject> {
+fn listed_instances(root: &Dataset, tag: Tag) -> impl Iterator<Item = &Dataset> {
     items(root, tag).iter().flat_map(study_instances)
 }
 
 fn check_document(
     label: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     constraints: &'static DocumentConstraints,
     rule: &str,
 ) -> ValidationCheck {
-    let root: &InMemDicomObject = object;
+    let root: &Dataset = object;
     let tree = Tree::of(root);
     let mut findings = Findings::default();
     tree.note_limits(&mut findings);

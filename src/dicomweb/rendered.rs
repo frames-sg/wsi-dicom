@@ -1,8 +1,8 @@
 //! Rendered Frames (PS3.18 10.4.1.1.3, Mandatory in Table 10.3-2) and
 //! Thumbnails (10.4.1.1.4, Optional), checked from their image headers.
 
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
 
 use super::client::{Exchange, Redirects, Request};
 use super::media::reported_or_absent;
@@ -25,7 +25,7 @@ pub(super) const VIEWPORT: u32 = 64;
 
 /// Rendered Frame 1: image/jpeg (Default) at its size and in a viewport,
 /// and image/png (Required) at its size.
-pub(super) fn run(session: &mut Session<'_>, target: &Target, object: Option<&InMemDicomObject>) {
+pub(super) fn run(session: &mut Session<'_>, target: &Target, object: Option<&Dataset>) {
     if let Some(reason) = session.unavailable(target, DicomWebTransaction::Rendered) {
         session.not_run(RENDERED_NAME, RENDERED_SECTIONS, &reason);
         return;
@@ -121,7 +121,7 @@ fn single_part(verdict: &mut Verdict, exchange: &Exchange) {
 }
 
 /// Columns and Rows of a Frame.
-pub(super) fn frame_size(object: &InMemDicomObject) -> Option<(u32, u32)> {
+pub(super) fn frame_size(object: &Dataset) -> Option<(u32, u32)> {
     Some((
         u32::try_from(integer(object, tags::COLUMNS)?).ok()?,
         u32::try_from(integer(object, tags::ROWS)?).ok()?,

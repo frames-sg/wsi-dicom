@@ -1,75 +1,66 @@
 //! Unit tests for the pixel rules on minimal in-memory objects; tests that
 //! validate exported files live in src/validation/tests/.
 
-use dicom_core::value::DataSetSequence;
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject};
+use wsi_dicom_core::Sequence;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile, FileMetaBuilder};
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
 
 use super::instance::{validate_icc_rule, validate_image_metadata_rule};
 use super::nested::Nested;
 use super::pixel_attributes::validate_pixel_attributes_rule;
 use super::VL_WSI;
 
-fn unsigned(tag: Tag, value: u16) -> InMemElement {
-    DataElement::new(tag, VR::US, PrimitiveValue::from(value))
+fn unsigned(tag: Tag, value: u16) -> Element {
+    Element::new(tag, Vr::US, PrimitiveValue::from(value))
 }
 
-fn unsigned_values(tag: Tag, values: &[u16]) -> InMemElement {
-    DataElement::new(
-        tag,
-        VR::US,
-        PrimitiveValue::U16(values.iter().copied().collect()),
-    )
+fn unsigned_values(tag: Tag, values: &[u16]) -> Element {
+    Element::new(tag, Vr::US, PrimitiveValue::U16(values.to_vec()))
 }
 
 /// The pixel attributes rule, with the walk of the object's nested Items
 /// the dispatch shares.
-fn pixel_attributes_rule(object: &DefaultDicomObject, iod: &str) -> Result<(), String> {
+fn pixel_attributes_rule(object: &DicomFile, iod: &str) -> Result<(), String> {
     validate_pixel_attributes_rule(object, iod, &Nested::of(object))
 }
 
-fn icc_rule(object: &DefaultDicomObject, iod: &str) -> Result<(), String> {
+fn icc_rule(object: &DicomFile, iod: &str) -> Result<(), String> {
     validate_icc_rule(object, iod, &Nested::of(object))
 }
 
-fn text(tag: Tag, vr: VR, value: &str) -> InMemElement {
-    DataElement::new(tag, vr, PrimitiveValue::from(value))
+fn text(tag: Tag, vr: Vr, value: &str) -> Element {
+    Element::new(tag, vr, PrimitiveValue::from(value))
 }
 
-fn integer_strings(tag: Tag, values: &[&str]) -> InMemElement {
-    DataElement::new(
+fn integer_strings(tag: Tag, values: &[&str]) -> Element {
+    Element::new(
         tag,
-        VR::IS,
+        Vr::IS,
         PrimitiveValue::Strs(values.iter().map(|value| value.to_string()).collect()),
     )
 }
 
-fn words(tag: Tag, values: &[u16]) -> InMemElement {
-    DataElement::new(
-        tag,
-        VR::OW,
-        PrimitiveValue::U16(values.iter().copied().collect()),
-    )
+fn words(tag: Tag, values: &[u16]) -> Element {
+    Element::new(tag, Vr::OW, PrimitiveValue::U16(values.to_vec()))
 }
 
-fn bytes(tag: Tag, vr: VR, values: Vec<u8>) -> InMemElement {
-    DataElement::new(tag, vr, PrimitiveValue::U8(values.into()))
+fn bytes(tag: Tag, vr: Vr, values: Vec<u8>) -> Element {
+    Element::new(tag, vr, PrimitiveValue::U8(values))
 }
 
-fn sequence(tag: Tag, items: Vec<InMemDicomObject>) -> InMemElement {
-    DataElement::new(tag, VR::SQ, DataSetSequence::from(items))
+fn sequence(tag: Tag, items: Vec<Dataset>) -> Element {
+    Element::new(tag, Vr::SQ, Sequence::from(items))
 }
 
-fn item(elements: Vec<InMemElement>) -> InMemDicomObject {
-    InMemDicomObject::from_element_iter(elements)
+fn item(elements: Vec<Element>) -> Dataset {
+    Dataset::from_element_iter(elements)
 }
 
-fn object(transfer_syntax: &str, elements: Vec<InMemElement>) -> DefaultDicomObject {
+fn object(transfer_syntax: &str, elements: Vec<Element>) -> DicomFile {
     item(elements)
         .with_meta(
-            FileMetaTableBuilder::new()
+            FileMetaBuilder::new()
                 .media_storage_sop_class_uid(crate::VL_WSI_SOP_CLASS_UID)
                 .media_storage_sop_instance_uid("1.2.826.0.1.3680043.10.999.900")
                 .transfer_syntax(transfer_syntax),
@@ -78,10 +69,10 @@ fn object(transfer_syntax: &str, elements: Vec<InMemElement>) -> DefaultDicomObj
 }
 
 /// The top-level sample format of a VL WSI image.
-fn pixels(samples: u16, photometric: &str, bits: u16) -> Vec<InMemElement> {
+fn pixels(samples: u16, photometric: &str, bits: u16) -> Vec<Element> {
     let mut elements = vec![
         unsigned(tags::SAMPLES_PER_PIXEL, samples),
-        text(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, photometric),
+        text(tags::PHOTOMETRIC_INTERPRETATION, Vr::CS, photometric),
         unsigned(tags::ROWS, 16),
         unsigned(tags::COLUMNS, 16),
         unsigned(tags::BITS_ALLOCATED, bits),
@@ -95,19 +86,19 @@ fn pixels(samples: u16, photometric: &str, bits: u16) -> Vec<InMemElement> {
     elements
 }
 
-fn image(transfer_syntax: &str, photometric: &str, bits: u16) -> DefaultDicomObject {
+fn image(transfer_syntax: &str, photometric: &str, bits: u16) -> DicomFile {
     let samples = if photometric == "MONOCHROME2" { 1 } else { 3 };
     object(transfer_syntax, pixels(samples, photometric, bits))
 }
 
 #[track_caller]
-fn metadata_error(object: &DefaultDicomObject, expected: &str) {
+fn metadata_error(object: &DicomFile, expected: &str) {
     let error = validate_image_metadata_rule(object, VL_WSI).expect_err("violation");
     assert!(error.contains(expected), "{error}");
 }
 
 #[track_caller]
-fn attributes_error(object: &DefaultDicomObject, expected: &str) {
+fn attributes_error(object: &DicomFile, expected: &str) {
     let error = pixel_attributes_rule(object, VL_WSI).expect_err("violation");
     assert!(error.contains(expected), "{error}");
 }
@@ -209,11 +200,11 @@ fn monochrome_mpeg2_metadata_is_permitted_for_wsi() {
     attributes.extend([
         unsigned(tags::ROWS, 1080),
         unsigned(tags::COLUMNS, 1920),
-        text(tags::CINE_RATE, VR::IS, "30"),
+        text(tags::CINE_RATE, Vr::IS, "30"),
     ]);
     let mut full_hd = object(uids::MPEG2MPHL, attributes);
     validate_image_metadata_rule(&full_hd, VL_WSI).unwrap();
-    full_hd.put(text(tags::CINE_RATE, VR::IS, "60"));
+    full_hd.put(text(tags::CINE_RATE, Vr::IS, "60"));
     metadata_error(&full_hd, "1080 Rows permit only 25 or 30 frames per second");
 }
 
@@ -281,7 +272,7 @@ fn motion_syntaxes_are_rejected_with_their_attribute_departures() {
     let mut ntsc = pixels(3, "YBR_PARTIAL_420", 8);
     ntsc.extend([
         unsigned(tags::ROWS, 576),
-        text(tags::CINE_RATE, VR::IS, "30"),
+        text(tags::CINE_RATE, Vr::IS, "30"),
     ]);
     metadata_error(
         &object(uids::MPEG2MPML, ntsc),
@@ -292,7 +283,7 @@ fn motion_syntaxes_are_rejected_with_their_attribute_departures() {
     bd.extend([
         unsigned(tags::ROWS, 1080),
         unsigned(tags::COLUMNS, 1920),
-        text(tags::FRAME_TIME, VR::DS, "20"),
+        text(tags::FRAME_TIME, Vr::DS, "20"),
     ]);
     metadata_error(
         &object(uids::MPEG4HP41BD, bd),
@@ -309,7 +300,7 @@ fn motion_syntaxes_are_rejected_with_their_attribute_departures() {
     rate.extend([
         unsigned(tags::ROWS, 1080),
         unsigned(tags::COLUMNS, 1920),
-        text(tags::CINE_RATE, VR::IS, "60"),
+        text(tags::CINE_RATE, Vr::IS, "60"),
     ]);
     metadata_error(
         &object(uids::MPEG4HP41, rate),
@@ -324,7 +315,7 @@ fn motion_syntaxes_are_rejected_with_their_attribute_departures() {
         );
     }
     let mut stereo = pixels(3, "YBR_PARTIAL_420", 8);
-    stereo.push(text(tags::STEREO_PAIRS_PRESENT, VR::CS, "YES"));
+    stereo.push(text(tags::STEREO_PAIRS_PRESENT, Vr::CS, "YES"));
     metadata_error(
         &object(uids::MPEG4HP422D, stereo),
         "Stereo Pairs Present YES (shall be NO or absent)",
@@ -444,13 +435,13 @@ fn each_syntax_admits_its_table_within_the_wsi_photometric_interpretations() {
     }
 }
 
-fn wsi_with(elements: Vec<InMemElement>) -> DefaultDicomObject {
+fn wsi_with(elements: Vec<Element>) -> DicomFile {
     let mut all = pixels(1, "MONOCHROME2", 8);
     all.extend(elements);
     object(uids::EXPLICIT_VR_LITTLE_ENDIAN, all)
 }
 
-fn icon(elements: Vec<InMemElement>) -> DefaultDicomObject {
+fn icon(elements: Vec<Element>) -> DicomFile {
     wsi_with(vec![sequence(
         tags::ICON_IMAGE_SEQUENCE,
         vec![item(icon_fields(elements))],
@@ -459,9 +450,9 @@ fn icon(elements: Vec<InMemElement>) -> DefaultDicomObject {
 
 /// A DICOMDIR whose one IMAGE Directory Record has an Icon Image of
 /// `elements` over a valid 2x3 monochrome icon.
-fn record_icon(elements: Vec<InMemElement>) -> DefaultDicomObject {
+fn record_icon(elements: Vec<Element>) -> DicomFile {
     let record = item(vec![
-        text(tags::DIRECTORY_RECORD_TYPE, VR::CS, "IMAGE"),
+        text(tags::DIRECTORY_RECORD_TYPE, Vr::CS, "IMAGE"),
         sequence(tags::ICON_IMAGE_SEQUENCE, vec![item(icon_fields(elements))]),
     ]);
     object(
@@ -471,17 +462,17 @@ fn record_icon(elements: Vec<InMemElement>) -> DefaultDicomObject {
 }
 
 /// A valid 2x3 monochrome icon with `elements` replacing or adding to it.
-fn icon_fields(elements: Vec<InMemElement>) -> Vec<InMemElement> {
+fn icon_fields(elements: Vec<Element>) -> Vec<Element> {
     let mut fields = vec![
         unsigned(tags::SAMPLES_PER_PIXEL, 1),
-        text(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, "MONOCHROME2"),
+        text(tags::PHOTOMETRIC_INTERPRETATION, Vr::CS, "MONOCHROME2"),
         unsigned(tags::ROWS, 2),
         unsigned(tags::COLUMNS, 3),
         unsigned(tags::BITS_ALLOCATED, 8),
         unsigned(tags::BITS_STORED, 8),
         unsigned(tags::HIGH_BIT, 7),
         unsigned(tags::PIXEL_REPRESENTATION, 0),
-        bytes(tags::PIXEL_DATA, VR::OB, vec![0; 6]),
+        bytes(tags::PIXEL_DATA, Vr::OB, vec![0; 6]),
     ];
     for element in elements {
         fields.retain(|field| field.header().tag != element.header().tag);
@@ -499,7 +490,7 @@ fn icon_images_follow_the_icon_restrictions() {
             "Samples per Pixel is 3; Icon Images have a single sample per pixel",
         ),
         (
-            text(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, "RGB"),
+            text(tags::PHOTOMETRIC_INTERPRETATION, Vr::CS, "RGB"),
             "Photometric Interpretation is RGB; Icon Images are MONOCHROME1, MONOCHROME2 or PALETTE COLOR",
         ),
         (
@@ -527,7 +518,7 @@ fn icon_images_follow_the_icon_restrictions() {
             "Pixel Aspect Ratio (0028,0034) is present; Icon Image pixels are square",
         ),
         (
-            bytes(tags::PIXEL_DATA, VR::OB, vec![0; 4]),
+            bytes(tags::PIXEL_DATA, Vr::OB, vec![0; 4]),
             "Pixel Data (7FE0,0010) holds 4 bytes; Native Format requires 6 bytes for 2 Rows x 3 Columns",
         ),
     ] {
@@ -539,7 +530,7 @@ fn icon_images_follow_the_icon_restrictions() {
             unsigned(tags::BITS_ALLOCATED, 1),
             unsigned(tags::BITS_STORED, 1),
             unsigned(tags::HIGH_BIT, 0),
-            bytes(tags::PIXEL_DATA, VR::OB, vec![0; 2]),
+            bytes(tags::PIXEL_DATA, Vr::OB, vec![0; 2]),
         ]),
         VL_WSI,
     )
@@ -570,7 +561,7 @@ fn directory_record_icons_follow_annex_f_and_the_image_pixel_macro() {
             "Pixel Aspect Ratio",
         ),
         (
-            bytes(tags::PIXEL_DATA, VR::OB, vec![0; 4]),
+            bytes(tags::PIXEL_DATA, Vr::OB, vec![0; 4]),
             "Pixel Data (7FE0,0010) holds 4 bytes; Native Format requires 6 bytes for 2 Rows x 3 Columns",
         ),
     ] {
@@ -584,9 +575,9 @@ fn directory_record_icons_follow_annex_f_and_the_image_pixel_macro() {
     }
 }
 
-fn palette_icon(descriptor: [u16; 3], entries: Vec<u8>) -> DefaultDicomObject {
+fn palette_icon(descriptor: [u16; 3], entries: Vec<u8>) -> DicomFile {
     icon(vec![
-        text(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, "PALETTE COLOR"),
+        text(tags::PHOTOMETRIC_INTERPRETATION, Vr::CS, "PALETTE COLOR"),
         unsigned_values(tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR, &descriptor),
         unsigned_values(
             tags::GREEN_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
@@ -598,15 +589,15 @@ fn palette_icon(descriptor: [u16; 3], entries: Vec<u8>) -> DefaultDicomObject {
         ),
         bytes(
             tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
-            VR::OW,
+            Vr::OW,
             entries.clone(),
         ),
         bytes(
             tags::GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA,
-            VR::OW,
+            Vr::OW,
             entries.clone(),
         ),
-        bytes(tags::BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA, VR::OW, entries),
+        bytes(tags::BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA, Vr::OW, entries),
     ])
 }
 
@@ -649,7 +640,7 @@ fn palette_icons_need_eight_bit_samples_and_consistent_tables() {
     }
 }
 
-fn optical_path_palette(samples: u16, palette: Vec<InMemElement>) -> DefaultDicomObject {
+fn optical_path_palette(samples: u16, palette: Vec<Element>) -> DicomFile {
     let photometric = if samples == 1 { "MONOCHROME2" } else { "RGB" };
     let mut elements = pixels(samples, photometric, 8);
     elements.push(sequence(
@@ -662,7 +653,7 @@ fn optical_path_palette(samples: u16, palette: Vec<InMemElement>) -> DefaultDico
     object(uids::EXPLICIT_VR_LITTLE_ENDIAN, elements)
 }
 
-fn segmented_palette(descriptor: [u16; 3], segments: &[u16]) -> Vec<InMemElement> {
+fn segmented_palette(descriptor: [u16; 3], segments: &[u16]) -> Vec<Element> {
     vec![
         unsigned_values(tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR, &descriptor),
         unsigned_values(
@@ -709,15 +700,15 @@ fn optical_path_palettes_are_sixteen_bit_single_sample_tables() {
                 ),
                 bytes(
                     tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
-                    VR::OW,
+                    Vr::OW,
                     entries.clone(),
                 ),
                 bytes(
                     tags::GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA,
-                    VR::OW,
+                    Vr::OW,
                     entries.clone(),
                 ),
-                bytes(tags::BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA, VR::OW, entries),
+                bytes(tags::BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA, Vr::OW, entries),
             ],
         )
     };
@@ -807,7 +798,7 @@ fn pixel_padding_lies_in_the_stored_range_with_ordered_limits() {
     let padding = |value: u16, limit: Option<u16>, photometric: &str| {
         let mut elements = vec![
             unsigned(tags::PIXEL_PADDING_VALUE, value),
-            text(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, photometric),
+            text(tags::PHOTOMETRIC_INTERPRETATION, Vr::CS, photometric),
         ];
         elements.extend(limit.map(|limit| unsigned(tags::PIXEL_PADDING_RANGE_LIMIT, limit)));
         wsi_with(elements)
@@ -853,7 +844,7 @@ fn icon_icc_profiles_follow_the_dicom_profile_constraints() {
         ));
         elements.push(sequence(
             tags::ICON_IMAGE_SEQUENCE,
-            vec![item(vec![bytes(tags::ICC_PROFILE, VR::OB, profile)])],
+            vec![item(vec![bytes(tags::ICC_PROFILE, Vr::OB, profile)])],
         ));
         object(uids::EXPLICIT_VR_LITTLE_ENDIAN, elements)
     };
@@ -874,33 +865,33 @@ fn icon_icc_profiles_follow_the_dicom_profile_constraints() {
     }
 }
 
-fn tag_value(tag: Tag, value: Tag) -> InMemElement {
-    DataElement::new(tag, VR::AT, PrimitiveValue::Tags(vec![value].into()))
+fn tag_value(tag: Tag, value: Tag) -> Element {
+    Element::new(tag, Vr::AT, PrimitiveValue::Tags(vec![value]))
 }
 
 /// One Frame for each (Dimension Index Value, Z Offset in Slide Coordinate
 /// System) of `frames`, the Attribute of the Plane Position (Slide) Functional
 /// Group that the one Dimension Index Sequence Item indexes.
-fn focal_planes(frames: &[(u32, &str)]) -> DefaultDicomObject {
-    let frames: Vec<(u32, InMemElement)> = frames
+fn focal_planes(frames: &[(u32, &str)]) -> DicomFile {
+    let frames: Vec<(u32, Element)> = frames
         .iter()
         .map(|(index, depth)| (*index, z_offset(depth)))
         .collect();
     plane_positions(&frames, Vec::new(), Vec::new())
 }
 
-fn z_offset(depth: &str) -> InMemElement {
-    text(tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, VR::DS, depth)
+fn z_offset(depth: &str) -> Element {
+    text(tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, Vr::DS, depth)
 }
 
 /// One Frame for each (Dimension Index Value, Plane Position (Slide)
 /// Attribute) of `frames`; the one Dimension Index Sequence Item indexes that
 /// Attribute. `shared` goes in the Shared Item and `top` at the top level.
 fn plane_positions(
-    frames: &[(u32, InMemElement)],
-    shared: Vec<InMemElement>,
-    top: Vec<InMemElement>,
-) -> DefaultDicomObject {
+    frames: &[(u32, Element)],
+    shared: Vec<Element>,
+    top: Vec<Element>,
+) -> DicomFile {
     let pointer = frames[0].1.header().tag;
     let per_frame = frames
         .iter()
@@ -908,9 +899,9 @@ fn plane_positions(
             item(vec![
                 sequence(
                     tags::FRAME_CONTENT_SEQUENCE,
-                    vec![item(vec![DataElement::new(
+                    vec![item(vec![Element::new(
                         tags::DIMENSION_INDEX_VALUES,
-                        VR::UL,
+                        Vr::UL,
                         PrimitiveValue::from(*index),
                     )])],
                 ),
@@ -929,7 +920,7 @@ fn plane_positions(
         ),
     ]);
     let mut elements = vec![
-        text(tags::NUMBER_OF_FRAMES, VR::IS, &frames.len().to_string()),
+        text(tags::NUMBER_OF_FRAMES, Vr::IS, &frames.len().to_string()),
         sequence(tags::DIMENSION_INDEX_SEQUENCE, vec![dimension]),
         sequence(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, vec![item(shared)]),
         sequence(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE, per_frame),
@@ -944,9 +935,9 @@ fn integer_index_values_are_compared_exactly() {
     let column = |index: u32, position: i32| {
         (
             index,
-            DataElement::new(
+            Element::new(
                 tags::COLUMN_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX,
-                VR::SL,
+                Vr::SL,
                 PrimitiveValue::from(position),
             ),
         )
@@ -986,13 +977,13 @@ fn integer_index_values_are_compared_exactly() {
 fn a_lone_focal_plane_spreads_only_within_the_imaged_volume_depth() {
     use super::geometry::validate_dimension_rule;
     let depth = || {
-        vec![DataElement::new(
+        vec![Element::new(
             tags::IMAGED_VOLUME_DEPTH,
-            VR::FL,
+            Vr::FL,
             PrimitiveValue::from(4.0f32),
         )]
     };
-    let lone = |depths: [&str; 2]| -> Vec<(u32, InMemElement)> {
+    let lone = |depths: [&str; 2]| -> Vec<(u32, Element)> {
         depths.iter().map(|value| (1, z_offset(value))).collect()
     };
     validate_dimension_rule(&plane_positions(
@@ -1023,20 +1014,20 @@ fn a_lone_index_of_x_offsets_spreads_only_within_half_a_pixel() {
     let measures = || {
         vec![sequence(
             tags::PIXEL_MEASURES_SEQUENCE,
-            vec![item(vec![DataElement::new(
+            vec![item(vec![Element::new(
                 tags::PIXEL_SPACING,
-                VR::DS,
+                Vr::DS,
                 PrimitiveValue::Strs(["0.0005", "0.00025"].map(String::from).into()),
             )])],
         )]
     };
-    let lone = |offsets: [&str; 2]| -> Vec<(u32, InMemElement)> {
+    let lone = |offsets: [&str; 2]| -> Vec<(u32, Element)> {
         offsets
             .iter()
             .map(|value| {
                 (
                     1,
-                    text(tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, VR::DS, value),
+                    text(tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, Vr::DS, value),
                 )
             })
             .collect()
@@ -1087,7 +1078,7 @@ fn frames_of_one_index_may_spread_until_they_reach_another_index() {
 
 /// The violations in the message of the failed series set check of
 /// `objects`, each of a file name.
-fn series_set_violations(objects: &[(&str, DefaultDicomObject)]) -> String {
+fn series_set_violations(objects: &[(&str, DicomFile)]) -> String {
     use super::series_set::{run_series_set_check, SeriesFacts};
     use crate::validation::iod::EDITION;
     let facts: Vec<SeriesFacts> = objects
@@ -1112,13 +1103,13 @@ fn images_of_two_slides_sharing_a_frame_of_reference_fail_the_series_set() {
         object(
             uids::EXPLICIT_VR_LITTLE_ENDIAN,
             vec![
-                text(tags::SOP_INSTANCE_UID, VR::UI, instance),
+                text(tags::SOP_INSTANCE_UID, Vr::UI, instance),
                 text(
                     tags::FRAME_OF_REFERENCE_UID,
-                    VR::UI,
+                    Vr::UI,
                     "1.2.826.0.1.3680043.10.999.1",
                 ),
-                text(tags::CONTAINER_IDENTIFIER, VR::LO, container),
+                text(tags::CONTAINER_IDENTIFIER, Vr::LO, container),
             ],
         )
     };
@@ -1142,13 +1133,13 @@ fn a_dimension_organization_indexing_other_attributes_fails_the_series_set() {
         object(
             uids::EXPLICIT_VR_LITTLE_ENDIAN,
             vec![
-                text(tags::SOP_INSTANCE_UID, VR::UI, instance),
+                text(tags::SOP_INSTANCE_UID, Vr::UI, instance),
                 sequence(
                     tags::DIMENSION_INDEX_SEQUENCE,
                     vec![item(vec![
                         text(
                             tags::DIMENSION_ORGANIZATION_UID,
-                            VR::UI,
+                            Vr::UI,
                             "1.2.826.0.1.3680043.10.999.5",
                         ),
                         tag_value(tags::DIMENSION_INDEX_POINTER, pointer),
@@ -1179,19 +1170,19 @@ fn frame_references_to_unknown_optical_paths_and_specimens_are_counted_from_the_
             tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE,
             vec![item(vec![text(
                 tags::OPTICAL_PATH_IDENTIFIER,
-                VR::SH,
+                Vr::SH,
                 identifier,
             )])],
         )
     };
-    let specimen = |uid: &str| item(vec![text(tags::SPECIMEN_UID, VR::UI, uid)]);
+    let specimen = |uid: &str| item(vec![text(tags::SPECIMEN_UID, Vr::UI, uid)]);
     let reference = |uid: &str| sequence(tags::SPECIMEN_REFERENCE_SEQUENCE, vec![specimen(uid)]);
     let image = object(
         uids::EXPLICIT_VR_LITTLE_ENDIAN,
         vec![
             sequence(
                 tags::OPTICAL_PATH_SEQUENCE,
-                vec![item(vec![text(tags::OPTICAL_PATH_IDENTIFIER, VR::SH, "1")])],
+                vec![item(vec![text(tags::OPTICAL_PATH_IDENTIFIER, Vr::SH, "1")])],
             ),
             sequence(
                 tags::SPECIMEN_DESCRIPTION_SEQUENCE,
@@ -1251,13 +1242,13 @@ fn with_fill_bytes(stream: &[u8], marker: usize, count: usize) -> Vec<u8> {
 
 /// A VL WSI object in the JPEG-LS Near-Lossless Transfer Syntax whose Lossy
 /// Image Compression is 00 and whose one Frame is `stream`.
-fn near_lossless_wsi(stream: Vec<u8>) -> DefaultDicomObject {
+fn near_lossless_wsi(stream: Vec<u8>) -> DicomFile {
     declared_lossless(uids::JPEGLS_NEAR_LOSSLESS, stream)
 }
 
 /// A VL WSI object in Transfer Syntax `syntax` whose Lossy Image Compression
 /// is 00 and whose one Frame is `stream`.
-fn declared_lossless(syntax: &str, stream: Vec<u8>) -> DefaultDicomObject {
+fn declared_lossless(syntax: &str, stream: Vec<u8>) -> DicomFile {
     let mut stream = stream;
     if stream.len() % 2 == 1 {
         stream.push(0);
@@ -1265,13 +1256,14 @@ fn declared_lossless(syntax: &str, stream: Vec<u8>) -> DefaultDicomObject {
     object(
         syntax,
         vec![
-            text(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "00"),
-            DataElement::new(
+            text(tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "00"),
+            Element::new(
                 tags::PIXEL_DATA,
-                VR::OB,
-                dicom_core::value::Value::PixelSequence(
-                    dicom_core::value::PixelFragmentSequence::new(Vec::<u32>::new(), vec![stream]),
-                ),
+                Vr::OB,
+                wsi_dicom_core::Value::PixelSequence(wsi_dicom_core::PixelSequence::new(
+                    Vec::<u32>::new(),
+                    vec![stream],
+                )),
             ),
         ],
     )

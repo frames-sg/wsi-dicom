@@ -11,9 +11,9 @@ use cms::content_info::ContentInfo;
 use cms::enveloped_data::{EnvelopedData, RecipientInfo};
 use der::asn1::ObjectIdentifier;
 use der::Decode;
-use dicom_core::VR;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Vr;
 
 use super::Findings;
 use crate::validation::digital_signatures::{der_encoding, RSA_ENCRYPTION};
@@ -36,7 +36,7 @@ const fn oid(text: &str) -> ObjectIdentifier {
 }
 
 /// Holds each Item of the Encrypted Attributes Sequence to PS3.15 E.1.1.
-pub(super) fn check_encrypted_attributes(object: &InMemDicomObject, findings: &mut Findings) {
+pub(super) fn check_encrypted_attributes(object: &Dataset, findings: &mut Findings) {
     let sequence = items(object, tags::ENCRYPTED_ATTRIBUTES_SEQUENCE);
     for (index, item) in sequence.iter().enumerate() {
         check_transfer_syntax(item, index, findings);
@@ -58,7 +58,7 @@ fn item_label(index: usize) -> String {
 /// encoded with a DICOM Transfer Syntax", which narrows the Standard or
 /// Private syntax PS3.3 C.12.1.1.4.1 otherwise admits. That PS3.3 Table
 /// C.12-1 admits only Explicit VR Little Endian ones is the encoding check's.
-fn check_transfer_syntax(item: &InMemDicomObject, index: usize, findings: &mut Findings) {
+fn check_transfer_syntax(item: &Dataset, index: usize, findings: &mut Findings) {
     let uid = string_value(item, tags::ENCRYPTED_CONTENT_TRANSFER_SYNTAX_UID, 1);
     if uid.as_deref().is_some_and(is_dicom_transfer_syntax) {
         return;
@@ -81,12 +81,12 @@ fn check_transfer_syntax(item: &InMemDicomObject, index: usize, findings: &mut F
 /// its JPEG arc by prefix, so the registration makes the lookup exact; a
 /// syntax that encodes no Data Set, such as SMPTE ST 2110, is not one.
 fn is_dicom_transfer_syntax(uid: &str) -> bool {
-    defines_data_set_encoding(uid) && check_value_format(VR::UI, uid).is_ok()
+    defines_data_set_encoding(uid) && check_value_format(Vr::UI, uid).is_ok()
 }
 
 /// E.1.1: the Data Set is encrypted, as CMS EnvelopedData, with RSA key
 /// transport to every recipient and Triple DES or AES content encryption.
-fn check_enveloped_data(item: &InMemDicomObject) -> Result<(), String> {
+fn check_enveloped_data(item: &Dataset) -> Result<(), String> {
     let bytes = item
         .get(tags::ENCRYPTED_CONTENT)
         .ok_or("is absent; E.1.1 stores the encrypted Data Set in it")?

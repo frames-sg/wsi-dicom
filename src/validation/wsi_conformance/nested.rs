@@ -5,9 +5,9 @@
 
 use std::fmt;
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Tag;
 
 use crate::validation::iod::{element_label, MAX_NESTING};
 
@@ -22,12 +22,12 @@ pub(super) struct Nested<'a> {
 /// A Data Set the walk found, and the Sequence and Item index (from 0) of
 /// each step to it from the top-level Data Set.
 pub(super) struct Found<'a> {
-    pub(super) item: &'a InMemDicomObject,
+    pub(super) item: &'a Dataset,
     steps: Vec<(Tag, usize)>,
 }
 
 impl<'a> Nested<'a> {
-    pub(super) fn of(object: &'a InMemDicomObject) -> Self {
+    pub(super) fn of(object: &'a Dataset) -> Self {
         let mut nested = Self {
             profiles: Vec::new(),
             icons: Vec::new(),
@@ -36,7 +36,7 @@ impl<'a> Nested<'a> {
         nested
     }
 
-    fn visit(&mut self, data_set: &'a InMemDicomObject, steps: &mut Vec<(Tag, usize)>) {
+    fn visit(&mut self, data_set: &'a Dataset, steps: &mut Vec<(Tag, usize)>) {
         if data_set.element(tags::ICC_PROFILE).is_ok() {
             self.profiles.push(Found {
                 item: data_set,

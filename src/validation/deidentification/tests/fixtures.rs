@@ -8,11 +8,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use dicom_core::value::DataSetSequence;
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::Sequence;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile};
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
 
 use crate::test_support::NoExternalTools;
 use crate::validation::deidentification::DEIDENTIFICATION_RULE;
@@ -56,15 +55,15 @@ fn exported_pyramid(root: &Path) -> Vec<PathBuf> {
     .instances
     .remove(0)
     .path;
-    let mut copy = dicom_object::open_file(&first).expect("exported file");
+    let mut copy = wsi_dicom_core::open_file(&first).expect("exported file");
     let uid = "1.2.826.0.1.3680043.10.999.777";
-    copy.put(text(tags::SOP_INSTANCE_UID, VR::UI, uid));
+    copy.put(text(tags::SOP_INSTANCE_UID, Vr::UI, uid));
     copy.meta_mut().media_storage_sop_instance_uid = uid.to_string();
-    copy.put(text(tags::INSTANCE_NUMBER, VR::IS, "2"));
+    copy.put(text(tags::INSTANCE_NUMBER, Vr::IS, "2"));
     let second = root.join("original").join("copy.dcm");
     copy.write_to_file(&second).expect("write copy");
     for path in [&first, &second] {
-        let object = dicom_object::open_file(path).expect("exported file");
+        let object = wsi_dicom_core::open_file(path).expect("exported file");
         assert!(object.element(tags::PYRAMID_UID).is_ok(), "no Pyramid UID");
     }
     vec![first, second]
@@ -90,23 +89,23 @@ impl Deidentifier<'_> {
         )
     }
 
-    fn protect(&mut self, object: &mut DefaultDicomObject) {
+    fn protect(&mut self, object: &mut DicomFile) {
         self.data_set(object);
         let codes = std::iter::once(BASIC_PROFILE)
             .chain(self.options.iter().map(|option| option.code()))
             .map(|code| {
-                InMemDicomObject::from_element_iter([
-                    text(tags::CODE_VALUE, VR::SH, code.value),
-                    text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, code.scheme),
-                    text(tags::CODE_MEANING, VR::LO, code.meaning),
+                Dataset::from_element_iter([
+                    text(tags::CODE_VALUE, Vr::SH, code.value),
+                    text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, code.scheme),
+                    text(tags::CODE_MEANING, Vr::LO, code.meaning),
                 ])
             })
             .collect::<Vec<_>>();
-        object.put(text(tags::PATIENT_IDENTITY_REMOVED, VR::CS, "YES"));
-        object.put(DataElement::new(
+        object.put(text(tags::PATIENT_IDENTITY_REMOVED, Vr::CS, "YES"));
+        object.put(Element::new(
             tags::DEIDENTIFICATION_METHOD_CODE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(codes),
+            Vr::SQ,
+            Sequence::from(codes),
         ));
         let temporal = if self
             .options
@@ -123,14 +122,14 @@ impl Deidentifier<'_> {
         };
         object.put(text(
             tags::LONGITUDINAL_TEMPORAL_INFORMATION_MODIFIED,
-            VR::CS,
+            Vr::CS,
             temporal,
         ));
         if self.options.contains(&O::CleanPixelData) {
-            object.put(text(tags::BURNED_IN_ANNOTATION, VR::CS, "NO"));
+            object.put(text(tags::BURNED_IN_ANNOTATION, Vr::CS, "NO"));
         }
         if self.options.contains(&O::CleanRecognizableVisualFeatures) {
-            object.put(text(tags::RECOGNIZABLE_VISUAL_FEATURES, VR::CS, "NO"));
+            object.put(text(tags::RECOGNIZABLE_VISUAL_FEATURES, Vr::CS, "NO"));
         }
         let instance = object
             .element(tags::SOP_INSTANCE_UID)
@@ -138,11 +137,11 @@ impl Deidentifier<'_> {
             .and_then(|element| element.to_str().ok())
             .map(|uid| uid.trim_end_matches(['\0', ' ']).to_string());
         if let Some(instance) = instance {
-            object.update_meta(|meta| meta.media_storage_sop_instance_uid = instance);
+            object.meta_mut().media_storage_sop_instance_uid = instance;
         }
     }
 
-    fn data_set(&mut self, data_set: &mut InMemDicomObject) {
+    fn data_set(&mut self, data_set: &mut Dataset) {
         let present: Vec<Tag> = data_set
             .iter()
             .map(|element| element.header().tag)
@@ -167,31 +166,31 @@ impl Deidentifier<'_> {
     }
 
     /// The element as its action leaves it, if kept.
-    fn element(&mut self, element: InMemElement) -> Option<InMemElement> {
+    fn element(&mut self, element: Element) -> Option<Element> {
         let tag = element.header().tag;
         let vr = element.vr();
         let element = match self.action(tag) {
             Some(A::X | A::XZ | A::XD | A::XZD | A::XZUStar) => return None,
-            Some(A::Z) if vr != VR::SQ => DataElement::new(tag, vr, PrimitiveValue::Empty),
+            Some(A::Z) if vr != Vr::SQ => Element::new(tag, vr, PrimitiveValue::Empty),
             Some(A::D | A::ZD) => dummy(element),
             Some(A::U) => self.replaced_uid(element),
             _ => element,
         };
-        if vr != VR::SQ {
+        if vr != Vr::SQ {
             return Some(element);
         }
         let items = element.into_value().into_items().unwrap_or_default();
-        let items: Vec<InMemDicomObject> = items
+        let items: Vec<Dataset> = items
             .into_iter()
             .map(|mut item| {
                 self.data_set(&mut item);
                 item
             })
             .collect();
-        Some(DataElement::new(tag, VR::SQ, DataSetSequence::from(items)))
+        Some(Element::new(tag, Vr::SQ, Sequence::from(items)))
     }
 
-    fn replaced_uid(&mut self, element: InMemElement) -> InMemElement {
+    fn replaced_uid(&mut self, element: Element) -> Element {
         let tag = element.header().tag;
         let Ok(original) = element.to_str() else {
             return element;
@@ -203,30 +202,30 @@ impl Deidentifier<'_> {
             .entry(original)
             .or_insert_with(|| format!("2.25.{}", 900_000 + next))
             .clone();
-        text(tag, VR::UI, &replaced)
+        text(tag, Vr::UI, &replaced)
     }
 }
 
 /// A non-zero length dummy Value consistent with the VR; Sequences and
 /// binary Values keep theirs, which are not zero length.
-fn dummy(element: InMemElement) -> InMemElement {
+fn dummy(element: Element) -> Element {
     let tag = element.header().tag;
     let vr = element.vr();
     let value = match vr {
-        VR::DA => "19000101",
-        VR::TM => "000000",
-        VR::DT => "19000101000000",
-        VR::PN => "DUMMY^PATIENT",
-        VR::AS => "000Y",
-        VR::DS | VR::IS => "0",
-        VR::LO | VR::SH | VR::ST | VR::LT | VR::UT | VR::UC | VR::CS => "DUMMY",
+        Vr::DA => "19000101",
+        Vr::TM => "000000",
+        Vr::DT => "19000101000000",
+        Vr::PN => "DUMMY^PATIENT",
+        Vr::AS => "000Y",
+        Vr::DS | Vr::IS => "0",
+        Vr::LO | Vr::SH | Vr::ST | Vr::LT | Vr::UT | Vr::UC | Vr::CS => "DUMMY",
         _ => return element,
     };
     text(tag, vr, value)
 }
 
-fn text(tag: Tag, vr: VR, value: &str) -> InMemElement {
-    DataElement::new(tag, vr, PrimitiveValue::from(value))
+fn text(tag: Tag, vr: Vr, value: &str) -> Element {
+    Element::new(tag, vr, PrimitiveValue::from(value))
 }
 
 /// Writes each of `originals`, protected by `deidentifier` and then edited
@@ -235,11 +234,11 @@ fn protect_into(
     originals: &[PathBuf],
     directory: &Path,
     deidentifier: &mut Deidentifier<'_>,
-    edit: impl Fn(usize, &mut DefaultDicomObject),
+    edit: impl Fn(usize, &mut DicomFile),
 ) {
     std::fs::create_dir_all(directory).expect("directory");
     for (index, original) in originals.iter().enumerate() {
-        let mut object = dicom_object::open_file(original).expect("exported file");
+        let mut object = wsi_dicom_core::open_file(original).expect("exported file");
         deidentifier.protect(&mut object);
         edit(index, &mut object);
         object
@@ -262,7 +261,7 @@ fn deidentification_checks(directory: &Path) -> Vec<ValidationCheck> {
 fn protected_checks(
     options: &[O],
     skipped: &[Tag],
-    edit: impl Fn(usize, &mut DefaultDicomObject),
+    edit: impl Fn(usize, &mut DicomFile),
 ) -> Vec<ValidationCheck> {
     let root = tempfile::tempdir().expect("tempdir");
     let originals = exported_pyramid(root.path());
@@ -340,7 +339,7 @@ fn exported_pyramids_deidentified_with_each_option_combination_pass() {
 fn a_pyramid_level_with_its_own_dummy_frame_of_reference_fails_over_the_set() {
     let checks = protected_checks(&[], &[], |index, object| {
         if index == 1 {
-            object.put(text(tags::FRAME_OF_REFERENCE_UID, VR::UI, "2.25.123456789"));
+            object.put(text(tags::FRAME_OF_REFERENCE_UID, Vr::UI, "2.25.123456789"));
         }
     });
     let failed = failures(&checks);
@@ -353,11 +352,7 @@ fn a_pyramid_level_with_its_own_dummy_frame_of_reference_fails_over_the_set() {
 }
 
 /// The Options declared, the edit breaking them, and what the failure says.
-type Breach = (
-    &'static [O],
-    fn(usize, &mut DefaultDicomObject),
-    &'static str,
-);
+type Breach = (&'static [O], fn(usize, &mut DicomFile), &'static str);
 
 #[test]
 fn breaches_of_the_declared_options_fail_per_file() {
@@ -365,19 +360,19 @@ fn breaches_of_the_declared_options_fail_per_file() {
         (
             &[O::CleanPixelData],
             |_, object| {
-                object.put(text(tags::BURNED_IN_ANNOTATION, VR::CS, "YES"));
+                object.put(text(tags::BURNED_IN_ANNOTATION, Vr::CS, "YES"));
             },
             "Burned In Annotation (0028,0301) is \"YES\"",
         ),
         (
             &[],
             |_, object| {
-                object.put(DataElement::new(
+                object.put(Element::new(
                     tags::OTHER_PATIENT_I_DS_SEQUENCE,
-                    VR::SQ,
-                    DataSetSequence::from(vec![InMemDicomObject::from_element_iter([text(
+                    Vr::SQ,
+                    Sequence::from(vec![Dataset::from_element_iter([text(
                         tags::PATIENT_ID,
-                        VR::LO,
+                        Vr::LO,
                         "MRN-1",
                     )])]),
                 ));
@@ -389,7 +384,7 @@ fn breaches_of_the_declared_options_fail_per_file() {
             |_, object| {
                 object.put(text(
                     tags::LONGITUDINAL_TEMPORAL_INFORMATION_MODIFIED,
-                    VR::CS,
+                    Vr::CS,
                     "REMOVED",
                 ));
             },
@@ -451,9 +446,9 @@ fn protected_file_set(root: &Path) -> PathBuf {
     };
     let mut names = Vec::new();
     for (index, original) in originals.iter().enumerate() {
-        let mut object = dicom_object::open_file(original).expect("exported file");
+        let mut object = wsi_dicom_core::open_file(original).expect("exported file");
         deidentifier.protect(&mut object);
-        object.put(text(tags::PATIENT_NAME, VR::PN, DUMMY_NAME));
+        object.put(text(tags::PATIENT_NAME, Vr::PN, DUMMY_NAME));
         let name = format!("L{index}");
         object.write_to_file(members.join(&name)).expect("write");
         names.push(format!("AB/{name}"));
@@ -539,69 +534,69 @@ fn a_dicomdir_whose_records_cannot_be_read_is_named_not_skipped() {
 
 /// A Comprehensive SR Content Item naming a person: `concept` (a DCM code
 /// and its meaning) with Person Name (0040,A123) `name`.
-fn person_item(concept: (&str, &str), name: &str) -> InMemDicomObject {
-    InMemDicomObject::from_element_iter([
-        text(tags::RELATIONSHIP_TYPE, VR::CS, "HAS OBS CONTEXT"),
-        text(tags::VALUE_TYPE, VR::CS, "PNAME"),
-        DataElement::new(
+fn person_item(concept: (&str, &str), name: &str) -> Dataset {
+    Dataset::from_element_iter([
+        text(tags::RELATIONSHIP_TYPE, Vr::CS, "HAS OBS CONTEXT"),
+        text(tags::VALUE_TYPE, Vr::CS, "PNAME"),
+        Element::new(
             tags::CONCEPT_NAME_CODE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![InMemDicomObject::from_element_iter([
-                text(tags::CODE_VALUE, VR::SH, concept.0),
-                text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "DCM"),
-                text(tags::CODE_MEANING, VR::LO, concept.1),
+            Vr::SQ,
+            Sequence::from(vec![Dataset::from_element_iter([
+                text(tags::CODE_VALUE, Vr::SH, concept.0),
+                text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, "DCM"),
+                text(tags::CODE_MEANING, Vr::LO, concept.1),
             ])]),
         ),
-        text(tags::PERSON_NAME, VR::PN, name),
+        text(tags::PERSON_NAME, Vr::PN, name),
     ])
 }
 
 /// The de-identification check of a Comprehensive SR document protected
 /// with the Basic Profile and `options`, whose root holds `items`,
 /// validated as a file.
-fn report_check(options: &[O], items: Vec<InMemDicomObject>) -> ValidationCheck {
+fn report_check(options: &[O], items: Vec<Dataset>) -> ValidationCheck {
     let uid = "2.25.8001";
     let code = |value: &str, meaning: &str| {
-        InMemDicomObject::from_element_iter([
-            text(tags::CODE_VALUE, VR::SH, value),
-            text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "DCM"),
-            text(tags::CODE_MEANING, VR::LO, meaning),
+        Dataset::from_element_iter([
+            text(tags::CODE_VALUE, Vr::SH, value),
+            text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, "DCM"),
+            text(tags::CODE_MEANING, Vr::LO, meaning),
         ])
     };
     let methods = std::iter::once(BASIC_PROFILE)
         .chain(options.iter().map(|option| option.code()))
         .map(|method| code(method.value, method.meaning))
         .collect::<Vec<_>>();
-    let report = InMemDicomObject::from_element_iter([
-        text(tags::SOP_CLASS_UID, VR::UI, uids::COMPREHENSIVE_SR_STORAGE),
-        text(tags::SOP_INSTANCE_UID, VR::UI, uid),
-        text(tags::STUDY_INSTANCE_UID, VR::UI, "2.25.8002"),
-        text(tags::SERIES_INSTANCE_UID, VR::UI, "2.25.8003"),
-        text(tags::MODALITY, VR::CS, "SR"),
-        DataElement::new(tags::PATIENT_NAME, VR::PN, PrimitiveValue::Empty),
-        text(tags::PATIENT_ID, VR::LO, "PSEUDO-1"),
-        text(tags::PATIENT_IDENTITY_REMOVED, VR::CS, "YES"),
-        DataElement::new(
+    let report = Dataset::from_element_iter([
+        text(tags::SOP_CLASS_UID, Vr::UI, uids::COMPREHENSIVE_SR_STORAGE),
+        text(tags::SOP_INSTANCE_UID, Vr::UI, uid),
+        text(tags::STUDY_INSTANCE_UID, Vr::UI, "2.25.8002"),
+        text(tags::SERIES_INSTANCE_UID, Vr::UI, "2.25.8003"),
+        text(tags::MODALITY, Vr::CS, "SR"),
+        Element::new(tags::PATIENT_NAME, Vr::PN, PrimitiveValue::Empty),
+        text(tags::PATIENT_ID, Vr::LO, "PSEUDO-1"),
+        text(tags::PATIENT_IDENTITY_REMOVED, Vr::CS, "YES"),
+        Element::new(
             tags::DEIDENTIFICATION_METHOD_CODE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(methods),
+            Vr::SQ,
+            Sequence::from(methods),
         ),
         text(
             tags::LONGITUDINAL_TEMPORAL_INFORMATION_MODIFIED,
-            VR::CS,
+            Vr::CS,
             "REMOVED",
         ),
-        text(tags::VALUE_TYPE, VR::CS, "CONTAINER"),
-        DataElement::new(
+        text(tags::VALUE_TYPE, Vr::CS, "CONTAINER"),
+        Element::new(
             tags::CONCEPT_NAME_CODE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![code("126000", "Imaging Measurement Report")]),
+            Vr::SQ,
+            Sequence::from(vec![code("126000", "Imaging Measurement Report")]),
         ),
-        text(tags::CONTINUITY_OF_CONTENT, VR::CS, "SEPARATE"),
-        DataElement::new(tags::CONTENT_SEQUENCE, VR::SQ, DataSetSequence::from(items)),
+        text(tags::CONTINUITY_OF_CONTENT, Vr::CS, "SEPARATE"),
+        Element::new(tags::CONTENT_SEQUENCE, Vr::SQ, Sequence::from(items)),
     ])
     .with_meta(
-        dicom_object::FileMetaTableBuilder::new()
+        wsi_dicom_core::FileMetaBuilder::new()
             .media_storage_sop_class_uid(uids::COMPREHENSIVE_SR_STORAGE)
             .media_storage_sop_instance_uid(uid)
             .transfer_syntax(uids::EXPLICIT_VR_LITTLE_ENDIAN),

@@ -4,10 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use dicom_core::value::{PrimitiveValue, Value};
-use dicom_core::{Tag, VR};
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::Element;
+use wsi_dicom_core::{Dataset, DicomFile};
+use wsi_dicom_core::{PrimitiveValue, Value};
+use wsi_dicom_core::{Tag, Vr};
 
 use crate::TransferSyntax;
 
@@ -50,15 +50,15 @@ pub(crate) fn export_wsi(
 }
 
 /// The exported Instance as read back.
-pub(crate) fn open(path: &Path) -> DefaultDicomObject {
-    dicom_object::open_file(path).unwrap()
+pub(crate) fn open(path: &Path) -> DicomFile {
+    wsi_dicom_core::open_file(path).unwrap()
 }
 
 /// The encapsulated Frames of an exported Instance, one Fragment each.
 #[cfg(feature = "dicomweb")]
-pub(crate) fn frames(object: &InMemDicomObject) -> Vec<Vec<u8>> {
+pub(crate) fn frames(object: &Dataset) -> Vec<Vec<u8>> {
     match object
-        .get(dicom_dictionary_std::tags::PIXEL_DATA)
+        .get(wsi_dicom_core::tags::PIXEL_DATA)
         .map(|element| element.value())
     {
         Some(Value::PixelSequence(sequence)) => sequence
@@ -72,18 +72,11 @@ pub(crate) fn frames(object: &InMemDicomObject) -> Vec<Vec<u8>> {
 
 /// DICOM JSON (PS3.18 F.2) of `object` as an Array of one Data Set;
 /// `bulk(tag, top_level)` names the BulkDataURI an Attribute is given as.
-pub(crate) fn to_json(
-    object: &InMemDicomObject,
-    bulk: &dyn Fn(Tag, bool) -> Option<String>,
-) -> String {
+pub(crate) fn to_json(object: &Dataset, bulk: &dyn Fn(Tag, bool) -> Option<String>) -> String {
     format!("[{}]", data_set(object, bulk, true))
 }
 
-fn data_set(
-    object: &InMemDicomObject,
-    bulk: &dyn Fn(Tag, bool) -> Option<String>,
-    top: bool,
-) -> String {
+fn data_set(object: &Dataset, bulk: &dyn Fn(Tag, bool) -> Option<String>, top: bool) -> String {
     let members: Vec<String> = object
         .iter()
         .filter(|element| element.header().tag.element() != 0x0000)
@@ -104,14 +97,10 @@ fn quoted(text: &str) -> String {
     serde_json::to_string(text).unwrap()
 }
 
-fn attribute(
-    element: &InMemElement,
-    bulk: &dyn Fn(Tag, bool) -> Option<String>,
-    top: bool,
-) -> String {
+fn attribute(element: &Element, bulk: &dyn Fn(Tag, bool) -> Option<String>, top: bool) -> String {
     let tag = element.header().tag;
     let vr = element.vr();
-    let head = format!("\"vr\":\"{}\"", vr.to_string());
+    let head = format!("\"vr\":\"{vr}\"");
     if let Some(uri) = bulk(tag, top) {
         return format!("{{{head},\"BulkDataURI\":{}}}", quoted(&uri));
     }
@@ -136,73 +125,76 @@ fn attribute(
 }
 
 /// A text Value of only empty strings, which F.2.5 encodes without "Value".
-fn is_blank(vr: VR, value: &PrimitiveValue) -> bool {
+fn is_blank(vr: Vr, value: &PrimitiveValue) -> bool {
     let binary_or_numeric = matches!(
         vr,
-        VR::OB
-            | VR::OD
-            | VR::OF
-            | VR::OL
-            | VR::OV
-            | VR::OW
-            | VR::UN
-            | VR::US
-            | VR::SS
-            | VR::UL
-            | VR::SL
-            | VR::SV
-            | VR::UV
-            | VR::FL
-            | VR::FD
-            | VR::AT
+        Vr::OB
+            | Vr::OD
+            | Vr::OF
+            | Vr::OL
+            | Vr::OV
+            | Vr::OW
+            | Vr::UN
+            | Vr::US
+            | Vr::SS
+            | Vr::UL
+            | Vr::SL
+            | Vr::SV
+            | Vr::UV
+            | Vr::FL
+            | Vr::FD
+            | Vr::AT
     );
     !binary_or_numeric
         && value
             .to_multi_str()
+            .unwrap()
             .iter()
             .all(|text| text.trim_end_matches(['\0', ' ']).is_empty())
 }
 
-fn primitive(vr: VR, value: &PrimitiveValue) -> String {
+fn primitive(vr: Vr, value: &PrimitiveValue) -> String {
     let strings = || -> Vec<String> {
         value
             .to_multi_str()
+            .unwrap()
             .iter()
             .map(|text| text.trim_end_matches(['\0', ' ']).to_string())
             .collect()
     };
     let values: Vec<String> = match vr {
-        VR::OB | VR::OD | VR::OF | VR::OL | VR::OV | VR::OW | VR::UN => {
-            let encoded = base64::engine::general_purpose::STANDARD.encode(value.to_bytes());
+        Vr::OB | Vr::OD | Vr::OF | Vr::OL | Vr::OV | Vr::OW | Vr::UN => {
+            let encoded =
+                base64::engine::general_purpose::STANDARD.encode(value.to_bytes().unwrap());
             return format!("\"InlineBinary\":\"{encoded}\"");
         }
-        VR::US | VR::SS | VR::UL | VR::SL | VR::SV | VR::UV => value
+        Vr::US | Vr::SS | Vr::UL | Vr::SL | Vr::SV | Vr::UV => value
             .to_multi_int::<i128>()
             .unwrap()
             .iter()
             .map(i128::to_string)
             .collect(),
-        VR::FL | VR::FD => value
+        Vr::FL | Vr::FD => value
             .to_multi_float64()
             .unwrap()
             .iter()
             .map(f64::to_string)
             .collect(),
-        VR::IS => strings()
+        Vr::IS => strings()
             .iter()
             .map(|text| match text.trim().parse::<i64>() {
                 Ok(number) => number.to_string(),
                 Err(_) => quoted(text),
             })
             .collect(),
-        VR::AT => match value {
+        Vr::AT => match value {
             PrimitiveValue::Tags(found) => found
                 .iter()
                 .map(|tag| format!("\"{:04X}{:04X}\"", tag.group(), tag.element()))
                 .collect(),
             _ => panic!("AT holds Tags"),
         },
-        VR::PN => strings()
+        Vr::PN => strings()
             .iter()
             .map(|name| {
                 if name.is_empty() {

@@ -1,4 +1,4 @@
-use dicom_core::VR;
+use wsi_dicom_core::Vr;
 
 use super::tables::ConditionId;
 
@@ -236,7 +236,7 @@ pub(super) struct DictionaryEntry {
     pub(super) tag: u32,
     /// Repeating-group entries zero the `xx` nibbles of `tag` and `mask`.
     pub(super) mask: u32,
-    pub(super) vr: &'static [VR],
+    pub(super) vr: &'static [Vr],
     pub(super) vm: ValueMultiplicity,
     pub(super) retired: bool,
 }

@@ -1,7 +1,7 @@
 //! The codestream rule on exported files, through the validation entry point.
 
 use super::*;
-use dicom_core::value::Value;
+use wsi_dicom_core::Value;
 
 const CODESTREAM_RULE: &str = "intrinsic-wsi-dicom-codestream";
 
@@ -52,7 +52,7 @@ fn a_patched_exported_frame_fails_the_codestream_rule_with_its_frame_number() {
         (32, 32, 16),
         TransferSyntax::Jpeg2000Lossless,
     );
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     let pixel_data = object.take(tags::PIXEL_DATA).expect("Pixel Data");
     let Value::PixelSequence(sequence) = pixel_data.into_value() else {
         panic!("encapsulated Pixel Data");
@@ -60,10 +60,10 @@ fn a_patched_exported_frame_fails_the_codestream_rule_with_its_frame_number() {
     let (offset_table, mut fragments) = sequence.into_parts();
     // Frame 3's SIZ Rsiz claims Part 2 capabilities; lengths are unchanged.
     fragments[2][6] |= 0x80;
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::PIXEL_DATA,
-        VR::OB,
-        dicom_core::value::PixelFragmentSequence::new(offset_table, fragments),
+        Vr::OB,
+        wsi_dicom_core::PixelSequence::new(offset_table, fragments),
     ));
     object.write_to_file(&path).unwrap();
 

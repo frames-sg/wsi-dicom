@@ -7,10 +7,10 @@
 
 use std::path::Path;
 
-use dicom_core::value::Value;
-use dicom_core::{PrimitiveValue, Tag};
-use dicom_dictionary_std::tags;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{Dataset, DicomFile};
+use wsi_dicom_core::{PrimitiveValue, Tag};
 
 use super::image_semantics::{
     color_space, integer, integers, label, string, Findings, Iod, Occurrences,
@@ -31,12 +31,12 @@ const RELATIVE_TOLERANCE: f64 = 1e-4;
 
 pub(super) fn run_bulk_annotations_check(
     path: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
 ) -> Option<ValidationCheck> {
     if Iod::of(object) != Some(Iod::BulkAnnotations) {
         return None;
     }
-    let root: &InMemDicomObject = object;
+    let root: &Dataset = object;
     let mut findings = Findings::default();
     referenced_image(root, &mut findings);
     let three_d = string(root, tags::ANNOTATION_COORDINATE_TYPE).as_deref() == Some("3D");
@@ -67,12 +67,12 @@ pub(super) fn run_bulk_annotations_check(
 
 /// C.37.1.2.1.1: FRAME coordinates reference one Frame of one image, VOLUME
 /// coordinates one image without a subset of Frames.
-fn referenced_image(root: &InMemDicomObject, findings: &mut Findings) {
+fn referenced_image(root: &Dataset, findings: &mut Findings) {
     if string(root, tags::ANNOTATION_COORDINATE_TYPE).as_deref() != Some("2D") {
         return;
     }
     let images = items(root, tags::REFERENCED_IMAGE_SEQUENCE);
-    let frames = |image: &InMemDicomObject| {
+    let frames = |image: &Dataset| {
         image.get(tags::REFERENCED_FRAME_NUMBER).map(|element| {
             element
                 .to_multi_int::<i64>()
@@ -105,7 +105,7 @@ fn referenced_image(root: &InMemDicomObject, findings: &mut Findings) {
 }
 
 /// Table C.37.1-2: Annotation Group Numbers start at 1 and increase by 1.
-fn group_number(group: &InMemDicomObject, index: usize, path: &str, findings: &mut Findings) {
+fn group_number(group: &Dataset, index: usize, path: &str, findings: &mut Findings) {
     let Some(number) = integer(group, tags::ANNOTATION_GROUP_NUMBER) else {
         return;
     };
@@ -130,7 +130,7 @@ enum Coordinates<'a> {
 }
 
 impl Coordinates<'_> {
-    fn read(element_value: &Value<InMemDicomObject>, double: bool) -> Option<Coordinates<'_>> {
+    fn read(element_value: &Value, double: bool) -> Option<Coordinates<'_>> {
         match element_value {
             Value::Primitive(PrimitiveValue::F32(values)) => Some(Coordinates::Single(values)),
             Value::Primitive(PrimitiveValue::F64(values)) => Some(Coordinates::Double(values)),
@@ -202,7 +202,7 @@ struct Shapes<'a> {
 
 impl<'a> Shapes<'a> {
     fn read(
-        group: &'a InMemDicomObject,
+        group: &'a Dataset,
         three_d: bool,
         path: &str,
         findings: &mut Findings,
@@ -596,12 +596,7 @@ fn crossing(
 /// Table C.37.1-2: each Measurement Values Item stores one Value per
 /// Annotation it covers: those of Annotation Index List, else those of Long
 /// Primitive Point Index List, else Number of Annotations.
-fn measurements(
-    group: &InMemDicomObject,
-    shapes: &Shapes<'_>,
-    path: &str,
-    findings: &mut Findings,
-) {
+fn measurements(group: &Dataset, shapes: &Shapes<'_>, path: &str, findings: &mut Findings) {
     let annotations = shapes.annotations;
     for (index, measurement) in items(group, tags::MEASUREMENTS_SEQUENCE).iter().enumerate() {
         for (value_index, values) in items(measurement, tags::MEASUREMENT_VALUES_SEQUENCE)
@@ -685,7 +680,7 @@ pub(super) struct GroupWinding {
 
 /// The windings of a 2D object's outlines, for the set check that relates
 /// them to the referenced image; empty for 3D coordinates.
-pub(super) fn screen_windings(root: &InMemDicomObject) -> Vec<GroupWinding> {
+pub(super) fn screen_windings(root: &Dataset) -> Vec<GroupWinding> {
     if string(root, tags::ANNOTATION_COORDINATE_TYPE).as_deref() != Some("2D") {
         return Vec::new();
     }

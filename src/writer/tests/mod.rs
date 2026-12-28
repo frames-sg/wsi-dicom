@@ -9,11 +9,11 @@ use super::{
     SpooledPixelDataFragment, StreamedDicomWritePlan, DICOM_FILE_WRITE_BUFFER_BYTES,
 };
 use crate::{tile::PixelProfile, DicomMetadata, Error};
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
 
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::InMemDicomObject;
 use std::io::{Read, Seek, SeekFrom, Write};
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::{tags, uids};
 
 mod clinical_metadata;
 mod dimensions;
@@ -21,28 +21,26 @@ mod dimensions;
 mod functional_group_tests;
 mod pixel_data;
 
-fn sample_object(level_idx: u32) -> InMemDicomObject {
+fn sample_object(level_idx: u32) -> Dataset {
     sample_object_with_metadata_level(DicomMetadata::research_placeholder(), level_idx)
 }
 
-fn sample_object_with_metadata(metadata: DicomMetadata) -> InMemDicomObject {
+fn sample_object_with_metadata(metadata: DicomMetadata) -> Dataset {
     sample_object_with_metadata_level(metadata, 0)
 }
 
 /// The object `build_dicom_object` returns, with the Per-Frame Functional
 /// Groups the streamed writer adds when it writes a pyramid level.
-fn build_with_per_frame_groups(
-    params: super::DicomObjectParams<'_>,
-) -> Result<InMemDicomObject, Error> {
+fn build_with_per_frame_groups(params: super::DicomObjectParams<'_>) -> Result<Dataset, Error> {
     let (frame_count, frame_grid) = (params.frame_count, params.frame_grid);
     let (row_spacing_mm, column_spacing_mm) = params
         .pixel_spacing_mm
         .expect("pyramid levels have pixel spacing");
     let mut object = build_dicom_object(params)?;
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
-        VR::SQ,
-        dicom_core::value::DataSetSequence::from(per_frame_items(
+        Vr::SQ,
+        wsi_dicom_core::Sequence::from(per_frame_items(
             frame_count,
             frame_grid,
             row_spacing_mm,
@@ -52,7 +50,7 @@ fn build_with_per_frame_groups(
     Ok(object)
 }
 
-fn sample_object_with_metadata_level(metadata: DicomMetadata, level_idx: u32) -> InMemDicomObject {
+fn sample_object_with_metadata_level(metadata: DicomMetadata, level_idx: u32) -> Dataset {
     sample_object_with_metadata_level_and_offset_tables(
         metadata,
         level_idx,
@@ -61,7 +59,7 @@ fn sample_object_with_metadata_level(metadata: DicomMetadata, level_idx: u32) ->
     )
 }
 
-fn sample_object_with_offset_tables(offsets: Vec<u64>, lengths: Vec<u64>) -> InMemDicomObject {
+fn sample_object_with_offset_tables(offsets: Vec<u64>, lengths: Vec<u64>) -> Dataset {
     sample_object_with_metadata_level_and_offset_tables(
         DicomMetadata::research_placeholder(),
         0,
@@ -75,28 +73,28 @@ fn sample_object_with_metadata_level_and_offset_tables(
     level_idx: u32,
     offsets: Vec<u64>,
     lengths: Vec<u64>,
-) -> InMemDicomObject {
+) -> Dataset {
     let frame_count = u32::try_from(lengths.len()).unwrap();
     let icc_profile = synthetic_srgb_icc_profile().unwrap();
     let mut params = sample_dicom_object_params(&metadata, Some(&icc_profile));
     params.level_idx = level_idx;
     params.frame_count = frame_count;
     let mut object = build_with_per_frame_groups(params).unwrap();
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::EXTENDED_OFFSET_TABLE,
-        VR::OV,
-        PrimitiveValue::U64(offsets.into()),
+        Vr::OV,
+        PrimitiveValue::U64(offsets),
     ));
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::EXTENDED_OFFSET_TABLE_LENGTHS,
-        VR::OV,
-        PrimitiveValue::U64(lengths.into()),
+        Vr::OV,
+        PrimitiveValue::U64(lengths),
     ));
     object
 }
 
-fn sample_file_meta() -> dicom_object::FileMetaTableBuilder {
-    dicom_object::FileMetaTableBuilder::new()
+fn sample_file_meta() -> wsi_dicom_core::FileMetaBuilder {
+    wsi_dicom_core::FileMetaBuilder::new()
         .media_storage_sop_class_uid(uids::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE)
         .media_storage_sop_instance_uid("1.2.826.0.1.3680043.10.999.3")
         .transfer_syntax("1.2.840.10008.1.2.4.202")
@@ -122,7 +120,7 @@ fn sample_object_with_dimensions(
     frame_rows: u32,
     matrix_columns: u64,
     matrix_rows: u64,
-) -> Result<InMemDicomObject, Error> {
+) -> Result<Dataset, Error> {
     let icc_profile = synthetic_srgb_icc_profile().unwrap();
     let metadata = DicomMetadata::research_placeholder();
     let mut params = sample_dicom_object_params(&metadata, Some(&icc_profile));
@@ -183,7 +181,7 @@ fn sample_dicom_object_params<'a>(
     }
 }
 
-fn sequence_items(object: &InMemDicomObject, tag: Tag) -> &[InMemDicomObject] {
+fn sequence_items(object: &Dataset, tag: Tag) -> &[Dataset] {
     object
         .element(tag)
         .unwrap_or_else(|err| panic!("missing sequence {tag:?}: {err}"))
@@ -191,7 +189,7 @@ fn sequence_items(object: &InMemDicomObject, tag: Tag) -> &[InMemDicomObject] {
         .unwrap_or_else(|| panic!("element {tag:?} is not a sequence"))
 }
 
-fn tag_str(object: &InMemDicomObject, tag: Tag) -> String {
+fn tag_str(object: &Dataset, tag: Tag) -> String {
     object
         .element(tag)
         .unwrap_or_else(|err| panic!("missing element {tag:?}: {err}"))
@@ -200,32 +198,16 @@ fn tag_str(object: &InMemDicomObject, tag: Tag) -> String {
         .into_owned()
 }
 
-fn assert_code_item(
-    item: &InMemDicomObject,
-    code_value: &str,
-    coding_scheme: &str,
-    code_meaning: &str,
-) {
+fn assert_code_item(item: &Dataset, code_value: &str, coding_scheme: &str, code_meaning: &str) {
     assert_eq!(tag_str(item, tags::CODE_VALUE), code_value);
     assert_eq!(tag_str(item, tags::CODING_SCHEME_DESIGNATOR), coding_scheme);
     assert_eq!(tag_str(item, tags::CODE_MEANING), code_meaning);
 }
 
-fn assert_dimension_index_item(item: &InMemDicomObject, indexed_tag: Tag, dimension_uid: &str) {
+fn assert_dimension_index_item(item: &Dataset, indexed_tag: Tag, dimension_uid: &str) {
+    assert_eq!(single_tag(item, tags::DIMENSION_INDEX_POINTER), indexed_tag);
     assert_eq!(
-        item.element(tags::DIMENSION_INDEX_POINTER)
-            .unwrap()
-            .value()
-            .to_tag()
-            .unwrap(),
-        indexed_tag
-    );
-    assert_eq!(
-        item.element(tags::FUNCTIONAL_GROUP_POINTER)
-            .unwrap()
-            .value()
-            .to_tag()
-            .unwrap(),
+        single_tag(item, tags::FUNCTIONAL_GROUP_POINTER),
         tags::PLANE_POSITION_SLIDE_SEQUENCE
     );
     assert_eq!(
@@ -236,6 +218,14 @@ fn assert_dimension_index_item(item: &InMemDicomObject, indexed_tag: Tag, dimens
             .as_ref(),
         dimension_uid
     );
+}
+
+fn single_tag(item: &Dataset, tag: Tag) -> Tag {
+    let PrimitiveValue::Tags(values) = item.element(tag).unwrap().primitive().unwrap() else {
+        panic!("{tag} is not an Attribute Tag value");
+    };
+    assert_eq!(values.len(), 1, "{tag} must contain one Attribute Tag");
+    values[0]
 }
 
 struct SeekCountingReader {

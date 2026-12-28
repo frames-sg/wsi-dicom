@@ -20,7 +20,7 @@ mod wsi_image;
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 
-use dicom_object::DefaultDicomObject;
+use wsi_dicom_core::DicomFile;
 
 pub(super) use corpus::{set_checks, Origin, SetResults, WsiConformanceCorpus};
 
@@ -150,7 +150,7 @@ const SOP_CLASSES: [(&str, &str); 10] = [
 
 /// The pathology-slide IOD an object is held to: that of the SOP Class it
 /// is validated as (`validated_sop_class`), as for the IOD checks.
-pub(in crate::validation) fn iod_of(object: &DefaultDicomObject) -> Option<&'static str> {
+pub(in crate::validation) fn iod_of(object: &DicomFile) -> Option<&'static str> {
     let uid = validated_sop_class(object)?;
     if uid == DICOMDIR_SOP_CLASS {
         return Some(FILE_SET);
@@ -175,15 +175,15 @@ pub(super) struct Rule {
 /// Items found, which the rules holding nested content share.
 #[derive(Clone, Copy)]
 enum Check {
-    Object(fn(&DefaultDicomObject, &'static str) -> Result<(), String>),
-    Nested(fn(&DefaultDicomObject, &'static str, &Nested<'_>) -> Result<(), String>),
+    Object(fn(&DicomFile, &'static str) -> Result<(), String>),
+    Nested(fn(&DicomFile, &'static str, &Nested<'_>) -> Result<(), String>),
 }
 
 const fn rule(
     name: &'static str,
     citation: &'static str,
     iods: &'static [&'static str],
-    check: fn(&DefaultDicomObject, &'static str) -> Result<(), String>,
+    check: fn(&DicomFile, &'static str) -> Result<(), String>,
 ) -> Rule {
     Rule {
         name,
@@ -198,7 +198,7 @@ const fn nested_rule(
     name: &'static str,
     citation: &'static str,
     iods: &'static [&'static str],
-    check: fn(&DefaultDicomObject, &'static str, &Nested<'_>) -> Result<(), String>,
+    check: fn(&DicomFile, &'static str, &Nested<'_>) -> Result<(), String>,
 ) -> Rule {
     Rule {
         name,
@@ -470,7 +470,7 @@ pub(in crate::validation) fn rule_iods(rule: &str) -> &'static [&'static str] {
 /// The intrinsic checks of one file, with its optional conformance notes.
 pub(super) fn run_intrinsic_wsi_conformance_checks(
     path: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     profile: ValidationProfile,
     conformance: crate::ConformanceLevel,
     max_pixel_frame_bytes: usize,
@@ -493,7 +493,7 @@ pub(super) fn run_intrinsic_wsi_conformance_checks(
 /// Information there unless `unavailable.file_meta` gives a reason.
 pub(in crate::validation) fn run_intrinsic_wsi_conformance_checks_on(
     label: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     unavailable: &Unavailable,
     profile: ValidationProfile,
     conformance: crate::ConformanceLevel,
@@ -513,7 +513,7 @@ pub(in crate::validation) fn run_intrinsic_wsi_conformance_checks_on(
 /// The checks of one object around its IOD checks, `iod_checks`.
 fn object_checks(
     label: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     unavailable: &Unavailable,
     (iod_checks, mut notes): (Vec<ValidationCheck>, Option<OptionalNotes>),
     profile: ValidationProfile,
@@ -582,7 +582,7 @@ fn object_checks(
 /// Class alone; another object fails it.
 fn core_profile_scope(
     label: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     profile: ValidationProfile,
 ) -> Vec<ValidationCheck> {
     if profile != ValidationProfile::Core || declares_vl_wsi(object) {
@@ -602,7 +602,7 @@ fn core_profile_scope(
 /// Items, taken when a rule first needs it.
 fn run_rule<'a>(
     label: &Path,
-    object: &'a DefaultDicomObject,
+    object: &'a DicomFile,
     iod: &'static str,
     rule: &Rule,
     unavailable: &Unavailable,

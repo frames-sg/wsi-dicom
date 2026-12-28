@@ -22,7 +22,7 @@ fn intrinsic_status(path: &Path, name: &str) -> ValidationStatus {
 fn tiled_full_accepts_implicit_frame_positions() {
     let tmp = tempfile::tempdir().unwrap();
     let path = export_valid_color_wsi_grid_for_validation(tmp.path(), "implicit", 4, 4, 2);
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     object
         .take(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
         .unwrap();
@@ -51,7 +51,7 @@ fn tiled_full_accepts_dimension_index_without_per_frame_groups() {
     // Dimension Index Sequence and omits the Per-frame Functional Groups.
     let tmp = tempfile::tempdir().unwrap();
     let path = export_valid_color_wsi_grid_for_validation(tmp.path(), "implicit-index", 4, 4, 2);
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     object
         .take(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
         .unwrap();
@@ -66,13 +66,13 @@ fn tiled_full_accepts_dimension_index_without_per_frame_groups() {
 fn dimension_order_requires_per_frame_groups_outside_tiled_full() {
     let tmp = tempfile::tempdir().unwrap();
     let path = export_valid_color_wsi_grid_for_validation(tmp.path(), "sparse-index", 4, 4, 2);
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     object
         .take(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
         .unwrap();
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::DIMENSION_ORGANIZATION_TYPE,
-        VR::CS,
+        Vr::CS,
         "TILED_SPARSE",
     ));
     object.write_to_file(&path).unwrap();
@@ -86,7 +86,7 @@ fn dimension_order_requires_per_frame_groups_outside_tiled_full() {
 fn tiled_full_rejects_a_complete_but_permuted_frame_order() {
     let tmp = tempfile::tempdir().unwrap();
     let path = export_valid_color_wsi_grid_for_validation(tmp.path(), "permuted", 4, 4, 2);
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     let mut frames = object
         .take(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
         .unwrap();
@@ -103,7 +103,7 @@ fn tiled_full_rejects_a_complete_but_permuted_frame_order() {
 fn tile_geometry_defers_missing_required_attributes_to_iod_presence() {
     let tmp = tempfile::tempdir().unwrap();
     let exported = export_valid_color_wsi_grid_for_validation(tmp.path(), "missing", 4, 4, 2);
-    let original = dicom_object::open_file(&exported).unwrap();
+    let original = wsi_dicom_core::open_file(&exported).unwrap();
     for tag in [
         tags::NUMBER_OF_FRAMES,
         tags::ROWS,
@@ -153,12 +153,12 @@ fn wsi_pixel_metadata_enforces_specialized_values() {
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let path = export_valid_color_wsi_for_validation(tmp.path(), "metadata");
-        let mut object = dicom_object::open_file(&path).unwrap();
-        object.put(DataElement::new(tag, VR::US, PrimitiveValue::from(value)));
+        let mut object = wsi_dicom_core::open_file(&path).unwrap();
+        object.put(Element::new(tag, Vr::US, PrimitiveValue::from(value)));
         if tag == tags::BITS_STORED {
-            object.put(DataElement::new(
+            object.put(Element::new(
                 tags::HIGH_BIT,
-                VR::US,
+                Vr::US,
                 PrimitiveValue::from(6u16),
             ));
         }
@@ -175,10 +175,10 @@ fn wsi_pixel_metadata_enforces_specialized_values() {
 fn wsi_pixel_metadata_rejects_color_space_outside_its_transfer_syntax() {
     let tmp = tempfile::tempdir().unwrap();
     let path = export_valid_color_wsi_for_validation(tmp.path(), "photometric");
-    let mut object = dicom_object::open_file(&path).unwrap();
-    object.put(DataElement::new(
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
+    object.put(Element::new(
         tags::PHOTOMETRIC_INTERPRETATION,
-        VR::CS,
+        Vr::CS,
         "YBR_PARTIAL_420",
     ));
     object.write_to_file(&path).unwrap();
@@ -225,15 +225,14 @@ fn wsi_pixel_metadata_follows_the_transfer_syntax_tables() {
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let path = export_valid_color_wsi_for_validation(tmp.path(), "syntax");
-        let mut object = dicom_object::open_file(&path).unwrap();
-        object.put(DataElement::new(
+        let mut object = wsi_dicom_core::open_file(&path).unwrap();
+        object.put(Element::new(
             tags::PHOTOMETRIC_INTERPRETATION,
-            VR::CS,
+            Vr::CS,
             photometric,
         ));
         let meta = object.meta_mut();
-        meta.transfer_syntax = syntax.to_string();
-        meta.update_information_group_length();
+        meta.transfer_syntax_uid = syntax.to_string();
         object.write_to_file(&path).unwrap();
         let check = intrinsic_check(&path, "intrinsic-wsi-dicom-image-metadata");
         if expected.is_empty() {
@@ -258,7 +257,7 @@ fn wsi_icon_images_are_checked_for_pixel_attributes_and_icc_profile() {
         intrinsic_status(&path, "intrinsic-wsi-dicom-pixel-attributes"),
         ValidationStatus::Passed
     );
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     let mut profile = object
         .element(tags::OPTICAL_PATH_SEQUENCE)
         .unwrap()
@@ -270,35 +269,35 @@ fn wsi_icon_images_are_checked_for_pixel_attributes_and_icc_profile() {
         .unwrap()
         .into_owned();
     profile[16..20].copy_from_slice(b"GRAY");
-    let icon = InMemDicomObject::from_element_iter([
-        DataElement::new(tags::SAMPLES_PER_PIXEL, VR::US, PrimitiveValue::from(3_u16)),
-        DataElement::new(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, "RGB"),
-        DataElement::new(tags::ROWS, VR::US, PrimitiveValue::from(1_u16)),
-        DataElement::new(tags::COLUMNS, VR::US, PrimitiveValue::from(2_u16)),
-        DataElement::new(tags::BITS_ALLOCATED, VR::US, PrimitiveValue::from(8_u16)),
-        DataElement::new(tags::BITS_STORED, VR::US, PrimitiveValue::from(8_u16)),
-        DataElement::new(tags::HIGH_BIT, VR::US, PrimitiveValue::from(7_u16)),
-        DataElement::new(
+    let icon = Dataset::from_element_iter([
+        Element::new(tags::SAMPLES_PER_PIXEL, Vr::US, PrimitiveValue::from(3_u16)),
+        Element::new(tags::PHOTOMETRIC_INTERPRETATION, Vr::CS, "RGB"),
+        Element::new(tags::ROWS, Vr::US, PrimitiveValue::from(1_u16)),
+        Element::new(tags::COLUMNS, Vr::US, PrimitiveValue::from(2_u16)),
+        Element::new(tags::BITS_ALLOCATED, Vr::US, PrimitiveValue::from(8_u16)),
+        Element::new(tags::BITS_STORED, Vr::US, PrimitiveValue::from(8_u16)),
+        Element::new(tags::HIGH_BIT, Vr::US, PrimitiveValue::from(7_u16)),
+        Element::new(
             tags::PIXEL_REPRESENTATION,
-            VR::US,
+            Vr::US,
             PrimitiveValue::from(0_u16),
         ),
-        DataElement::new(
+        Element::new(
             tags::PLANAR_CONFIGURATION,
-            VR::US,
+            Vr::US,
             PrimitiveValue::from(0_u16),
         ),
-        DataElement::new(tags::ICC_PROFILE, VR::OB, PrimitiveValue::from(profile)),
-        DataElement::new(
+        Element::new(tags::ICC_PROFILE, Vr::OB, PrimitiveValue::from(profile)),
+        Element::new(
             tags::PIXEL_DATA,
-            VR::OB,
+            Vr::OB,
             PrimitiveValue::from(vec![0_u8; 6]),
         ),
     ]);
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::ICON_IMAGE_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![icon]),
+        Vr::SQ,
+        Sequence::from(vec![icon]),
     ));
     object.write_to_file(&path).unwrap();
 
@@ -326,11 +325,11 @@ fn core_requires_frame_type_and_derivation_when_source_is_referenced() {
     for derived in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
         let path = export_valid_color_wsi_for_validation(tmp.path(), "functional-groups");
-        let mut object = dicom_object::open_file(&path).unwrap();
+        let mut object = wsi_dicom_core::open_file(&path).unwrap();
         if derived {
-            object.put(DataElement::new(
+            object.put(Element::new(
                 tags::IMAGE_TYPE,
-                VR::CS,
+                Vr::CS,
                 "DERIVED\\PRIMARY\\VOLUME\\RESAMPLED",
             ));
             let mut shared = object
@@ -339,19 +338,17 @@ fn core_requires_frame_type_and_derivation_when_source_is_referenced() {
             let mut frame_type = shared.items_mut().unwrap()[0]
                 .take(tags::WHOLE_SLIDE_MICROSCOPY_IMAGE_FRAME_TYPE_SEQUENCE)
                 .unwrap();
-            frame_type.items_mut().unwrap()[0].put(DataElement::new(
+            frame_type.items_mut().unwrap()[0].put(Element::new(
                 tags::FRAME_TYPE,
-                VR::CS,
+                Vr::CS,
                 "DERIVED\\PRIMARY\\VOLUME\\RESAMPLED",
             ));
             shared.items_mut().unwrap()[0].put(frame_type);
             object.put(shared);
-            object.put(DataElement::new(
+            object.put(Element::new(
                 tags::SOURCE_IMAGE_SEQUENCE,
-                VR::SQ,
-                dicom_core::value::DataSetSequence::from(vec![
-                    dicom_object::InMemDicomObject::new_empty(),
-                ]),
+                Vr::SQ,
+                wsi_dicom_core::Sequence::from(vec![wsi_dicom_core::Dataset::new()]),
             ));
         } else {
             let mut shared = object
@@ -387,13 +384,13 @@ fn general_profile_omits_core_only_checks_and_core_rejects_other_sop_classes() {
         .checks
         .iter()
         .any(|c| c.name == "intrinsic-wsi-dicom-core-image-profile"));
-    let mut object = dicom_object::open_file(&path).unwrap();
-    object.put(DataElement::new(
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
+    object.put(Element::new(
         tags::SOP_CLASS_UID,
-        VR::UI,
+        Vr::UI,
         "1.2.840.10008.5.1.4.1.1.2",
     ));
-    object.write_to_file(&path).unwrap();
+    object.write_to_file_structural(&path).unwrap();
     assert_eq!(
         intrinsic_status(&path, "intrinsic-wsi-dicom-core-image-profile"),
         ValidationStatus::Failed
@@ -425,7 +422,7 @@ fn bounded_reader_preserves_files_without_the_optional_preamble() {
     let path = export_valid_color_wsi_for_validation(tmp.path(), "no-preamble");
     let bytes = std::fs::read(&path).unwrap();
     std::fs::write(&path, &bytes[128..]).unwrap();
-    assert!(dicom_object::open_file(&path).is_ok());
+    assert!(wsi_dicom_core::open_file(&path).is_ok());
     assert_eq!(
         intrinsic_status(&path, "intrinsic-pixel-structure"),
         ValidationStatus::Passed

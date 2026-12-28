@@ -2,7 +2,7 @@
 //! C.12.1.1.2 Tables C.12-2 to C.12-5) and the repertoire they put in force
 //! for the text of a Data Set (PS3.5 6.1.2.5.4).
 
-use dicom_dictionary_std::tags;
+use wsi_dicom_core::tags;
 
 use crate::validation::disclosure::shown;
 use crate::validation::iod::Family;

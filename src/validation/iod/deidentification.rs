@@ -7,7 +7,7 @@
 //! E.3.4-1 and CID 7050; a changed action code or Option fails to compile
 //! wherever it is matched.
 
-use dicom_core::Tag;
+use wsi_dicom_core::Tag;
 
 use super::codes;
 use super::confidentiality::{

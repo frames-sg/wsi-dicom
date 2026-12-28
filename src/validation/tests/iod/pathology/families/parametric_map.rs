@@ -4,7 +4,7 @@ use super::*;
 use crate::validation::parametric_map::run_parametric_map_check;
 
 /// Edits the Frame VOI LUT Item of the Shared Functional Groups.
-fn voi(edit: impl FnOnce(&mut InMemDicomObject)) -> impl FnOnce(&mut InMemDicomObject) {
+fn voi(edit: impl FnOnce(&mut Dataset)) -> impl FnOnce(&mut Dataset) {
     move |object| {
         first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, |shared| {
             first_item(shared, tags::FRAME_VOILUT_SEQUENCE, edit);
@@ -12,7 +12,7 @@ fn voi(edit: impl FnOnce(&mut InMemDicomObject)) -> impl FnOnce(&mut InMemDicomO
     }
 }
 
-fn shared(edit: impl FnOnce(&mut InMemDicomObject)) -> impl FnOnce(&mut InMemDicomObject) {
+fn shared(edit: impl FnOnce(&mut Dataset)) -> impl FnOnce(&mut Dataset) {
     move |object| first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, edit)
 }
 
@@ -28,15 +28,15 @@ fn the_window_width_bounds_follow_the_voi_lut_function() {
         PARAMETRIC_MAP,
         "it shall be greater than or equal to 1 (PS3.3 2026e C.11.2.1.2.1)",
         voi(|item| {
-            item.put(text(tags::WINDOW_WIDTH, VR::DS, "0.5"));
+            item.put(text(tags::WINDOW_WIDTH, Vr::DS, "0.5"));
         }),
     );
     assert_family_passes(
         "parametric-map",
         PARAMETRIC_MAP,
         voi(|item| {
-            item.put(text(tags::WINDOW_WIDTH, VR::DS, "0.5"));
-            item.put(text(tags::VOILUT_FUNCTION, VR::CS, "SIGMOID"));
+            item.put(text(tags::WINDOW_WIDTH, Vr::DS, "0.5"));
+            item.put(text(tags::VOILUT_FUNCTION, Vr::CS, "SIGMOID"));
         }),
     );
     for (function, section) in [
@@ -48,8 +48,8 @@ fn the_window_width_bounds_follow_the_voi_lut_function() {
             PARAMETRIC_MAP,
             &format!("it shall be greater than 0 (PS3.3 2026e {section})"),
             voi(move |item| {
-                item.put(text(tags::WINDOW_WIDTH, VR::DS, "0"));
-                item.put(text(tags::VOILUT_FUNCTION, VR::CS, function));
+                item.put(text(tags::WINDOW_WIDTH, Vr::DS, "0"));
+                item.put(text(tags::VOILUT_FUNCTION, Vr::CS, function));
             }),
         );
     }
@@ -62,7 +62,7 @@ fn window_centers_and_widths_are_pairs_for_monochrome_images() {
         PARAMETRIC_MAP,
         "they are pairs and have the same number of Values",
         voi(|item| {
-            item.put(text(tags::WINDOW_CENTER, VR::DS, "0.5\\2"));
+            item.put(text(tags::WINDOW_CENTER, Vr::DS, "0.5\\2"));
         }),
     );
     assert_family_fails(
@@ -70,22 +70,17 @@ fn window_centers_and_widths_are_pairs_for_monochrome_images() {
         PARAMETRIC_MAP,
         "they are used only for MONOCHROME1 and MONOCHROME2 images",
         |object| {
-            object.put(text(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, "RGB"));
+            object.put(text(tags::PHOTOMETRIC_INTERPRETATION, Vr::CS, "RGB"));
         },
     );
 }
 
 /// A VOI LUT of `entries` (the Descriptor's first Value) of `bits`, with
 /// LUT Data of `bytes` bytes, encoded with `vr`.
-fn lut(
-    descriptor_vr: VR,
-    entries: u16,
-    bits: u16,
-    bytes: usize,
-) -> impl FnOnce(&mut InMemDicomObject) {
+fn lut(descriptor_vr: Vr, entries: u16, bits: u16, bytes: usize) -> impl FnOnce(&mut Dataset) {
     voi(move |frame_voi| {
         let descriptor = match descriptor_vr {
-            VR::SS => ss(tags::LUT_DESCRIPTOR, &[entries as i16, 0, bits as i16]),
+            Vr::SS => ss(tags::LUT_DESCRIPTOR, &[entries as i16, 0, bits as i16]),
             _ => us(tags::LUT_DESCRIPTOR, &[entries, 0, bits]),
         };
         frame_voi.put(sq(
@@ -98,36 +93,36 @@ fn lut(
 #[test]
 fn a_voi_lut_descriptor_matches_its_data() {
     // Float input may be signed, so the Descriptor is SS.
-    assert_family_passes("parametric-map", PARAMETRIC_MAP, lut(VR::SS, 4, 16, 8));
-    assert_family_passes("parametric-map", PARAMETRIC_MAP, lut(VR::SS, 3, 8, 4));
+    assert_family_passes("parametric-map", PARAMETRIC_MAP, lut(Vr::SS, 4, 16, 8));
+    assert_family_passes("parametric-map", PARAMETRIC_MAP, lut(Vr::SS, 3, 8, 4));
     assert_family_fails(
         "parametric-map",
         PARAMETRIC_MAP,
         "the Value Representation of its second Value shall be SS",
-        lut(VR::US, 4, 16, 8),
+        lut(Vr::US, 4, 16, 8),
     );
     assert_family_fails(
         "parametric-map",
         PARAMETRIC_MAP,
         "in an Image IOD it shall be 8 or 16",
-        lut(VR::SS, 4, 12, 8),
+        lut(Vr::SS, 4, 12, 8),
     );
     assert_family_fails(
         "parametric-map",
         PARAMETRIC_MAP,
         "it shall be stored as if with 8 bits allocated, 4 bytes",
-        lut(VR::SS, 4, 8, 8),
+        lut(Vr::SS, 4, 8, 8),
     );
     assert_family_fails(
         "parametric-map",
         PARAMETRIC_MAP,
         "when the number of table entries is 2^16 it shall be 0",
-        lut(VR::SS, 4096, 16, 131_072),
+        lut(Vr::SS, 4096, 16, 131_072),
     );
     assert_family_passes(
         "parametric-map",
         PARAMETRIC_MAP,
-        lut(VR::SS, 0, 16, 131_072),
+        lut(Vr::SS, 0, 16, 131_072),
     );
 }
 
@@ -138,7 +133,7 @@ fn image_and_frame_type_values_three_and_four_are_present() {
         PARAMETRIC_MAP,
         "Image Type (0008,0008) Value 4 (Derived Pixel Contrast) is absent or zero length",
         |object| {
-            object.put(text(tags::IMAGE_TYPE, VR::CS, "DERIVED\\PRIMARY\\VOLUME"));
+            object.put(text(tags::IMAGE_TYPE, Vr::CS, "DERIVED\\PRIMARY\\VOLUME"));
         },
     );
     assert_family_fails(
@@ -146,7 +141,7 @@ fn image_and_frame_type_values_three_and_four_are_present() {
         PARAMETRIC_MAP,
         "Value 3 (Image Flavor) is absent or zero length",
         |object| {
-            object.put(text(tags::IMAGE_TYPE, VR::CS, "DERIVED\\PRIMARY\\\\NONE"));
+            object.put(text(tags::IMAGE_TYPE, Vr::CS, "DERIVED\\PRIMARY\\\\NONE"));
         },
     );
     assert_family_fails(
@@ -158,7 +153,7 @@ fn image_and_frame_type_values_three_and_four_are_present() {
                 group,
                 tags::PARAMETRIC_MAP_FRAME_TYPE_SEQUENCE,
                 |frame_type| {
-                    frame_type.put(text(tags::FRAME_TYPE, VR::CS, "DERIVED\\PRIMARY\\VOLUME\\"));
+                    frame_type.put(text(tags::FRAME_TYPE, Vr::CS, "DERIVED\\PRIMARY\\VOLUME\\"));
                 },
             );
         }),
@@ -170,7 +165,7 @@ fn image_and_frame_type_values_three_and_four_are_present() {
         |object| {
             object.put(text(
                 tags::IMAGE_TYPE,
-                VR::CS,
+                Vr::CS,
                 "ORIGINAL\\PRIMARY\\VOLUME\\QUANTITY",
             ));
         },
@@ -186,7 +181,7 @@ fn image_type_value_three_is_no_mixed_summary() {
         |object| {
             object.put(text(
                 tags::IMAGE_TYPE,
-                VR::CS,
+                Vr::CS,
                 "DERIVED\\PRIMARY\\MIXED\\NONE",
             ));
         },
@@ -198,7 +193,7 @@ fn image_type_value_three_is_no_mixed_summary() {
         "Shared Functional Groups Sequence[1] > Parametric Map Frame Type Sequence (0040,9092)[1] > Frame Type (0008,9007) Value 3 is MIXED; the Value MIXED is not allowed in a Parametric Map Frame Type (PS3.3 2026e Table C.8.32-3)",
         shared(|group| {
             first_item(group, tags::PARAMETRIC_MAP_FRAME_TYPE_SEQUENCE, |frame_type| {
-                frame_type.put(text(tags::FRAME_TYPE, VR::CS, "DERIVED\\PRIMARY\\MIXED\\NONE"));
+                frame_type.put(text(tags::FRAME_TYPE, Vr::CS, "DERIVED\\PRIMARY\\MIXED\\NONE"));
             });
         }),
     );
@@ -213,7 +208,7 @@ fn image_type_value_three_is_no_mixed_summary() {
             });
             let mut frame_type = frame_type.expect("the fixture's Frame Type");
             frame_type.items_mut().expect("Items")[0]
-                .put(text(tags::FRAME_TYPE, VR::CS, "DERIVED\\PRIMARY\\MIXED\\NONE"));
+                .put(text(tags::FRAME_TYPE, Vr::CS, "DERIVED\\PRIMARY\\MIXED\\NONE"));
             first_item(object, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE, |frame| {
                 frame.put(frame_type);
             });
@@ -230,7 +225,7 @@ fn image_type_value_three_is_no_mixed_summary() {
                 |frame_type| {
                     frame_type.put(text(
                         tags::FRAME_TYPE,
-                        VR::CS,
+                        Vr::CS,
                         "DERIVED\\PRIMARY\\PERFUSION\\NONE",
                     ));
                 },
@@ -257,9 +252,9 @@ fn float_pixel_data_is_native_of_its_own_depth() {
         PARAMETRIC_MAP,
         "Float Pixel Data (7FE0,0008) has Value Representation OD; it shall be OF",
         |object| {
-            object.put(DataElement::new(
+            object.put(Element::new(
                 tags::FLOAT_PIXEL_DATA,
-                VR::OD,
+                Vr::OD,
                 PrimitiveValue::F64([0.0, 0.25].into_iter().collect()),
             ));
         },
@@ -267,20 +262,17 @@ fn float_pixel_data_is_native_of_its_own_depth() {
     assert_family_passes("parametric-map", PARAMETRIC_MAP, |object| {
         object.remove_element(tags::FLOAT_PIXEL_DATA);
         object.put(us(tags::BITS_ALLOCATED, &[64]));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::DOUBLE_FLOAT_PIXEL_DATA,
-            VR::OD,
+            Vr::OD,
             PrimitiveValue::F64([0.0, 0.25, 0.5, 1.0].into_iter().collect()),
         ));
     });
     let object = in_syntax("parametric-map", "1.2.840.10008.1.2.5", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::FLOAT_PIXEL_DATA,
-            VR::OF,
-            Value::PixelSequence(PixelFragmentSequence::new(
-                Vec::<u32>::new(),
-                vec![vec![0; 16]],
-            )),
+            Vr::OF,
+            Value::PixelSequence(PixelSequence::new(Vec::<u32>::new(), vec![vec![0; 16]])),
         ));
     });
     assert_status(
@@ -304,16 +296,16 @@ fn frame_laterality_agrees_with_the_structure_modifiers() {
                     sq(
                         tags::PRIMARY_ANATOMIC_STRUCTURE_SEQUENCE,
                         vec![item(vec![
-                            text(tags::CODE_VALUE, VR::SH, "62413002"),
-                            text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "SCT"),
-                            text(tags::CODE_MEANING, VR::LO, "Thyroid lobe"),
+                            text(tags::CODE_VALUE, Vr::SH, "62413002"),
+                            text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, "SCT"),
+                            text(tags::CODE_MEANING, Vr::LO, "Thyroid lobe"),
                             sq(
                                 tags::PRIMARY_ANATOMIC_STRUCTURE_MODIFIER_SEQUENCE,
                                 vec![code("SCT", "7771000", "Left")],
                             ),
                         ])],
                     ),
-                    text(tags::FRAME_LATERALITY, VR::CS, laterality),
+                    text(tags::FRAME_LATERALITY, Vr::CS, laterality),
                 ])],
             ));
         })
@@ -333,7 +325,7 @@ fn a_parametric_map_palette_uses_exactly_one_lookup_table_encoding() {
 fn color_space_names_the_space_of_the_icc_profile() {
     assert_family_fails("parametric-map", PARAMETRIC_MAP, "are not those of DISPLAYP3; it shall be consistent with the ICC Profile (PS3.3 2026e Table C.8.32-2", |object| {
         object.put(ob(tags::ICC_PROFILE, &crate::icc::synthetic_srgb_icc_profile().unwrap()));
-        object.put(text(tags::COLOR_SPACE, VR::CS, "DISPLAYP3"));
+        object.put(text(tags::COLOR_SPACE, Vr::CS, "DISPLAYP3"));
     });
 }
 
@@ -345,7 +337,7 @@ fn patient_orientation_and_the_patient_plane_agree() {
                 tags::PLANE_ORIENTATION_SEQUENCE,
                 vec![item(vec![text(
                     tags::IMAGE_ORIENTATION_PATIENT,
-                    VR::DS,
+                    Vr::DS,
                     orientation,
                 )])],
             ));
@@ -383,8 +375,8 @@ fn patient_orientation_and_the_patient_plane_agree() {
         },
     );
     let orientation = |value: &'static str| {
-        move |object: &mut InMemDicomObject| {
-            object.put(text(tags::PATIENT_ORIENTATION, VR::CS, value));
+        move |object: &mut Dataset| {
+            object.put(text(tags::PATIENT_ORIENTATION, Vr::CS, value));
         }
     };
     // Rows run to the patient's left (+x) and columns to the posterior (+y).

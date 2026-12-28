@@ -6,9 +6,9 @@
 //! implements. Facts the object cannot carry (scheduling, patient species,
 //! retrieval context) evaluate to `Tri::Unknown`, which never fails a check.
 
-use dicom_core::Tag;
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Tag;
+use wsi_dicom_core::{tags, uids, PrimitiveValue};
 
 use super::codes::{code_identifier, is_code, non_human_species};
 use super::scope::{
@@ -1695,7 +1695,7 @@ fn selector_value_tag(vr: &str) -> Option<Tag> {
 
 /// A numeric cell's Selector Value: required for its VR unless Numeric Value
 /// Qualifier Code Sequence gives why the value is absent.
-fn numeric_cell(item: &InMemDicomObject, vr: &str) -> Requirement {
+fn numeric_cell(item: &Dataset, vr: &str) -> Requirement {
     required_if(
         value_in(item, tags::SELECTOR_ATTRIBUTE_VR, 1, &[vr])
             .and(absent(item, tags::NUMERIC_VALUE_QUALIFIER_CODE_SEQUENCE)),
@@ -1711,7 +1711,7 @@ fn sibling_items(scope: &Scope<'_>, sequence: Tag) -> Tri {
 }
 
 /// Whether Value `value` is among the Values of `tag`.
-fn includes_value(item: &InMemDicomObject, tag: Tag, value: &str) -> Tri {
+fn includes_value(item: &Dataset, tag: Tag, value: &str) -> Tri {
     Tri::from(
         item.get(tag)
             .and_then(|element| element.to_multi_str().ok())
@@ -1723,7 +1723,7 @@ fn includes_value(item: &InMemDicomObject, tag: Tag, value: &str) -> Tri {
 /// (the whole Data Set for the SOP Common Module, the Item itself for one
 /// that holds its own Keys): required when a text Value there uses a
 /// character outside the default repertoire; a present Value is not judged.
-fn specific_character_set(item: &InMemDicomObject, governed: &InMemDicomObject) -> Requirement {
+fn specific_character_set(item: &Dataset, governed: &Dataset) -> Requirement {
     if has(item, tags::SPECIFIC_CHARACTER_SET) {
         Requirement::Undeterminable
     } else {
@@ -1733,7 +1733,7 @@ fn specific_character_set(item: &InMemDicomObject, governed: &InMemDicomObject) 
 }
 
 /// Whether a Content Item of the SR Document Content references an Instance.
-fn content_tree_references(root: &InMemDicomObject) -> bool {
+fn content_tree_references(root: &Dataset) -> bool {
     items(root, tags::CONTENT_SEQUENCE)
         .iter()
         .any(|item| contains_tag(item, tags::REFERENCED_SOP_INSTANCE_UID, 0))
@@ -1741,7 +1741,7 @@ fn content_tree_references(root: &InMemDicomObject) -> bool {
 
 /// Whether Current Requested Procedure Evidence Sequence (0040,A375) names
 /// Instances of more than one Study.
-fn evidence_studies(root: &InMemDicomObject) -> bool {
+fn evidence_studies(root: &Dataset) -> bool {
     let mut studies = items(root, tags::CURRENT_REQUESTED_PROCEDURE_EVIDENCE_SEQUENCE)
         .iter()
         .filter_map(|study| string_value(study, tags::STUDY_INSTANCE_UID, 1))
@@ -1755,7 +1755,7 @@ fn evidence_studies(root: &InMemDicomObject) -> bool {
 /// one does; PATIENT, STUDY and SERIES records do not; every other Standard
 /// Directory Record "shall be used to reference" a SOP Instance (PS3.3 F.5.4
 /// to F.5.49); a PRIVATE record may or may not.
-fn references_sop_instance(item: &InMemDicomObject) -> Tri {
+fn references_sop_instance(item: &Dataset) -> Tri {
     let record_type = string_value(item, tags::DIRECTORY_RECORD_TYPE, 1);
     match record_type.as_deref() {
         Some("PATIENT" | "STUDY" | "SERIES") => Tri::False,
@@ -1795,15 +1795,15 @@ fn applies(condition: Tri) -> Requirement {
 
 /// Whether the Patient is a non-human organism, as its Patient Species Code
 /// Sequence states (`non_human_species`); unknown without a coded species.
-fn non_human(root: &InMemDicomObject) -> Tri {
+fn non_human(root: &Dataset) -> Tri {
     non_human_species(root).map_or(Tri::Unknown, Tri::from)
 }
 
-fn value_type(item: &InMemDicomObject, values: &[&str]) -> Requirement {
+fn value_type(item: &Dataset, values: &[&str]) -> Requirement {
     required_if(value_in(item, tags::VALUE_TYPE, 1, values), NotPresent)
 }
 
-fn retrieval(item: &InMemDicomObject, own: Tag) -> Requirement {
+fn retrieval(item: &Dataset, own: Tag) -> Requirement {
     let others_absent = [
         tags::DICOM_RETRIEVAL_SEQUENCE,
         tags::DICOM_MEDIA_RETRIEVAL_SEQUENCE,
@@ -1823,13 +1823,13 @@ pub(super) fn is_urn_or_url(value: &str) -> bool {
 }
 
 /// "the code value is a URN or URL"; unknown when no identifier is encoded.
-fn code_value_is_urn(item: &InMemDicomObject) -> Tri {
+fn code_value_is_urn(item: &Dataset) -> Tri {
     code_identifier(item).map_or(Tri::Unknown, |value| is_urn_or_url(&value).into())
 }
 
 /// Code Value condition. Long Code Value and URN Code Value partition the other
 /// code values, so with no identifier encoded at all the Code Value is reported.
-fn code_value_fits_short_form(item: &InMemDicomObject) -> Tri {
+fn code_value_fits_short_form(item: &Dataset) -> Tri {
     match code_identifier(item) {
         Some(value) => Tri::from(value.chars().count() <= 16 && !is_urn_or_url(&value)),
         None if has(item, tags::LONG_CODE_VALUE) || has(item, tags::URN_CODE_VALUE) => Tri::Unknown,
@@ -1838,7 +1838,7 @@ fn code_value_fits_short_form(item: &InMemDicomObject) -> Tri {
 }
 
 /// Whether the first Item of `sequence` is the coded concept (`value`, `scheme`).
-fn code_is(item: &InMemDicomObject, sequence: Tag, value: &str, scheme: &str) -> Tri {
+fn code_is(item: &Dataset, sequence: Tag, value: &str, scheme: &str) -> Tri {
     Tri::from(
         items(item, sequence)
             .first()
@@ -1883,7 +1883,7 @@ fn real_world_first_last(scope: &Scope<'_>, double_float: Tag) -> Requirement {
 
 /// Whether the Dimension Index Pointer names an Attribute inside a Functional
 /// Group Sequence; unknown when the pointed-to Attribute is not encoded at all.
-fn pointer_in_functional_group(scope: &Scope<'_>, item: &InMemDicomObject) -> Tri {
+fn pointer_in_functional_group(scope: &Scope<'_>, item: &Dataset) -> Tri {
     let pointers = tag_values(item, tags::DIMENSION_INDEX_POINTER);
     if pointers.is_empty() {
         return Tri::False;
@@ -1906,7 +1906,7 @@ fn pointer_in_functional_group(scope: &Scope<'_>, item: &InMemDicomObject) -> Tr
     }
 }
 
-fn segmented_palette(item: &InMemDicomObject) -> bool {
+fn segmented_palette(item: &Dataset) -> bool {
     [
         tags::SEGMENTED_RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
         tags::SEGMENTED_GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA,
@@ -1916,7 +1916,7 @@ fn segmented_palette(item: &InMemDicomObject) -> bool {
     .any(|tag| has(item, tag))
 }
 
-fn references_instances(root: &InMemDicomObject) -> bool {
+fn references_instances(root: &Dataset) -> bool {
     root.iter().any(|element| {
         let tag = element.header().tag;
         tag != tags::REFERENCED_SERIES_SEQUENCE
@@ -1930,7 +1930,7 @@ fn references_instances(root: &InMemDicomObject) -> bool {
     })
 }
 
-fn contains_tag(object: &InMemDicomObject, target: Tag, depth: usize) -> bool {
+fn contains_tag(object: &Dataset, target: Tag, depth: usize) -> bool {
     if depth > super::MAX_NESTING {
         return false;
     }
@@ -1946,7 +1946,7 @@ fn contains_tag(object: &InMemDicomObject, target: Tag, depth: usize) -> bool {
 
 /// A Private Creator is required when a pointer Attribute names a Private
 /// Data Element.
-fn private_creator_required(item: &InMemDicomObject, pointer: Tag) -> Requirement {
+fn private_creator_required(item: &Dataset, pointer: Tag) -> Requirement {
     required_if(
         tag_values(item, pointer).into_iter().any(is_private).into(),
         NotPresent,
@@ -2090,17 +2090,17 @@ fn slide_positions(scope: &Scope<'_>, gate: Tri) -> Requirement {
 }
 
 /// Pixel Presentation (0008,9205) COLOR_RANGE of the Parametric Map Image Module.
-fn color_range(root: &InMemDicomObject) -> Tri {
+fn color_range(root: &Dataset) -> Tri {
     value_in(root, tags::PIXEL_PRESENTATION, 1, &["COLOR_RANGE"])
 }
 
 /// Integer pixels: Pixel Data (7FE0,0010) or Pixel Data Provider URL (0028,7FE0).
-fn integer_pixels(root: &InMemDicomObject) -> Tri {
+fn integer_pixels(root: &Dataset) -> Tri {
     Tri::from(has(root, tags::PIXEL_DATA) || has(root, tags::PIXEL_DATA_PROVIDER_URL))
 }
 
 /// Whether the Palette Color Lookup Table Module's tables are encoded.
-fn palette_tables_present(root: &InMemDicomObject) -> bool {
+fn palette_tables_present(root: &Dataset) -> bool {
     [
         tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
         tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DATA,
@@ -2110,16 +2110,16 @@ fn palette_tables_present(root: &InMemDicomObject) -> bool {
     .any(|tag| has(root, tag))
 }
 
-fn segmentation_type(root: &InMemDicomObject, values: &[&str]) -> Tri {
+fn segmentation_type(root: &Dataset, values: &[&str]) -> Tri {
     value_in(root, tags::SEGMENTATION_TYPE, 1, values)
 }
 
-fn bits_allocated(root: &InMemDicomObject, bits: i64) -> Tri {
+fn bits_allocated(root: &Dataset, bits: i64) -> Tri {
     Tri::from(integer_value(root, tags::BITS_ALLOCATED) == Some(bits))
 }
 
 /// "equals other than ...": present with Value 1 outside `values`.
-fn value_other_than(object: &InMemDicomObject, tag: Tag, values: &[&str]) -> Tri {
+fn value_other_than(object: &Dataset, tag: Tag, values: &[&str]) -> Tri {
     Tri::from(string_value(object, tag, 1).is_some_and(|value| !values.contains(&value.as_str())))
 }
 
@@ -2129,18 +2129,18 @@ fn original_or_mixed(scope: &Scope<'_>) -> Tri {
 }
 
 /// Annotation Coordinate Type (006A,0001) of the Microscopy Bulk Simple Annotations.
-fn coordinates_3d(root: &InMemDicomObject) -> Tri {
+fn coordinates_3d(root: &Dataset) -> Tri {
     value_in(root, tags::ANNOTATION_COORDINATE_TYPE, 1, &["3D"])
 }
 
-fn coordinates_2d(root: &InMemDicomObject) -> Tri {
+fn coordinates_2d(root: &Dataset) -> Tri {
     value_in(root, tags::ANNOTATION_COORDINATE_TYPE, 1, &["2D"])
 }
 
 /// Whether all points of an Annotation Group lie in one Z plane: Common Z
 /// Coordinate Value (006A,0010) says so, otherwise the (X, Y, Z) triplets of
 /// Point Coordinates Data or Double Point Coordinates Data show it.
-fn common_z(group: &InMemDicomObject) -> Tri {
+fn common_z(group: &Dataset) -> Tri {
     if has(group, tags::COMMON_Z_COORDINATE_VALUE) {
         return Tri::True;
     }
@@ -2174,7 +2174,7 @@ fn measured_subset(scope: &Scope<'_>) -> Tri {
     let values = scope
         .item
         .get(tags::FLOATING_POINT_VALUES)
-        .map(|element| element.value().multiplicity());
+        .and_then(|element| element.primitive().map(PrimitiveValue::multiplicity));
     let annotations = scope
         .parent
         .and_then(|measurements| measurements.parent_item())
@@ -2186,7 +2186,7 @@ fn measured_subset(scope: &Scope<'_>) -> Tri {
 }
 
 /// The Item of this Frame's Functional Groups that holds its Frame Type (0008,9007).
-fn frame_type_item<'a>(scope: &Scope<'a>) -> Option<&'a InMemDicomObject> {
+fn frame_type_item<'a>(scope: &Scope<'a>) -> Option<&'a Dataset> {
     scope.frame_groups().find_map(|group| {
         group
             .iter()
@@ -2207,7 +2207,7 @@ fn original_undistorted_frame(scope: &Scope<'_>) -> Tri {
 }
 
 /// The Dimension Index Pointer (0020,9165) Values of the Dimension Index Sequence.
-fn dimension_pointers(root: &InMemDicomObject) -> Vec<Tag> {
+fn dimension_pointers(root: &Dataset) -> Vec<Tag> {
     items(root, tags::DIMENSION_INDEX_SEQUENCE)
         .iter()
         .flat_map(|index| tag_values(index, tags::DIMENSION_INDEX_POINTER))

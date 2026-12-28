@@ -338,7 +338,7 @@ fn streamed_pixel_data_writer_matches_spooled_output_and_patches_offset_tables()
     .unwrap();
 
     assert_eq!(report.frame_count, frames.len());
-    let streamed = dicom_object::open_file(streamed_path).unwrap();
+    let streamed = wsi_dicom_core::open_file(streamed_path).unwrap();
     assert_eq!(
         streamed
             .element(tags::EXTENDED_OFFSET_TABLE)
@@ -364,7 +364,7 @@ fn streamed_pixel_data_writer_matches_spooled_output_and_patches_offset_tables()
             .len(),
         frames.len()
     );
-    let spooled = dicom_object::open_file(spooled_path).unwrap();
+    let spooled = wsi_dicom_core::open_file(spooled_path).unwrap();
     let spooled_fragments = spooled
         .element(tags::PIXEL_DATA)
         .unwrap()
@@ -411,7 +411,7 @@ fn streamed_pixel_data_writer_patches_deferred_lossy_ratio() {
     .unwrap();
 
     assert_eq!(report.total_raw_bytes, 150);
-    let object = dicom_object::open_file(path).unwrap();
+    let object = wsi_dicom_core::open_file(path).unwrap();
     assert_eq!(
         object
             .element(tags::LOSSY_IMAGE_COMPRESSION)
@@ -497,7 +497,7 @@ fn single_frame_streamed_writer_uses_the_compatible_basic_offset_table() {
     )
     .unwrap();
 
-    let object = dicom_object::open_file(path).unwrap();
+    let object = wsi_dicom_core::open_file(path).unwrap();
     assert!(object.element(tags::EXTENDED_OFFSET_TABLE).is_err());
     assert!(object.element(tags::EXTENDED_OFFSET_TABLE_LENGTHS).is_err());
     assert_eq!(
@@ -563,10 +563,10 @@ fn streamed_pixel_data_writer_rejects_declared_frame_length_mismatches() {
     }
 }
 
-/// The Data Set the streamed writer is given, as dicom-rs holds it whole:
+/// The Data Set the streamed writer is given, as the core writer holds it whole:
 /// with the Per-Frame Functional Groups of the grid frames in `written`
 /// and, for more than one Frame, the Extended Offset Tables of `lengths`.
-fn whole_data_set(written: &[u32], sparse: bool, lengths: &[u64]) -> InMemDicomObject {
+fn whole_data_set(written: &[u32], sparse: bool, lengths: &[u64]) -> Dataset {
     let metadata = DicomMetadata::research_placeholder();
     let icc_profile = synthetic_srgb_icc_profile().unwrap();
     let mut params = sample_dicom_object_params(&metadata, Some(&icc_profile));
@@ -576,14 +576,14 @@ fn whole_data_set(written: &[u32], sparse: bool, lengths: &[u64]) -> InMemDicomO
         (params.frame_grid, params.pixel_spacing_mm.unwrap());
     let mut object = build_dicom_object(params).unwrap();
     let every = per_frame_items(6, grid, row_spacing_mm, column_spacing_mm).unwrap();
-    let items: Vec<InMemDicomObject> = written
+    let items: Vec<Dataset> = written
         .iter()
         .map(|index| every[*index as usize].clone())
         .collect();
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
-        VR::SQ,
-        dicom_core::value::DataSetSequence::from(items),
+        Vr::SQ,
+        wsi_dicom_core::Sequence::from(items),
     ));
     if lengths.len() > 1 {
         let offsets = super::pixel_data_offsets_from_lengths(lengths).unwrap();
@@ -591,11 +591,7 @@ fn whole_data_set(written: &[u32], sparse: bool, lengths: &[u64]) -> InMemDicomO
             (tags::EXTENDED_OFFSET_TABLE, offsets),
             (tags::EXTENDED_OFFSET_TABLE_LENGTHS, lengths.to_vec()),
         ] {
-            object.put(DataElement::new(
-                tag,
-                VR::OV,
-                PrimitiveValue::U64(values.into()),
-            ));
+            object.put(Element::new(tag, Vr::OV, PrimitiveValue::U64(values)));
         }
     }
     object
@@ -603,7 +599,7 @@ fn whole_data_set(written: &[u32], sparse: bool, lengths: &[u64]) -> InMemDicomO
 
 /// The elements the streamed writer encodes itself (the Per-Frame Functional
 /// Groups Sequence, the Extended Offset Tables and the encapsulated Pixel
-/// Data) are, byte for byte, what dicom-rs writes for the same Data Set held
+/// Data) are, byte for byte, what the core writer emits for the same Data Set held
 /// whole: full and sparse grids, odd and even Frame lengths, and the Basic
 /// Offset Table of a single Frame.
 #[test]
@@ -684,7 +680,7 @@ fn streamed_file_is_byte_identical_to_the_data_set_written_whole() {
         let whole = std::fs::read(whole_path).unwrap();
         assert!(streamed == whole, "{case}: the streamed bytes differ");
         // The file reads back with the Frames as written, padded to even.
-        let read = dicom_object::open_file(tmp.path().join("streamed.dcm")).unwrap();
+        let read = wsi_dicom_core::open_file(tmp.path().join("streamed.dcm")).unwrap();
         let fragments = read
             .element(tags::PIXEL_DATA)
             .unwrap()

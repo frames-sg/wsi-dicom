@@ -5,8 +5,8 @@
 
 use std::collections::BTreeSet;
 
-use dicom_core::{Tag, VR};
-use dicom_dictionary_std::tags;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::{Tag, Vr};
 
 use super::charset::{specific_character_set, Repertoire};
 use super::private::PrivateBlocks;
@@ -230,46 +230,46 @@ fn is_bulk_pixel_data(tag: Tag) -> bool {
 }
 
 /// VRs whose Values are character strings padded with SPACE (PS3.5 6.2).
-fn space_padded(vr: VR) -> bool {
+fn space_padded(vr: Vr) -> bool {
     matches!(
         vr,
-        VR::AE
-            | VR::AS
-            | VR::CS
-            | VR::DA
-            | VR::DS
-            | VR::DT
-            | VR::IS
-            | VR::LO
-            | VR::LT
-            | VR::PN
-            | VR::SH
-            | VR::ST
-            | VR::TM
-            | VR::UC
-            | VR::UR
-            | VR::UT
+        Vr::AE
+            | Vr::AS
+            | Vr::CS
+            | Vr::DA
+            | Vr::DS
+            | Vr::DT
+            | Vr::IS
+            | Vr::LO
+            | Vr::LT
+            | Vr::PN
+            | Vr::SH
+            | Vr::ST
+            | Vr::TM
+            | Vr::UC
+            | Vr::UR
+            | Vr::UT
     )
 }
 
 /// The VR an Implicit VR element has: the PS3.6 VR, Group Length UL, or
 /// Private Creator LO; `None` for other private and unregistered tags.
-fn implicit_vr(tag: Tag) -> Option<VR> {
+fn implicit_vr(tag: Tag) -> Option<Vr> {
     if tag.element() == 0x0000 {
-        return Some(VR::UL);
+        return Some(Vr::UL);
     }
     if is_private_creator(tag) {
-        return Some(VR::LO);
+        return Some(Vr::LO);
     }
     if is_private(tag) {
         return None;
     }
     let vrs = dictionary_vrs(tag)?;
-    if vrs.contains(&VR::SQ) {
-        Some(VR::SQ)
-    } else if vrs.contains(&VR::OW) {
+    if vrs.contains(&Vr::SQ) {
+        Some(Vr::SQ)
+    } else if vrs.contains(&Vr::OW) {
         // PS3.5 A.1: an "OB or OW" element such as Pixel Data is OW in Implicit VR.
-        Some(VR::OW)
+        Some(Vr::OW)
     } else {
         vrs.first().copied()
     }
@@ -278,7 +278,7 @@ fn implicit_vr(tag: Tag) -> Option<VR> {
 struct Header {
     tag: Tag,
     /// The encoded VR, or in Implicit VR the dictionary's; `None` when unknown.
-    vr: Option<VR>,
+    vr: Option<Vr>,
     length: u32,
 }
 
@@ -500,7 +500,7 @@ impl Walker<'_> {
             });
         }
         let bytes = self.array::<2>(label)?;
-        let vr = VR::from_binary(bytes);
+        let vr = Vr::from_bytes(bytes);
         if vr.is_none() {
             self.invalid_vr(context, tag, bytes);
         }
@@ -532,7 +532,7 @@ impl Walker<'_> {
         let label = context.label(tag);
         let upper = [bytes[0].to_ascii_uppercase(), bytes[1].to_ascii_uppercase()];
         let annex = self.syntax.annex;
-        if VR::from_binary(upper).is_some() {
+        if Vr::from_bytes(upper).is_some() {
             self.findings.push(|| format!(
                 "{label}: VR bytes \"{}\" are not upper case; the VR shall be two upper case letters of the Default Character Repertoire (PS3.5 7.1.1)",
                 String::from_utf8_lossy(&bytes)
@@ -635,7 +635,7 @@ impl Walker<'_> {
             ));
             return Err(Stop);
         }
-        if header.vr == Some(VR::SQ) {
+        if header.vr == Some(Vr::SQ) {
             let layout = context.layout;
             return self.sequence(context, header.tag, Extent::Until(end), layout);
         }
@@ -652,7 +652,7 @@ impl Walker<'_> {
                     "{}: Undefined Length, but the Transfer Syntax encodes Pixel Data in Native Format with an Explicit Length (PS3.5 7.1.1 and {annex})",
                     context.label(tag)
                 ));
-            } else if let Some(vr) = header.vr.filter(|vr| *vr != VR::OB) {
+            } else if let Some(vr) = header.vr.filter(|vr| *vr != Vr::OB) {
                 self.findings.push(|| {
                     format!(
                         "{}: encapsulated Pixel Data with VR {vr:?}; it shall be OB (PS3.5 A.4)",
@@ -663,8 +663,8 @@ impl Walker<'_> {
             return self.fragments(context);
         }
         match header.vr {
-            Some(VR::SQ) => self.sequence(context, tag, Extent::Delimited, layout),
-            Some(VR::UN) if layout.explicit_vr => {
+            Some(Vr::SQ) => self.sequence(context, tag, Extent::Delimited, layout),
+            Some(Vr::UN) if layout.explicit_vr => {
                 let items = self.unknown_items_layout(context, tag)?;
                 self.sequence(context, tag, Extent::Delimited, items)
             }
@@ -673,7 +673,7 @@ impl Walker<'_> {
                 self.findings.push(|| format!(
                     "{}: Undefined Length on VR {}; it is permitted only for SQ, UN and encapsulated Pixel Data (PS3.5 7.1.1)",
                     context.label(tag),
-                    vr.map_or("UN", VR::to_string)
+                    vr.map_or_else(|| "UN".to_string(), |vr| vr.to_string())
                 ));
                 // As the parser does, the Value is read as Items.
                 self.sequence(context, tag, Extent::Delimited, layout)
@@ -695,7 +695,7 @@ impl Walker<'_> {
         };
         let item = Tag(implicit.u16([i0, i1]), implicit.u16([i2, i3]));
         let first = Tag(implicit.u16([g0, g1]), implicit.u16([e0, e1]));
-        let Some(vr) = VR::from_binary([v0, v1]) else {
+        let Some(vr) = Vr::from_bytes([v0, v1]) else {
             return Ok(implicit);
         };
         // An Implicit VR length whose low bytes spell a VR is implausibly
@@ -937,8 +937,8 @@ impl Walker<'_> {
                     | tags::PHOTOMETRIC_INTERPRETATION
                     | tags::ICC_PROFILE
             );
-        let padded = vr.is_some_and(|vr| space_padded(vr) || vr == VR::UI);
-        let pad_byte = vr == Some(VR::OB) && matches!(tag, tags::PIXEL_DATA | tags::ICC_PROFILE);
+        let padded = vr.is_some_and(|vr| space_padded(vr) || vr == Vr::UI);
+        let pad_byte = vr == Some(Vr::OB) && matches!(tag, tags::PIXEL_DATA | tags::ICC_PROFILE);
         let plan = Plan {
             head: if captured { MAX_CAPTURE } else { 0 },
             tail: if padded { 2 } else { usize::from(pad_byte) },
@@ -961,18 +961,18 @@ impl Walker<'_> {
     }
 
     /// PS3.5 6.2: SPACE pads character strings, a single NULL pads UIDs.
-    fn padding(&mut self, context: &Context, tag: Tag, vr: VR, tail: &[u8]) {
+    fn padding(&mut self, context: &Context, tag: Tag, vr: Vr, tail: &[u8]) {
         let label = || context.label(tag);
         match (vr, tail) {
-            (VR::UI, [_, b' ']) => self.findings.push(|| format!(
+            (Vr::UI, [_, b' ']) => self.findings.push(|| format!(
                 "{}: UID Value padded with SPACE (20H); UI Values are padded with a single trailing NULL (00H) (PS3.5 6.2)",
                 label()
             )),
-            (VR::UI, [0, 0]) => self.findings.push(|| format!(
+            (Vr::UI, [0, 0]) => self.findings.push(|| format!(
                 "{}: UID Value padded with more than a single trailing NULL (00H) (PS3.5 6.2)",
                 label()
             )),
-            (VR::UI, _) => {}
+            (Vr::UI, _) => {}
             (_, [.., 0]) => self.findings.push(|| format!(
                 "{}: {vr:?} Value padded with NULL (00H); character string Values are padded with SPACE (20H) (PS3.5 6.2)",
                 label()
@@ -987,7 +987,7 @@ impl Walker<'_> {
         let label = || context.label(header.tag);
         let bits = context.image.bits_allocated;
         if context.layout.explicit_vr
-            && header.vr == Some(VR::OB)
+            && header.vr == Some(Vr::OB)
             && bits.is_some_and(|bits| bits > 8)
         {
             let annex = self.syntax.annex;
@@ -997,7 +997,7 @@ impl Walker<'_> {
                 bits.unwrap_or_default()
             ));
         }
-        if header.vr == Some(VR::OB) {
+        if header.vr == Some(Vr::OB) {
             let expected = context.image.native_bytes();
             self.pad_byte(label, expected, header.length, tail);
         }
@@ -1051,7 +1051,7 @@ impl Walker<'_> {
             tags::PHOTOMETRIC_INTERPRETATION => {
                 context.image.ybr_full_422 = text() == "YBR_FULL_422"
             }
-            tags::ICC_PROFILE if header.vr == Some(VR::OB) => {
+            tags::ICC_PROFILE if header.vr == Some(Vr::OB) => {
                 // ICC.1 7.2.2: the profile size is the header's first field, big-endian.
                 let size = (head.len() >= 4)
                     .then(|| u64::from(u32::from_be_bytes([head[0], head[1], head[2], head[3]])));

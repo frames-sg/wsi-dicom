@@ -6,17 +6,16 @@ use super::{
     ValidationOptions, ValidationProfile, ValidationStatus, VALIDATOR_SET_FILE_CHUNK_SIZE,
 };
 use crate::TransferSyntax;
-use dicom_core::value::DataSetSequence;
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Sequence;
+use wsi_dicom_core::{Dataset, FileMetaBuilder};
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
 
 #[derive(Default)]
 struct FakeRunner {
@@ -90,33 +89,29 @@ mod series_set;
 mod wsi_image;
 
 fn write_encapsulated_dicom(path: &Path, transfer_syntax: &str, frame: &[u8]) {
-    let mut object = InMemDicomObject::new_empty();
-    object.put(DataElement::<InMemDicomObject>::new(
+    let mut object = Dataset::new();
+    object.put(Element::new(
         tags::SOP_CLASS_UID,
-        VR::UI,
+        Vr::UI,
         PrimitiveValue::from("1.2.840.10008.5.1.4.1.1.77.1.6"),
     ));
-    object.put(DataElement::<InMemDicomObject>::new(
+    object.put(Element::new(
         tags::SOP_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         PrimitiveValue::from("1.2.826.0.1.3680043.10.999.200"),
     ));
-    object.put(DataElement::<InMemDicomObject>::new(
-        tags::ROWS,
-        VR::US,
-        PrimitiveValue::from(1u16),
-    ));
-    object.put(DataElement::<InMemDicomObject>::new(
+    object.put(Element::new(tags::ROWS, Vr::US, PrimitiveValue::from(1u16)));
+    object.put(Element::new(
         tags::COLUMNS,
-        VR::US,
+        Vr::US,
         PrimitiveValue::from(1u16),
     ));
-    object.put(DataElement::<InMemDicomObject>::new(
+    object.put(Element::new(
         tags::NUMBER_OF_FRAMES,
-        VR::IS,
+        Vr::IS,
         PrimitiveValue::from("1"),
     ));
-    let meta = FileMetaTableBuilder::new()
+    let meta = FileMetaBuilder::new()
         .media_storage_sop_class_uid("1.2.840.10008.5.1.4.1.1.77.1.6")
         .media_storage_sop_instance_uid("1.2.826.0.1.3680043.10.999.200")
         .transfer_syntax(transfer_syntax);
@@ -150,50 +145,46 @@ fn write_primitive_pixel_dicom_with_geometry(
     bits_allocated: u16,
 ) {
     const SECONDARY_CAPTURE_SOP_CLASS_UID: &str = "1.2.840.10008.5.1.4.1.1.7";
-    let mut object = InMemDicomObject::new_empty();
-    object.put(DataElement::<InMemDicomObject>::new(
+    let mut object = Dataset::new();
+    object.put(Element::new(
         tags::SOP_CLASS_UID,
-        VR::UI,
+        Vr::UI,
         PrimitiveValue::from(SECONDARY_CAPTURE_SOP_CLASS_UID),
     ));
-    object.put(DataElement::<InMemDicomObject>::new(
+    object.put(Element::new(
         tags::SOP_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         PrimitiveValue::from("1.2.826.0.1.3680043.10.999.201"),
     ));
-    object.put(DataElement::<InMemDicomObject>::new(
-        tags::ROWS,
-        VR::US,
-        PrimitiveValue::from(rows),
-    ));
-    object.put(DataElement::<InMemDicomObject>::new(
+    object.put(Element::new(tags::ROWS, Vr::US, PrimitiveValue::from(rows)));
+    object.put(Element::new(
         tags::COLUMNS,
-        VR::US,
+        Vr::US,
         PrimitiveValue::from(columns),
     ));
-    object.put(DataElement::<InMemDicomObject>::new(
+    object.put(Element::new(
         tags::SAMPLES_PER_PIXEL,
-        VR::US,
+        Vr::US,
         PrimitiveValue::from(samples_per_pixel),
     ));
-    object.put(DataElement::<InMemDicomObject>::new(
+    object.put(Element::new(
         tags::BITS_ALLOCATED,
-        VR::US,
+        Vr::US,
         PrimitiveValue::from(bits_allocated),
     ));
-    object.put(DataElement::<InMemDicomObject>::new(
+    object.put(Element::new(
         tags::NUMBER_OF_FRAMES,
-        VR::IS,
+        Vr::IS,
         PrimitiveValue::from("1"),
     ));
-    object.put(DataElement::<InMemDicomObject>::new(
+    object.put(Element::new(
         tags::PIXEL_DATA,
-        VR::OB,
-        PrimitiveValue::U8(bytes.to_vec().into()),
+        Vr::OB,
+        PrimitiveValue::U8(bytes.to_vec()),
     ));
     object
         .with_meta(
-            FileMetaTableBuilder::new()
+            FileMetaBuilder::new()
                 .media_storage_sop_class_uid(SECONDARY_CAPTURE_SOP_CLASS_UID)
                 .media_storage_sop_instance_uid("1.2.826.0.1.3680043.10.999.201")
                 .transfer_syntax(transfer_syntax),
@@ -264,20 +255,20 @@ fn export_color_wsi(
 fn edited_wsi(
     root: &Path,
     name: &str,
-    edit: impl FnOnce(&mut dicom_object::DefaultDicomObject),
+    edit: impl FnOnce(&mut wsi_dicom_core::DicomFile),
 ) -> PathBuf {
     edited(export_valid_color_wsi_for_validation(root, name), edit)
 }
 
 /// Rewrites the DICOM file at `path` after applying `edit`.
-fn edited(path: PathBuf, edit: impl FnOnce(&mut dicom_object::DefaultDicomObject)) -> PathBuf {
-    let mut object = dicom_object::open_file(&path).unwrap();
+fn edited(path: PathBuf, edit: impl FnOnce(&mut wsi_dicom_core::DicomFile)) -> PathBuf {
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     edit(&mut object);
-    object.write_to_file(&path).unwrap();
+    object.write_to_file_structural(&path).unwrap();
     path
 }
 
-type Edit = fn(&mut dicom_object::DefaultDicomObject);
+type Edit = fn(&mut wsi_dicom_core::DicomFile);
 
 /// The status and message of check `rule` for the object at `path`.
 fn rule_result(path: &Path, rule: &str) -> (ValidationStatus, String) {
@@ -295,34 +286,34 @@ fn rule_result(path: &Path, rule: &str) -> (ValidationStatus, String) {
     (check.status, check.message)
 }
 
-fn text(tag: Tag, vr: VR, value: &str) -> InMemElement {
-    DataElement::new(tag, vr, PrimitiveValue::from(value))
+fn text(tag: Tag, vr: Vr, value: &str) -> Element {
+    Element::new(tag, vr, PrimitiveValue::from(value))
 }
 
-fn item(elements: Vec<InMemElement>) -> InMemDicomObject {
-    InMemDicomObject::from_element_iter(elements)
+fn item(elements: Vec<Element>) -> Dataset {
+    Dataset::from_element_iter(elements)
 }
 
-fn sq(tag: Tag, items: Vec<InMemDicomObject>) -> InMemElement {
-    DataElement::new(tag, VR::SQ, DataSetSequence::from(items))
+fn sq(tag: Tag, items: Vec<Dataset>) -> Element {
+    Element::new(tag, Vr::SQ, Sequence::from(items))
 }
 
-fn code(scheme: &str, value: &str, meaning: &str) -> InMemDicomObject {
+fn code(scheme: &str, value: &str, meaning: &str) -> Dataset {
     item(vec![
-        text(tags::CODE_VALUE, VR::SH, value),
-        text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, scheme),
-        text(tags::CODE_MEANING, VR::LO, meaning),
+        text(tags::CODE_VALUE, Vr::SH, value),
+        text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, scheme),
+        text(tags::CODE_MEANING, Vr::LO, meaning),
     ])
 }
 
 /// Applies `edit` to the Items of the Sequence `tag` of `object`.
-fn edit_items(object: &mut InMemDicomObject, tag: Tag, edit: impl FnOnce(&mut [InMemDicomObject])) {
+fn edit_items(object: &mut Dataset, tag: Tag, edit: impl FnOnce(&mut [Dataset])) {
     let mut element = object.take(tag).unwrap();
     edit(element.items_mut().unwrap());
     object.put(element);
 }
 
-fn first_item(object: &mut InMemDicomObject, tag: Tag, edit: impl FnOnce(&mut InMemDicomObject)) {
+fn first_item(object: &mut Dataset, tag: Tag, edit: impl FnOnce(&mut Dataset)) {
     edit_items(object, tag, |items| edit(&mut items[0]));
 }
 

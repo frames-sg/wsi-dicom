@@ -1,12 +1,11 @@
 //! Unit tests for the requirement engine; integration tests that validate
 //! exported files live in src/validation/tests/iod.rs.
 
-use dicom_core::value::DataSetSequence;
-use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::InMemDicomObject;
 use sha2::{Digest, Sha256};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Sequence;
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Value, Vr};
 
 use super::conditions::evaluate;
 use super::model::{Placement, Usage, ValueMultiplicity};
@@ -16,42 +15,42 @@ use super::values::{check_value, entry};
 
 const EXPLICIT_VR_LITTLE_ENDIAN: &str = "1.2.840.10008.1.2.1";
 
-fn text(tag: Tag, vr: VR, values: &[&str]) -> InMemElement {
-    DataElement::new(
+fn text(tag: Tag, vr: Vr, values: &[&str]) -> Element {
+    Element::new(
         tag,
         vr,
         PrimitiveValue::Strs(values.iter().map(|value| value.to_string()).collect()),
     )
 }
 
-fn unsigned(tag: Tag, value: u16) -> InMemElement {
-    DataElement::new(tag, VR::US, PrimitiveValue::from(value))
+fn unsigned(tag: Tag, value: u16) -> Element {
+    Element::new(tag, Vr::US, PrimitiveValue::from(value))
 }
 
-fn sequence(tag: Tag, items: Vec<InMemDicomObject>) -> InMemElement {
-    DataElement::new(tag, VR::SQ, DataSetSequence::from(items))
+fn sequence(tag: Tag, items: Vec<Dataset>) -> Element {
+    Element::new(tag, Vr::SQ, Sequence::from(items))
 }
 
-fn data_set(elements: Vec<InMemElement>) -> InMemDicomObject {
-    InMemDicomObject::from_element_iter(elements)
+fn data_set(elements: Vec<Element>) -> Dataset {
+    Dataset::from_element_iter(elements)
 }
 
-fn image(flavor: &str) -> InMemDicomObject {
+fn image(flavor: &str) -> Dataset {
     data_set(vec![text(
         tags::IMAGE_TYPE,
-        VR::CS,
+        Vr::CS,
         &["ORIGINAL", "PRIMARY", flavor, "NONE"],
     )])
 }
 
 /// The SOP Class UID of `root`, which these objects are validated as: none
 /// of them has File Meta Information to name another.
-fn sop_class(root: &InMemDicomObject) -> Option<String> {
+fn sop_class(root: &Dataset) -> Option<String> {
     string_value(root, tags::SOP_CLASS_UID, 1)
 }
 
 /// The top-level scope of `root`, an object validated as `sop_class`.
-fn top<'a>(root: &'a InMemDicomObject, sop_class: Option<&'a str>) -> Scope<'a> {
+fn top<'a>(root: &'a Dataset, sop_class: Option<&'a str>) -> Scope<'a> {
     let scope = Scope::top(root, EXPLICIT_VR_LITTLE_ENDIAN);
     match sop_class {
         Some(uid) => scope.validated_as(uid),
@@ -59,30 +58,30 @@ fn top<'a>(root: &'a InMemDicomObject, sop_class: Option<&'a str>) -> Scope<'a> 
     }
 }
 
-fn at_root(id: C, root: &InMemDicomObject) -> Requirement {
+fn at_root(id: C, root: &Dataset) -> Requirement {
     evaluate(id, &top(root, sop_class(root).as_deref()))
 }
 
-fn in_item(id: C, root: &InMemDicomObject, item: &InMemDicomObject) -> Requirement {
+fn in_item(id: C, root: &Dataset, item: &Dataset) -> Requirement {
     let sop_class = sop_class(root);
     let top = top(root, sop_class.as_deref());
     evaluate(id, &top.child(item))
 }
 
 #[track_caller]
-fn expect(id: C, root: &InMemDicomObject, expected: Requirement) {
+fn expect(id: C, root: &Dataset, expected: Requirement) {
     assert_eq!(at_root(id, root), expected, "{id:?}");
 }
 
 #[track_caller]
-fn expect_in_item(id: C, root: &InMemDicomObject, item: &InMemDicomObject, expected: Requirement) {
+fn expect_in_item(id: C, root: &Dataset, item: &Dataset, expected: Requirement) {
     assert_eq!(in_item(id, root, item), expected, "{id:?}");
 }
 
-fn photometric(value: &str) -> InMemDicomObject {
+fn photometric(value: &str) -> Dataset {
     data_set(vec![text(
         tags::PHOTOMETRIC_INTERPRETATION,
-        VR::CS,
+        Vr::CS,
         &[value],
     )])
 }
@@ -124,15 +123,15 @@ fn image_flavor_conditions_follow_image_type_value_three() {
 #[test]
 fn numeric_content_requires_a_qualifier_only_for_an_empty_value() {
     let qualifier = C::NumericValueQualifierCodeSequence_38f102;
-    let mut item = data_set(vec![text(tags::VALUE_TYPE, VR::CS, &["NUMERIC"])]);
+    let mut item = data_set(vec![text(tags::VALUE_TYPE, Vr::CS, &["NUMERIC"])]);
     expect(qualifier, &item, Requirement::Forbidden);
-    item.put(DataElement::new(
+    item.put(Element::new(
         tags::NUMERIC_VALUE,
-        VR::DS,
+        Vr::DS,
         PrimitiveValue::Empty,
     ));
     expect(qualifier, &item, Requirement::Required);
-    item.put(text(tags::NUMERIC_VALUE, VR::DS, &["0"]));
+    item.put(text(tags::NUMERIC_VALUE, Vr::DS, &["0"]));
     expect(qualifier, &item, Requirement::Forbidden);
 }
 
@@ -143,8 +142,8 @@ fn conditions_without_an_otherwise_clause_forbid_presence() {
     expect(C::PlanarConfiguration_290ffd, &color, Requirement::Required);
     expect(C::PlanarConfiguration_290ffd, &gray, Requirement::Forbidden);
 
-    let lossy = data_set(vec![text(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, &["01"])]);
-    let lossless = data_set(vec![text(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, &["00"])]);
+    let lossy = data_set(vec![text(tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, &["01"])]);
+    let lossless = data_set(vec![text(tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, &["00"])]);
     expect(
         C::LossyImageCompressionRatio_84e963,
         &lossy,
@@ -168,7 +167,7 @@ fn every_jpip_referenced_syntax_replaces_pixel_data_with_its_url() {
     // and A.12 encode the JPIP HTJ2K Referenced syntaxes the same way.
     let url = data_set(vec![text(
         tags::PIXEL_DATA_PROVIDER_URL,
-        VR::UR,
+        Vr::UR,
         &["https://example.org/jpip?target=slide.jph"],
     )]);
     let in_syntax = |id, root, syntax| evaluate(id, &Scope::top(root, syntax));
@@ -202,12 +201,12 @@ fn every_jpip_referenced_syntax_replaces_pixel_data_with_its_url() {
 fn may_be_present_otherwise_conditions_never_forbid() {
     let sparse = data_set(vec![text(
         tags::DIMENSION_ORGANIZATION_TYPE,
-        VR::CS,
+        Vr::CS,
         &["TILED_SPARSE"],
     )]);
     let full = data_set(vec![text(
         tags::DIMENSION_ORGANIZATION_TYPE,
-        VR::CS,
+        Vr::CS,
         &["TILED_FULL"],
     )]);
     expect(
@@ -295,8 +294,8 @@ fn a_coded_species_decides_whether_the_patient_is_non_human() {
         data_set(vec![sequence(
             tags::PATIENT_SPECIES_CODE_SEQUENCE,
             vec![data_set(vec![
-                text(tags::CODE_VALUE, VR::SH, &[value]),
-                text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, &[scheme]),
+                text(tags::CODE_VALUE, Vr::SH, &[value]),
+                text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, &[scheme]),
             ])],
         )])
     };
@@ -332,7 +331,7 @@ fn a_coded_species_decides_whether_the_patient_is_non_human() {
 #[test]
 fn a_species_of_any_coding_scheme_but_homo_sapiens_is_non_human() {
     use super::codes::non_human_species;
-    let species = |elements: Vec<InMemElement>| {
+    let species = |elements: Vec<Element>| {
         data_set(vec![sequence(
             tags::PATIENT_SPECIES_CODE_SEQUENCE,
             vec![data_set(elements)],
@@ -340,8 +339,8 @@ fn a_species_of_any_coding_scheme_but_homo_sapiens_is_non_human() {
     };
     let coded = |identifier: Tag, scheme: &str, value: &str| {
         species(vec![
-            text(identifier, VR::SH, &[value]),
-            text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, &[scheme]),
+            text(identifier, Vr::SH, &[value]),
+            text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, &[scheme]),
         ])
     };
     for (scheme, value) in [
@@ -378,8 +377,8 @@ fn a_species_of_any_coding_scheme_but_homo_sapiens_is_non_human() {
     for unstated in [
         data_set(vec![]),
         species(vec![]),
-        species(vec![text(tags::CODE_VALUE, VR::SH, &["448771007"])]),
-        species(vec![text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, &["SCT"])]),
+        species(vec![text(tags::CODE_VALUE, Vr::SH, &["448771007"])]),
+        species(vec![text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, &["SCT"])]),
     ] {
         assert_eq!(non_human_species(&unstated), None, "{unstated:?}");
         expect(
@@ -396,19 +395,19 @@ fn a_species_of_any_coding_scheme_but_homo_sapiens_is_non_human() {
 #[test]
 fn a_condition_on_a_code_reads_any_code_value_attribute() {
     let root = data_set(vec![]);
-    let category = |identifier: Tag, vr: VR, value: &str| {
+    let category = |identifier: Tag, vr: Vr, value: &str| {
         data_set(vec![sequence(
             tags::SEX_PARAMETERS_FOR_CLINICAL_USE_CATEGORY_CODE_SEQUENCE,
             vec![data_set(vec![
                 text(identifier, vr, &[value]),
-                text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, &["DCM"]),
+                text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, &["DCM"]),
             ])],
         )])
     };
     for (identifier, vr) in [
-        (tags::CODE_VALUE, VR::SH),
-        (tags::LONG_CODE_VALUE, VR::UC),
-        (tags::URN_CODE_VALUE, VR::UR),
+        (tags::CODE_VALUE, Vr::SH),
+        (tags::LONG_CODE_VALUE, Vr::UC),
+        (tags::URN_CODE_VALUE, Vr::UR),
     ] {
         // (131232, DCM, "Specified") requires the comment; another code does not.
         expect_in_item(
@@ -429,14 +428,14 @@ fn a_condition_on_a_code_reads_any_code_value_attribute() {
 #[test]
 fn code_sequence_identifier_conditions_partition_code_values() {
     let root = data_set(vec![]);
-    let short_long = data_set(vec![text(tags::LONG_CODE_VALUE, VR::UC, &["12345"])]);
+    let short_long = data_set(vec![text(tags::LONG_CODE_VALUE, Vr::UC, &["12345"])]);
     let long_long = data_set(vec![text(
         tags::LONG_CODE_VALUE,
-        VR::UC,
+        Vr::UC,
         &["12345678901234567890"],
     )]);
-    let urn = data_set(vec![text(tags::URN_CODE_VALUE, VR::UR, &["urn:oid:1.2.3"])]);
-    let code_value = data_set(vec![text(tags::CODE_VALUE, VR::SH, &["433466003"])]);
+    let urn = data_set(vec![text(tags::URN_CODE_VALUE, Vr::UR, &["urn:oid:1.2.3"])]);
+    let code_value = data_set(vec![text(tags::CODE_VALUE, Vr::SH, &["433466003"])]);
     let empty = data_set(vec![]);
     // A short, non-URN identifier belongs in Code Value.
     expect_in_item(
@@ -493,7 +492,7 @@ fn item_conditions_read_root_and_item_attributes() {
     expect_in_item(C::ICCProfile_3b45af, &mono, &palette, Requirement::Required);
 
     let with_pixels = data_set(vec![
-        DataElement::new(tags::PIXEL_DATA, VR::OB, PrimitiveValue::from(vec![0u8; 2])),
+        Element::new(tags::PIXEL_DATA, Vr::OB, PrimitiveValue::from(vec![0u8; 2])),
         unsigned(tags::PIXEL_PADDING_RANGE_LIMIT, 0),
     ]);
     expect(
@@ -505,7 +504,7 @@ fn item_conditions_read_root_and_item_attributes() {
 
     let meta = data_set(vec![text(
         tags::PRIVATE_INFORMATION_CREATOR_UID,
-        VR::UI,
+        Vr::UI,
         &["1.2.3"],
     )]);
     expect(C::PrivateInformation_5c0ac1, &meta, Requirement::Required);
@@ -519,18 +518,18 @@ fn frame_conditions_read_this_frame_and_the_sop_class() {
             tags::WHOLE_SLIDE_MICROSCOPY_IMAGE_FRAME_TYPE_SEQUENCE,
             vec![data_set(vec![text(
                 tags::FRAME_TYPE,
-                VR::CS,
+                Vr::CS,
                 &[value, "PRIMARY", "VOLUME", "NONE"],
             )])],
         )])
     };
     let root_of = |sop_class: &str| {
         data_set(vec![
-            text(tags::SOP_CLASS_UID, VR::UI, &[sop_class]),
-            text(tags::DIMENSION_ORGANIZATION_TYPE, VR::CS, &["TILED_SPARSE"]),
+            text(tags::SOP_CLASS_UID, Vr::UI, &[sop_class]),
+            text(tags::DIMENSION_ORGANIZATION_TYPE, Vr::CS, &["TILED_SPARSE"]),
         ])
     };
-    let evaluate_in_frame = |root: &InMemDicomObject, shared: &InMemDicomObject| {
+    let evaluate_in_frame = |root: &Dataset, shared: &Dataset| {
         let sop_class = sop_class(root);
         let top = top(root, sop_class.as_deref());
         let item = data_set(vec![]);
@@ -553,34 +552,34 @@ fn frame_conditions_read_this_frame_and_the_sop_class() {
     assert_eq!(evaluate_in_frame(&other, &derived), Requirement::Optional);
 }
 
-fn fixtures() -> Vec<InMemDicomObject> {
+fn fixtures() -> Vec<Dataset> {
     vec![
         data_set(vec![]),
         data_set(vec![
             text(
                 tags::SOP_CLASS_UID,
-                VR::UI,
+                Vr::UI,
                 &["1.2.840.10008.5.1.4.1.1.77.1.6"],
             ),
             text(
                 tags::IMAGE_TYPE,
-                VR::CS,
+                Vr::CS,
                 &["ORIGINAL", "PRIMARY", "VOLUME", "NONE"],
             ),
-            text(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, &["RGB"]),
+            text(tags::PHOTOMETRIC_INTERPRETATION, Vr::CS, &["RGB"]),
             unsigned(tags::SAMPLES_PER_PIXEL, 3),
-            text(tags::DIMENSION_ORGANIZATION_TYPE, VR::CS, &["TILED_FULL"]),
-            text(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, &["00"]),
+            text(tags::DIMENSION_ORGANIZATION_TYPE, Vr::CS, &["TILED_FULL"]),
+            text(tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, &["00"]),
         ]),
         data_set(vec![
             text(
                 tags::IMAGE_TYPE,
-                VR::CS,
+                Vr::CS,
                 &["DERIVED", "PRIMARY", "LABEL", "NONE"],
             ),
-            text(tags::PHOTOMETRIC_INTERPRETATION, VR::CS, &["MONOCHROME2"]),
+            text(tags::PHOTOMETRIC_INTERPRETATION, Vr::CS, &["MONOCHROME2"]),
             unsigned(tags::SAMPLES_PER_PIXEL, 1),
-            text(tags::DIMENSION_ORGANIZATION_TYPE, VR::CS, &["TILED_SPARSE"]),
+            text(tags::DIMENSION_ORGANIZATION_TYPE, Vr::CS, &["TILED_SPARSE"]),
         ]),
     ]
 }
@@ -727,14 +726,14 @@ fn every_pathology_slide_iod_is_dispatched_by_its_ps3_4_sop_classes() {
     );
 }
 
-fn segmentation_root(segmentation_type: &str, extra: Vec<InMemElement>) -> InMemDicomObject {
+fn segmentation_root(segmentation_type: &str, extra: Vec<Element>) -> Dataset {
     let mut root = data_set(vec![
         text(
             tags::SOP_CLASS_UID,
-            VR::UI,
+            Vr::UI,
             &["1.2.840.10008.5.1.4.1.1.66.4"],
         ),
-        text(tags::SEGMENTATION_TYPE, VR::CS, &[segmentation_type]),
+        text(tags::SEGMENTATION_TYPE, Vr::CS, &[segmentation_type]),
     ]);
     for element in extra {
         root.put(element);
@@ -757,9 +756,9 @@ fn segmentation_conditions_follow_the_segmentation_type_and_sop_class() {
     // General Equipment Module condition (permitted with Pixel Data).
     let with_pixels = segmentation_root(
         "LABELMAP",
-        vec![DataElement::new(
+        vec![Element::new(
             tags::PIXEL_DATA,
-            VR::OB,
+            Vr::OB,
             PrimitiveValue::from(vec![0u8; 2]),
         )],
     );
@@ -785,7 +784,7 @@ fn segmentation_conditions_follow_the_segmentation_type_and_sop_class() {
     expect(C::FgSegmentation_99fd82, &label_map, Requirement::Forbidden);
 }
 
-fn shared_groups(groups: Vec<InMemElement>, extra: Vec<InMemElement>) -> InMemDicomObject {
+fn shared_groups(groups: Vec<Element>, extra: Vec<Element>) -> Dataset {
     let mut root = data_set(vec![sequence(
         tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE,
         vec![data_set(groups)],
@@ -796,8 +795,8 @@ fn shared_groups(groups: Vec<InMemElement>, extra: Vec<InMemElement>) -> InMemDi
     root
 }
 
-fn frame_of_reference() -> InMemElement {
-    text(tags::FRAME_OF_REFERENCE_UID, VR::UI, &["1.2.3"])
+fn frame_of_reference() -> Element {
+    text(tags::FRAME_OF_REFERENCE_UID, Vr::UI, &["1.2.3"])
 }
 
 #[test]
@@ -851,7 +850,7 @@ fn frames_of_reference_are_slide_or_patient_by_the_positions_encoded() {
         )],
         vec![
             frame_of_reference(),
-            text(tags::DIMENSION_ORGANIZATION_TYPE, VR::CS, &["TILED_FULL"]),
+            text(tags::DIMENSION_ORGANIZATION_TYPE, Vr::CS, &["TILED_FULL"]),
         ],
     );
     expect(
@@ -906,7 +905,7 @@ fn bulk_annotation_conditions_read_the_annotation_group() {
     let coordinates = |kind: &str| {
         data_set(vec![text(
             tags::ANNOTATION_COORDINATE_TYPE,
-            VR::CS,
+            Vr::CS,
             &[kind],
         )])
     };
@@ -928,10 +927,10 @@ fn bulk_annotation_conditions_read_the_annotation_group() {
         Requirement::Required,
     );
     let points = |values: &[f32]| {
-        data_set(vec![DataElement::new(
+        data_set(vec![Element::new(
             tags::POINT_COORDINATES_DATA,
-            VR::OF,
-            PrimitiveValue::F32(values.iter().copied().collect()),
+            Vr::OF,
+            PrimitiveValue::F32(values.to_vec()),
         )])
     };
     // All points at Z 5 need Common Z Coordinate Value; points at two Z do not.
@@ -947,7 +946,7 @@ fn bulk_annotation_conditions_read_the_annotation_group() {
         &points(&[1.0, 2.0, 5.0, 3.0, 4.0, 6.0]),
         Requirement::Forbidden,
     );
-    let polygon = data_set(vec![text(tags::GRAPHIC_TYPE, VR::CS, &["POLYGON"])]);
+    let polygon = data_set(vec![text(tags::GRAPHIC_TYPE, Vr::CS, &["POLYGON"])]);
     expect_in_item(
         C::LongPrimitivePointIndexList_bb9fb2,
         &planar,
@@ -955,17 +954,17 @@ fn bulk_annotation_conditions_read_the_annotation_group() {
         Requirement::Required,
     );
     // Annotation Index List: fewer Floating Point Values than Annotations.
-    let group = data_set(vec![DataElement::new(
+    let group = data_set(vec![Element::new(
         tags::NUMBER_OF_ANNOTATIONS,
-        VR::UL,
+        Vr::UL,
         PrimitiveValue::from(3u32),
     )]);
     let measurements = data_set(vec![]);
     let values = |count: usize| {
-        data_set(vec![DataElement::new(
+        data_set(vec![Element::new(
             tags::FLOATING_POINT_VALUES,
-            VR::OF,
-            PrimitiveValue::F32(vec![1.0; count].into()),
+            Vr::OF,
+            PrimitiveValue::F32(vec![1.0; count]),
         )])
     };
     let top = Scope::top(&planar, EXPLICIT_VR_LITTLE_ENDIAN);
@@ -991,10 +990,10 @@ fn bulk_annotation_conditions_read_the_annotation_group() {
 
 #[test]
 fn parametric_map_modules_follow_the_pixel_data_attribute() {
-    let float = data_set(vec![DataElement::new(
+    let float = data_set(vec![Element::new(
         tags::FLOAT_PIXEL_DATA,
-        VR::OF,
-        PrimitiveValue::F32(vec![0.0f32; 4].into()),
+        Vr::OF,
+        PrimitiveValue::F32(vec![0.0f32; 4]),
     )]);
     expect(
         C::ModuleFloatingPointImagePixel_202cb1,
@@ -1007,7 +1006,7 @@ fn parametric_map_modules_follow_the_pixel_data_attribute() {
     expect(C::BitsStored_44fd83, &float, Requirement::Forbidden);
     let color = data_set(vec![text(
         tags::PIXEL_PRESENTATION,
-        VR::CS,
+        Vr::CS,
         &["COLOR_RANGE"],
     )]);
     expect(C::ICCProfile_875087, &color, Requirement::Required);
@@ -1031,7 +1030,7 @@ fn parametric_map_modules_follow_the_pixel_data_attribute() {
 #[test]
 fn dictionary_resolves_multi_vr_retired_and_repeating_entries() {
     let image_type = entry(tags::IMAGE_TYPE).unwrap();
-    assert_eq!(image_type.vr, &[VR::CS]);
+    assert_eq!(image_type.vr, &[Vr::CS]);
     assert_eq!(
         image_type.vm,
         ValueMultiplicity {
@@ -1041,10 +1040,10 @@ fn dictionary_resolves_multi_vr_retired_and_repeating_entries() {
         }
     );
     let smallest = entry(tags::SMALLEST_IMAGE_PIXEL_VALUE).unwrap();
-    assert!(smallest.vr.contains(&VR::US) && smallest.vr.contains(&VR::SS));
+    assert!(smallest.vr.contains(&Vr::US) && smallest.vr.contains(&Vr::SS));
     assert!(entry(Tag(0x0008, 0x0010)).unwrap().retired);
     let overlay = entry(Tag(0x6002, 0x3000)).unwrap();
-    assert!(overlay.vr.contains(&VR::OB) && overlay.vr.contains(&VR::OW));
+    assert!(overlay.vr.contains(&Vr::OB) && overlay.vr.contains(&Vr::OW));
     assert!(entry(Tag(0x0002, 0x0010)).is_some());
     assert!(entry(Tag(0x0008, 0x0002)).is_none());
 }
@@ -1070,86 +1069,86 @@ fn value_multiplicity_admits_stepped_and_bounded_ranges() {
 
 #[test]
 fn value_format_follows_ps3_5_section_6_2() {
-    let accepted: &[(VR, &str)] = &[
-        (VR::DA, "20240229"),
-        (VR::TM, "070907.0705"),
-        (VR::TM, "1010"),
-        (VR::DT, "2007-0500"),
-        (VR::DT, "19530827111300.0"),
-        (VR::DT, "20240101120000.123456+0100"),
-        (VR::IS, " +12 "),
-        (VR::DS, "-1.5e3"),
-        (VR::DS, " .5 "),
-        (VR::UI, "1.2.840.10008.5.1.4.1.1.77.1.6"),
+    let accepted: &[(Vr, &str)] = &[
+        (Vr::DA, "20240229"),
+        (Vr::TM, "070907.0705"),
+        (Vr::TM, "1010"),
+        (Vr::DT, "2007-0500"),
+        (Vr::DT, "19530827111300.0"),
+        (Vr::DT, "20240101120000.123456+0100"),
+        (Vr::IS, " +12 "),
+        (Vr::DS, "-1.5e3"),
+        (Vr::DS, " .5 "),
+        (Vr::UI, "1.2.840.10008.5.1.4.1.1.77.1.6"),
         // Registered in PS3.6 Tables A-3 (Context Group) and A-4 (Template).
-        (VR::UI, "1.2.840.10008.6.1.1"),
-        (VR::UI, "1.2.840.10008.9.1"),
-        (VR::UI, "1.0.2"),
-        (VR::CS, "TILED_FULL"),
-        (VR::PN, "Doe^John^^Dr^=^="),
-        (VR::AS, "018M"),
-        (VR::LO, "slide \u{1b}$B"),
-        (VR::ST, "line one\r\nline two"),
-        (VR::UR, "https://example.org/a%2Fb?c=d"),
+        (Vr::UI, "1.2.840.10008.6.1.1"),
+        (Vr::UI, "1.2.840.10008.9.1"),
+        (Vr::UI, "1.0.2"),
+        (Vr::CS, "TILED_FULL"),
+        (Vr::PN, "Doe^John^^Dr^=^="),
+        (Vr::AS, "018M"),
+        (Vr::LO, "slide \u{1b}$B"),
+        (Vr::ST, "line one\r\nline two"),
+        (Vr::UR, "https://example.org/a%2Fb?c=d"),
     ];
     for (vr, value) in accepted {
         assert_eq!(check_value(*vr, value, false), Ok(()), "{vr:?} {value:?}");
     }
-    let rejected: &[(VR, &str)] = &[
-        (VR::DA, "20230229"),
-        (VR::DA, "2024-01-01"),
-        (VR::TM, "021"),
-        (VR::TM, "240000"),
-        (VR::DT, "20221007073017+429496728900"),
-        (VR::DT, "2024-0000"),
-        (VR::DT, "202401011200.5"),
-        (VR::IS, "2147483648"),
+    let rejected: &[(Vr, &str)] = &[
+        (Vr::DA, "20230229"),
+        (Vr::DA, "2024-01-01"),
+        (Vr::TM, "021"),
+        (Vr::TM, "240000"),
+        (Vr::DT, "20221007073017+429496728900"),
+        (Vr::DT, "2024-0000"),
+        (Vr::DT, "202401011200.5"),
+        (Vr::IS, "2147483648"),
         // PS3.5 6.2: "Embedded spaces are not allowed" (DS, IS); "Leading and
         // embedded spaces are not allowed" (DT, TM); "Leading spaces are not
         // allowed" (UR).
-        (VR::IS, "1 2"),
-        (VR::DS, "1 5"),
-        (VR::TM, " 120000"),
-        (VR::TM, "12 0000"),
-        (VR::DT, " 20240101"),
-        (VR::DT, "2024 0101"),
-        (VR::UR, " https://example.org/a"),
-        (VR::DS, "1,5"),
-        (VR::DS, "12345678901234567"),
-        (VR::UI, "1.02.3"),
+        (Vr::IS, "1 2"),
+        (Vr::DS, "1 5"),
+        (Vr::TM, " 120000"),
+        (Vr::TM, "12 0000"),
+        (Vr::DT, " 20240101"),
+        (Vr::DT, "2024 0101"),
+        (Vr::UR, " https://example.org/a"),
+        (Vr::DS, "1,5"),
+        (Vr::DS, "12345678901234567"),
+        (Vr::UI, "1.02.3"),
         // The DICOM root, but registered nowhere in PS3.6 Annex A (PS3.5 9.2).
-        (VR::UI, "1.2.840.10008.999.1"),
-        (VR::UI, "1.2 "),
-        (VR::UI, &"1.2".repeat(30)),
-        (VR::CS, "tiled"),
-        (VR::CS, "ABCDEFGHIJKLMNOPQ"),
-        (VR::PN, "a^b^c^d^e^f"),
-        (VR::PN, "a=b=c=d"),
-        (VR::AS, "18M"),
-        (VR::AE, "    "),
-        (VR::LO, "id\r\n"),
-        (VR::SH, "12345678901234567"),
-        (VR::UR, " http://example.org"),
-        (VR::UR, "http://a b"),
-        (VR::UR, "%zz"),
+        (Vr::UI, "1.2.840.10008.999.1"),
+        (Vr::UI, "1.2 "),
+        (Vr::UI, &"1.2".repeat(30)),
+        (Vr::CS, "tiled"),
+        (Vr::CS, "ABCDEFGHIJKLMNOPQ"),
+        (Vr::PN, "a^b^c^d^e^f"),
+        (Vr::PN, "a=b=c=d"),
+        (Vr::AS, "18M"),
+        (Vr::AE, "    "),
+        (Vr::LO, "id\r\n"),
+        (Vr::SH, "12345678901234567"),
+        (Vr::UR, " http://example.org"),
+        (Vr::UR, "http://a b"),
+        (Vr::UR, "%zz"),
     ];
     for (vr, value) in rejected {
         assert!(check_value(*vr, value, false).is_err(), "{vr:?} {value:?}");
     }
     // Specific Character Set extends the repertoire of text VRs only.
-    assert!(check_value(VR::LO, "Müller", false).is_err());
-    assert_eq!(check_value(VR::LO, "Müller", true), Ok(()));
-    assert!(check_value(VR::CS, "MÜLLER", true).is_err());
+    assert!(check_value(Vr::LO, "Müller", false).is_err());
+    assert_eq!(check_value(Vr::LO, "Müller", true), Ok(()));
+    assert!(check_value(Vr::CS, "MÜLLER", true).is_err());
 }
 
 #[test]
 fn unknown_vr_stands_in_for_a_short_vr_whose_value_exceeds_65534_bytes() {
     let vr_vm_status = |length: u32| {
-        let object = data_set(vec![DataElement::new_with_len(
+        let object = data_set(vec![Element::new_with_len(
             tags::INSTITUTION_NAME,
-            VR::UN,
-            dicom_core::Length(length),
-            PrimitiveValue::U8(vec![b'A'; length as usize].into()),
+            Vr::UN,
+            wsi_dicom_core::Length(length),
+            Value::Primitive(PrimitiveValue::U8(vec![b'A'; length as usize])),
         )]);
         let mut findings = super::report::Findings::default();
         let encoding = super::values::Encoding {
@@ -1175,11 +1174,11 @@ fn code_extension_values_are_counted_by_the_encoding_check() {
     // Sixteen two-byte characters and two escape sequences, as decoded by
     // Value 1 alone: 38 characters here, 16 in the encoded bytes.
     let station = format!("\u{1b}$B{}\u{1b}(B", "0!".repeat(16));
-    assert_eq!(check_value(VR::SH, &station, true), Ok(()));
-    assert!(check_value(VR::SH, &"A".repeat(17), true).is_err());
+    assert_eq!(check_value(Vr::SH, &station, true), Ok(()));
+    assert!(check_value(Vr::SH, &"A".repeat(17), true).is_err());
     // "^" bytes inside two-byte characters are no component delimiters.
     let name = format!("A=\u{1b}$B{}\u{1b}(B", "0^".repeat(40));
-    assert_eq!(check_value(VR::PN, &name, true), Ok(()));
+    assert_eq!(check_value(Vr::PN, &name, true), Ok(()));
 }
 
 #[test]
@@ -1308,13 +1307,13 @@ fn every_confidentiality_option_has_its_cid_7050_code() {
 fn unidentified_step(methods: &[(&str, &str)]) -> super::report::Findings {
     let coded = |scheme: &str, value: &str| {
         data_set(vec![
-            text(tags::CODE_VALUE, VR::SH, &[value]),
-            text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, &[scheme]),
-            text(tags::CODE_MEANING, VR::LO, &["meaning"]),
+            text(tags::CODE_VALUE, Vr::SH, &[value]),
+            text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, &[scheme]),
+            text(tags::CODE_MEANING, Vr::LO, &["meaning"]),
         ])
     };
     let step = data_set(vec![
-        text(tags::VALUE_TYPE, VR::CS, &["CODE"]),
+        text(tags::VALUE_TYPE, Vr::CS, &["CODE"]),
         sequence(
             tags::CONCEPT_NAME_CODE_SEQUENCE,
             vec![coded("DCM", "111701")],
@@ -1440,16 +1439,16 @@ fn template_rows_and_context_groups_judge_content_items_for_the_content_rule() {
     use super::structured_report::{code_finding, context_group_name, template, CodeFinding};
     let coded = |scheme: &str, value: &str, flag: Option<&str>| {
         let mut elements = vec![
-            text(tags::CODE_VALUE, VR::SH, &[value]),
-            text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, &[scheme]),
-            text(tags::CODE_MEANING, VR::LO, &["meaning"]),
+            text(tags::CODE_VALUE, Vr::SH, &[value]),
+            text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, &[scheme]),
+            text(tags::CODE_MEANING, Vr::LO, &["meaning"]),
         ];
-        elements.extend(flag.map(|flag| text(tags::CONTEXT_GROUP_EXTENSION_FLAG, VR::CS, &[flag])));
+        elements.extend(flag.map(|flag| text(tags::CONTEXT_GROUP_EXTENSION_FLAG, Vr::CS, &[flag])));
         data_set(elements)
     };
     let content = |value_type: &str, scheme: &str, value: &str| {
         data_set(vec![
-            text(tags::VALUE_TYPE, VR::CS, &[value_type]),
+            text(tags::VALUE_TYPE, Vr::CS, &[value_type]),
             sequence(
                 tags::CONCEPT_NAME_CODE_SEQUENCE,
                 vec![coded(scheme, value, None)],
@@ -1551,12 +1550,12 @@ fn directory_records_follow_table_f_4_1() {
 #[test]
 fn directory_record_conditions_read_the_record_type_and_its_references() {
     let root = data_set(vec![]);
-    let record = |record_type: &str, extra: Vec<InMemElement>| {
-        let mut elements = vec![text(tags::DIRECTORY_RECORD_TYPE, VR::CS, &[record_type])];
+    let record = |record_type: &str, extra: Vec<Element>| {
+        let mut elements = vec![text(tags::DIRECTORY_RECORD_TYPE, Vr::CS, &[record_type])];
         elements.extend(extra);
         data_set(elements)
     };
-    let file_id = || text(tags::REFERENCED_FILE_ID, VR::CS, &["IM0001"]);
+    let file_id = || text(tags::REFERENCED_FILE_ID, Vr::CS, &["IM0001"]);
     let image = record("IMAGE", vec![]);
     let patient = record("PATIENT", vec![]);
     let private = record("PRIVATE", vec![]);
@@ -1607,7 +1606,7 @@ fn directory_record_conditions_read_the_record_type_and_its_references() {
         Requirement::Forbidden,
     );
     // Specific Character Set of a record: required by a key outside ISO 646.
-    let named = |name: &str| record("PATIENT", vec![text(tags::PATIENT_NAME, VR::PN, &[name])]);
+    let named = |name: &str| record("PATIENT", vec![text(tags::PATIENT_NAME, Vr::PN, &[name])]);
     expect_in_item(
         C::SpecificCharacterSet_ebd0ce,
         &root,
@@ -1624,8 +1623,8 @@ fn directory_record_conditions_read_the_record_type_and_its_references() {
 
 #[test]
 fn content_item_macros_follow_the_value_type() {
-    let root = data_set(vec![text(tags::VALUE_TYPE, VR::CS, &["CONTAINER"])]);
-    let content = |value_type: &str| data_set(vec![text(tags::VALUE_TYPE, VR::CS, &[value_type])]);
+    let root = data_set(vec![text(tags::VALUE_TYPE, Vr::CS, &["CONTAINER"])]);
+    let content = |value_type: &str| data_set(vec![text(tags::VALUE_TYPE, Vr::CS, &[value_type])]);
     // Table C.17-5 includes each Content Item Macro if and only if its Value Type.
     expect_in_item(
         C::IncludeC1811_b4d406,
@@ -1670,8 +1669,8 @@ fn content_item_macros_follow_the_value_type() {
         );
     }
     // A table cell holds its Value in the Selector Attribute of its VR.
-    let cell = |vr: &str, extra: Vec<InMemElement>| {
-        let mut elements = vec![text(tags::SELECTOR_ATTRIBUTE_VR, VR::CS, &[vr])];
+    let cell = |vr: &str, extra: Vec<Element>| {
+        let mut elements = vec![text(tags::SELECTOR_ATTRIBUTE_VR, Vr::CS, &[vr])];
         elements.extend(extra);
         data_set(elements)
     };
@@ -1710,12 +1709,12 @@ fn content_item_macros_follow_the_value_type() {
 
 #[test]
 fn specific_character_set_is_required_by_text_outside_the_default_repertoire() {
-    let named = |name: &str| data_set(vec![text(tags::PATIENT_NAME, VR::PN, &[name])]);
+    let named = |name: &str| data_set(vec![text(tags::PATIENT_NAME, Vr::PN, &[name])]);
     let plain = named("Muller^Anna");
     let extended = named("Müller^Anna");
     let declared = data_set(vec![
-        text(tags::SPECIFIC_CHARACTER_SET, VR::CS, &["ISO_IR 100"]),
-        text(tags::PATIENT_NAME, VR::PN, &["Müller^Anna"]),
+        text(tags::SPECIFIC_CHARACTER_SET, Vr::CS, &["ISO_IR 100"]),
+        text(tags::PATIENT_NAME, Vr::PN, &["Müller^Anna"]),
     ]);
     // SOP Common Module: the text of the whole Data Set decides, wherever the
     // condition is evaluated, and a Value already present is not judged.

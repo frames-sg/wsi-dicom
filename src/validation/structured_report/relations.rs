@@ -3,7 +3,7 @@
 //! by-reference relationships and the loops they could make, and the SELECTED
 //! FROM Targets an SCOORD or TCOORD Content Item needs (C.18.6, C.18.7).
 
-use dicom_dictionary_std::tags;
+use wsi_dicom_core::tags;
 
 use super::tree::Tree;
 use super::{Findings, CITATION};

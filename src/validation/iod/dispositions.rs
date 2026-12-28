@@ -70,7 +70,7 @@ impl Requirement {
             Ps5_7_1_3_527d85 => Checked("intrinsic-pixel-structure"),
             // Wrong implicit-VR lengths misframe later elements, usually failing parse; no specific length finding
             Ps5_7_1_3_db44fd => Checked("intrinsic-pixel-structure"),
-            // Mixed VR encoding misframes and fails parsing; invalid VR bytes silently become UN (dicom-encoding's ExplicitVRLittleEndianDecoder::decode_header)
+            // Mixed VR encoding misframes and fails parsing; invalid VR bytes become UN in the typed reader.
             Ps5_7_1_77af7f => Checked("intrinsic-pixel-structure"),
             // Malformed element headers fail parsing, reported generically as an unreadable file
             Ps5_7_1_f793ac => Checked("intrinsic-pixel-structure"),
@@ -116,7 +116,6 @@ impl Requirement {
             Ps5_A_4_1a92fb => Undecidable("An Item Length of zero denotes an absent Item Value, while a nonzero length denotes that many Value bytes; a different intended absence is not encoded"),
             // Nested native Pixel Data with undefined length fails item parsing; no explicit check
             Ps5_A_4_890675 => Checked("intrinsic-pixel-structure"),
-            // Non-item tag in pixel sequence raises dicom-core UnexpectedTag; reported as read failure
             Ps5_A_4_b9093d => Checked("intrinsic-pixel-structure"),
             // Defined-length Pixel Data under an Encapsulated syntax rejected
             Ps5_A_4_d4b47e => Checked("intrinsic-pixel-structure"),
@@ -402,7 +401,6 @@ impl Requirement {
             Ps5_7_1_1_c8d4ce => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
             // Explicit VR checked against PS3.6 alternatives; implicit VR takes the dictionary VR
             Ps5_7_1_1_ca2b1d => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
-            // Explicit VR SQ mismatch flagged; parser re-types undefined-length non-SQ elements as SQ (dicom-parser's DataSetReader::next)
             Ps5_7_5_251684 => Checked("intrinsic-wsi-dicom-iod-vr-vm"),
             // A Sequence element holds one Sequence by construction; VM 1 always
             Ps5_7_5_379e6d => Undecidable("SQ defines one Sequence Value regardless of its Item count; an intended different Value Multiplicity is not encoded"),
@@ -1354,7 +1352,7 @@ impl Requirement {
             Ps5_7_4_5_70d404 => Behavior("Binds readers, this validator included, to read a zero-length Type 3 element as absent; a file cannot break it. The encoding and codestream checks treat a zero-length Value as absent"),
             Ps5_7_5_1_e3cceb => Behavior("Binds decoders to read Items of explicit and undefined length alike; the parser and the encoding check read both"),
             Ps5_7_5_2_7d3e46 => Behavior("Binds decoders to read Sequences of explicit and undefined length alike; the parser and the encoding check read both"),
-            Ps5_7_5_3_b35e95 => Behavior("Binds decoders to scope an Item's Specific Character Set to that Item. The encoding check complies, but dicom-parser 0.9.1 keeps an Item's character set active after the Item ends, so the parsed text other checks read may be decoded with it"),
+            Ps5_7_5_3_b35e95 => Behavior("Binds decoders to scope an Item's Specific Character Set to that Item. The encoding check and the data set reader restore the parent character set after each Item"),
             Ps5_7_5_822bd2 => Behavior("Defines Items as an ordered set referenced by ordinal position; an encoded Sequence is ordered by construction, so no file can break it"),
             Ps5_7_5_96c73f => Behavior("Defines the implicit ordinal of each Item, counted from 1; ordinals are not encoded, so no file can break it"),
             Ps5_7_5_d718e7 => Behavior("Follows from the implicit ordinal numbering of Items; ordinals are not encoded, so no file can break it"),

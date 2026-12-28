@@ -1,7 +1,7 @@
 //! How each Transfer Syntax of PS3.5 Annex A conveys Pixel Data, for the
 //! checks that depend on the syntax a file declares.
 
-use dicom_dictionary_std::uids;
+use wsi_dicom_core::uids;
 
 use super::iod::unpadded;
 

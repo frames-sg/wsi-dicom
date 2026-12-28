@@ -7,11 +7,11 @@
 //! (Table C.8.12.5-1), and the SOP Common and General Reference Modules
 //! (C.12.1.1.3.1.1, C.12.1.1.6, C.12.1.1.9 and C.12.4.1.2).
 
-use dicom_core::value::Value;
-use dicom_core::{Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Element;
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{Dataset, DicomFile};
+use wsi_dicom_core::{Tag, Vr};
 
 use super::wsi_image::{integer, is_code, sequence, string, strings, tag_values};
 use crate::validation::digital_signatures::excluded_from_signature;
@@ -68,8 +68,8 @@ const IDENTIFIED_NAMES: [(Tag, Tag, &str); 5] = [
     ),
 ];
 
-pub(super) fn validate_relations_rule(object: &DefaultDicomObject) -> Result<(), String> {
-    let root: &InMemDicomObject = object;
+pub(super) fn validate_relations_rule(object: &DicomFile) -> Result<(), String> {
+    let root: &Dataset = object;
     let mut violations = Vec::new();
     walk(root, &mut Vec::new(), Nesting::default(), &mut violations);
     if integer(root, Tag(0x0020, 0x9168)) == Some(0) {
@@ -88,12 +88,7 @@ type Trail = Vec<(Tag, usize)>;
 
 /// Checks `data_set`, whose Values `nesting` withholds, and, recursively,
 /// every Item of its Sequences.
-fn walk(
-    data_set: &InMemDicomObject,
-    trail: &mut Trail,
-    nesting: Nesting,
-    violations: &mut Vec<String>,
-) {
+fn walk(data_set: &Dataset, trail: &mut Trail, nesting: Nesting, violations: &mut Vec<String>) {
     item_relations(data_set, trail, nesting, violations);
     for element in data_set.iter() {
         let Some(items) = element.items() else {
@@ -122,7 +117,7 @@ fn path(trail: &Trail) -> String {
 }
 
 fn item_relations(
-    data_set: &InMemDicomObject,
+    data_set: &Dataset,
     trail: &Trail,
     nesting: Nesting,
     violations: &mut Vec<String>,
@@ -150,15 +145,15 @@ fn item_relations(
 }
 
 /// The Values of an Attribute, or none when it is absent.
-fn values(data_set: &InMemDicomObject, tag: Tag) -> Vec<String> {
+fn values(data_set: &Dataset, tag: Tag) -> Vec<String> {
     strings(data_set, tag).unwrap_or_default()
 }
 
-fn integers(data_set: &InMemDicomObject, tag: Tag) -> Option<Vec<i64>> {
+fn integers(data_set: &Dataset, tag: Tag) -> Option<Vec<i64>> {
     data_set.element(tag).ok()?.to_multi_int::<i64>().ok()
 }
 
-fn multiplicity(data_set: &InMemDicomObject, tag: Tag) -> Option<u32> {
+fn multiplicity(data_set: &Dataset, tag: Tag) -> Option<u32> {
     match data_set.element(tag).ok()?.value() {
         Value::Primitive(primitive) => Some(primitive.multiplicity()),
         _ => None,
@@ -167,7 +162,7 @@ fn multiplicity(data_set: &InMemDicomObject, tag: Tag) -> Option<u32> {
 
 /// Table 10-20 and 10.17.1.2: what the Selector Attribute and Selector
 /// Sequence Pointer may name, and the counts of their companion Attributes.
-fn selector(data_set: &InMemDicomObject, nesting: Nesting, found: &mut Vec<String>) {
+fn selector(data_set: &Dataset, nesting: Nesting, found: &mut Vec<String>) {
     let attribute = tag_values(data_set, tags::SELECTOR_ATTRIBUTE);
     let pointers = tag_values(data_set, tags::SELECTOR_SEQUENCE_POINTER);
     for (what, tag) in attribute
@@ -200,7 +195,7 @@ fn selector(data_set: &InMemDicomObject, nesting: Nesting, found: &mut Vec<Strin
         }
     }
     for pointer in &pointers {
-        let sequence = registered(*pointer).is_none_or(|(vrs, _, _)| vrs.contains(&VR::SQ));
+        let sequence = registered(*pointer).is_none_or(|(vrs, _, _)| vrs.contains(&Vr::SQ));
         if !is_private(*pointer) && !sequence {
             found.push(format!(
                 "Selector Sequence Pointer (0072,0052) names {}, which is not a Sequence; its Values are the Sequences nesting the selected Attribute ({CITATION} Table 10-20)",
@@ -243,7 +238,7 @@ fn selector(data_set: &InMemDicomObject, nesting: Nesting, found: &mut Vec<Strin
 }
 
 /// 8.6: the Context Identifier of a PS3.16 Context Group is its number.
-fn context_identifier(data_set: &InMemDicomObject, nesting: Nesting, found: &mut Vec<String>) {
+fn context_identifier(data_set: &Dataset, nesting: Nesting, found: &mut Vec<String>) {
     let Some(identifier) = string(data_set, tags::CONTEXT_IDENTIFIER) else {
         return;
     };
@@ -258,7 +253,7 @@ fn context_identifier(data_set: &InMemDicomObject, nesting: Nesting, found: &mut
 }
 
 /// Tables 10-2, 10-3 and 10-3b: Frames are numbered from 1.
-fn referenced_frames(data_set: &InMemDicomObject, found: &mut Vec<String>) {
+fn referenced_frames(data_set: &Dataset, found: &mut Vec<String>) {
     if let Some(numbers) = integers(data_set, tags::REFERENCED_FRAME_NUMBER) {
         if let Some(number) = numbers.iter().find(|number| **number < 1) {
             found.push(format!(
@@ -271,7 +266,7 @@ fn referenced_frames(data_set: &InMemDicomObject, found: &mut Vec<String>) {
 /// Tables C.7-3, C.7-5a and C.12-1: the Identification Sequence Items
 /// correspond in number to the Values of the name they identify, which
 /// within Contributing Equipment holds for a single Item too.
-fn identification_items(data_set: &InMemDicomObject, within: Option<Tag>, found: &mut Vec<String>) {
+fn identification_items(data_set: &Dataset, within: Option<Tag>, found: &mut Vec<String>) {
     let contributing = within == Some(tags::CONTRIBUTING_EQUIPMENT_SEQUENCE);
     for (name, identification, citation) in IDENTIFIED_NAMES {
         let names = values(data_set, name);
@@ -294,7 +289,7 @@ fn identification_items(data_set: &InMemDicomObject, within: Option<Tag>, found:
 }
 
 /// C.7.5.1.1.1: Date and Time of Last Calibration are pairs, oldest first.
-fn calibration(data_set: &InMemDicomObject, found: &mut Vec<String>) {
+fn calibration(data_set: &Dataset, found: &mut Vec<String>) {
     let dates = values(data_set, tags::DATE_OF_LAST_CALIBRATION);
     let times = values(data_set, tags::TIME_OF_LAST_CALIBRATION);
     if dates.is_empty() {
@@ -321,7 +316,7 @@ fn calibration(data_set: &InMemDicomObject, found: &mut Vec<String>) {
 }
 
 /// C.7.1.4.1.1.1: subject holder positions are ordinals counted from 1.
-fn subject_position(data_set: &InMemDicomObject, found: &mut Vec<String>) {
+fn subject_position(data_set: &Dataset, found: &mut Vec<String>) {
     let Some(position) = integers(data_set, tags::SUBJECT_RELATIVE_POSITION_IN_IMAGE) else {
         return;
     };
@@ -333,7 +328,7 @@ fn subject_position(data_set: &InMemDicomObject, found: &mut Vec<String>) {
 }
 
 /// Table C.8.12.5-1: the Color Space names the space the ICC Profile defines.
-fn color_space(data_set: &InMemDicomObject, found: &mut Vec<String>) {
+fn color_space(data_set: &Dataset, found: &mut Vec<String>) {
     let (Some(term), Ok(profile)) = (
         string(data_set, tags::COLOR_SPACE),
         data_set.element(tags::ICC_PROFILE),
@@ -353,7 +348,7 @@ fn color_space(data_set: &InMemDicomObject, found: &mut Vec<String>) {
 /// C.7.6.22.1.3: Specimen Preparation Sequence Items are in ascending
 /// chronological order, compared where two DateTimes of processing share an
 /// offset, over the precision both have.
-fn preparation_order(data_set: &InMemDicomObject, found: &mut Vec<String>) {
+fn preparation_order(data_set: &Dataset, found: &mut Vec<String>) {
     let processed: Vec<(usize, String)> = sequence(data_set, tags::SPECIMEN_PREPARATION_SEQUENCE)
         .iter()
         .enumerate()
@@ -383,7 +378,7 @@ fn preparation_order(data_set: &InMemDicomObject, found: &mut Vec<String>) {
     }
 }
 
-fn concept_is(content: &InMemDicomObject, (scheme, value): (&str, &str)) -> bool {
+fn concept_is(content: &Dataset, (scheme, value): (&str, &str)) -> bool {
     sequence(content, tags::CONCEPT_NAME_CODE_SEQUENCE)
         .first()
         .is_some_and(|code| is_code(code, scheme, value))
@@ -399,7 +394,7 @@ fn split_offset(datetime: &str) -> (&str, &str) {
 
 /// C.12.1.1.3.1.1: Data Elements Signed names elements of the Data Set holding
 /// the MAC Parameters Sequence, in Data Set order, none of them excluded.
-fn signed_elements(data_set: &InMemDicomObject, found: &mut Vec<String>) {
+fn signed_elements(data_set: &Dataset, found: &mut Vec<String>) {
     for (index, mac) in sequence(data_set, tags::MAC_PARAMETERS_SEQUENCE)
         .iter()
         .enumerate()
@@ -433,7 +428,7 @@ fn signed_elements(data_set: &InMemDicomObject, found: &mut Vec<String>) {
 
 /// C.12.1.1.9.1 and C.12.1.1.9.2: a nonconforming Attribute is identified by a
 /// Selector Attribute, and its Modified Attributes Item holds it empty.
-fn original_attributes(data_set: &InMemDicomObject, found: &mut Vec<String>) {
+fn original_attributes(data_set: &Dataset, found: &mut Vec<String>) {
     for (index, original) in sequence(data_set, tags::ORIGINAL_ATTRIBUTES_SEQUENCE)
         .iter()
         .enumerate()
@@ -477,10 +472,13 @@ fn original_attributes(data_set: &InMemDicomObject, found: &mut Vec<String>) {
     }
 }
 
-fn is_empty(element: &InMemElement) -> bool {
+fn is_empty(element: &Element) -> bool {
     match element.value() {
         Value::Primitive(primitive) => {
-            primitive.multiplicity() == 0 || primitive.to_str().trim_matches([' ', '\0']).is_empty()
+            primitive.multiplicity() == 0
+                || primitive
+                    .to_str()
+                    .is_ok_and(|value| value.trim_matches([' ', '\0']).is_empty())
         }
         Value::Sequence(items) => items.items().is_empty(),
         Value::PixelSequence(_) => false,
@@ -489,7 +487,7 @@ fn is_empty(element: &InMemElement) -> bool {
 
 /// Table 10-2: at most one Numeric Value, matched by the floating point and rational
 /// encodings, wherever a Content Item or Measured Value Item holds one.
-fn measured_value(data_set: &InMemDicomObject, found: &mut Vec<String>) {
+fn measured_value(data_set: &Dataset, found: &mut Vec<String>) {
     let Some(numeric) = multiplicity(data_set, tags::NUMERIC_VALUE) else {
         return;
     };
@@ -525,7 +523,7 @@ fn measured_value(data_set: &InMemDicomObject, found: &mut Vec<String>) {
 /// Table 10-1: a Code Meaning written as a person name follows the PN rules.
 /// It names the person, so `nesting`, below Person Identification Code
 /// Sequence (D), withholds it.
-fn person_code(data_set: &InMemDicomObject, nesting: Nesting, found: &mut Vec<String>) {
+fn person_code(data_set: &Dataset, nesting: Nesting, found: &mut Vec<String>) {
     let Some(meaning) = string(data_set, tags::CODE_MEANING) else {
         return;
     };
@@ -533,7 +531,7 @@ fn person_code(data_set: &InMemDicomObject, nesting: Nesting, found: &mut Vec<St
         return; // a single name component is not a PN-form Code Meaning
     }
     let shown = nesting.shown(tags::CODE_MEANING, &meaning);
-    if let Err(reason) = check_shown_value_format(VR::PN, &meaning, shown) {
+    if let Err(reason) = check_shown_value_format(Vr::PN, &meaning, shown) {
         found.push(format!(
             "Code Meaning (0008,0104) {shown} is encoded as a person name but is not a valid PN Value: {reason} ({CITATION} Table 10-1)"
         ));
@@ -542,7 +540,7 @@ fn person_code(data_set: &InMemDicomObject, nesting: Nesting, found: &mut Vec<St
 
 /// C.7.6.1.1.1: each Value is one to three anatomical direction abbreviations
 /// of the Anatomical Orientation Type.
-fn patient_orientation(root: &InMemDicomObject, violations: &mut Vec<String>) {
+fn patient_orientation(root: &Dataset, violations: &mut Vec<String>) {
     let orientation = values(root, tags::PATIENT_ORIENTATION);
     let abbreviations: &[&str] = match string(root, tags::ANATOMICAL_ORIENTATION_TYPE).as_deref() {
         None | Some("BIPED") => &BIPED,
@@ -574,7 +572,7 @@ fn fewest_abbreviations(value: &str, abbreviations: &[&str]) -> Option<usize> {
 
 /// Table C.7-9: Image Laterality agrees with Laterality and the laterality
 /// modifiers of the Primary Anatomic Structures.
-fn image_laterality(root: &InMemDicomObject, violations: &mut Vec<String>) {
+fn image_laterality(root: &Dataset, violations: &mut Vec<String>) {
     let Some(image) = string(root, tags::IMAGE_LATERALITY) else {
         return;
     };
@@ -604,7 +602,7 @@ fn image_laterality(root: &InMemDicomObject, violations: &mut Vec<String>) {
 
 /// C.2.2.1.1, C.12.1.1.6 and C.12.4.1.2: the SOP Classes that references to
 /// patient photos, HL7 Structured Documents and source Instances may name.
-fn references(root: &InMemDicomObject, violations: &mut Vec<String>) {
+fn references(root: &Dataset, violations: &mut Vec<String>) {
     for photo in sequence(root, tags::REFERENCED_PATIENT_PHOTO_SEQUENCE) {
         for class in referenced_sop_classes(photo) {
             if !PATIENT_PHOTO_CLASSES.contains(&class.as_str()) {
@@ -636,7 +634,7 @@ fn references(root: &InMemDicomObject, violations: &mut Vec<String>) {
 
 /// Referenced SOP Class UIDs of the Referenced SOP Sequence Items nested in
 /// a Hierarchical SOP Instance Reference.
-fn referenced_sop_classes(item: &InMemDicomObject) -> Vec<String> {
+fn referenced_sop_classes(item: &Dataset) -> Vec<String> {
     let mut classes: Vec<String> = sequence(item, tags::REFERENCED_SOP_SEQUENCE)
         .iter()
         .filter_map(|reference| string(reference, tags::REFERENCED_SOP_CLASS_UID))

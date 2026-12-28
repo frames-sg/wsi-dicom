@@ -1,8 +1,8 @@
 //! PS3.16 Context Group membership of coded entries (PS3.3 8.8, PS3.16 7.2).
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Tag;
 
 use super::model::{Code, ContextGroup, Strength};
 use super::report::{tag_text, Findings};
@@ -12,13 +12,13 @@ use crate::validation::disclosure::{Nesting, WITHHELD};
 
 /// Checks every coded entry in `root`, including optional Code Sequences
 /// outside the selected IOD's module tables.
-pub(super) fn check_representations(findings: &mut Findings, root: &InMemDicomObject) {
+pub(super) fn check_representations(findings: &mut Findings, root: &Dataset) {
     check_representations_at(findings, root, "", Nesting::default(), 0);
 }
 
 fn check_representations_at(
     findings: &mut Findings,
-    object: &InMemDicomObject,
+    object: &Dataset,
     path: &str,
     nesting: Nesting,
     depth: usize,
@@ -48,12 +48,7 @@ fn check_representations_at(
 
 /// Checks which of Code Value, Long Code Value and URN Code Value carries
 /// the coded entry's identifier (PS3.3 8.1 and Table 8.8-1a).
-fn check_representation(
-    findings: &mut Findings,
-    label: &str,
-    items: &[InMemDicomObject],
-    nesting: Nesting,
-) {
+fn check_representation(findings: &mut Findings, label: &str, items: &[Dataset], nesting: Nesting) {
     const CODE_VALUE: (Tag, &str) = (tags::CODE_VALUE, "Code Value (0008,0100)");
     const LONG_CODE_VALUE: (Tag, &str) = (tags::LONG_CODE_VALUE, "Long Code Value (0008,0119)");
     const URN_CODE_VALUE: (Tag, &str) = (tags::URN_CODE_VALUE, "URN Code Value (0008,0120)");
@@ -94,7 +89,7 @@ pub(in crate::validation) struct Coded {
 }
 
 impl Coded {
-    pub(in crate::validation) fn of(item: &InMemDicomObject) -> Option<Self> {
+    pub(in crate::validation) fn of(item: &Dataset) -> Option<Self> {
         let conventional = [tags::CODE_VALUE, tags::LONG_CODE_VALUE]
             .into_iter()
             .find_map(|tag| string_value(item, tag, 1));
@@ -142,14 +137,14 @@ impl Coded {
 /// carries it (`code_identifier`), as for `Coded::is`. Which of the three
 /// should carry an identifier is `check_representation`'s finding (PS3.3
 /// 8.1), so an entry in the wrong one is still that entry.
-pub(in crate::validation) fn is_code(item: &InMemDicomObject, scheme: &str, value: &str) -> bool {
+pub(in crate::validation) fn is_code(item: &Dataset, scheme: &str, value: &str) -> bool {
     string_value(item, tags::CODING_SCHEME_DESIGNATOR, 1).as_deref() == Some(scheme)
         && code_identifier(item).as_deref() == Some(value)
 }
 
 /// The coded entry's identifier, from whichever of Code Value, Long Code
 /// Value and URN Code Value holds it.
-pub(in crate::validation) fn code_identifier(item: &InMemDicomObject) -> Option<String> {
+pub(in crate::validation) fn code_identifier(item: &Dataset) -> Option<String> {
     [
         tags::CODE_VALUE,
         tags::LONG_CODE_VALUE,
@@ -176,7 +171,7 @@ const HOMO_SAPIENS: [(&str, &str); 4] = [
 /// species (no Item, or one lacking its Coding Scheme Designator or its
 /// identifier): nothing encoded then states it, since a Patient Species
 /// Description is free text.
-pub(in crate::validation) fn non_human_species(root: &InMemDicomObject) -> Option<bool> {
+pub(in crate::validation) fn non_human_species(root: &Dataset) -> Option<bool> {
     let species = super::scope::items(root, tags::PATIENT_SPECIES_CODE_SEQUENCE).first()?;
     let scheme = string_value(species, tags::CODING_SCHEME_DESIGNATOR, 1)?;
     let value = code_identifier(species)?;
@@ -220,7 +215,7 @@ pub(super) fn check_code(
     (label, tag): (&str, u32),
     code: Code,
     section: &str,
-    items: &[InMemDicomObject],
+    items: &[Dataset],
     nesting: Nesting,
 ) {
     for (index, item) in items.iter().enumerate() {
@@ -258,7 +253,7 @@ pub(in crate::validation) enum CodeFinding {
 pub(in crate::validation) fn code_finding(
     strength: Strength,
     groups: &[u32],
-    item: &InMemDicomObject,
+    item: &Dataset,
 ) -> Option<CodeFinding> {
     code_finding_in(strength, groups, item, false)
 }
@@ -267,7 +262,7 @@ pub(in crate::validation) fn code_finding(
 pub(in crate::validation) fn code_finding_in(
     strength: Strength,
     groups: &[u32],
-    item: &InMemDicomObject,
+    item: &Dataset,
     withheld: bool,
 ) -> Option<CodeFinding> {
     let groups: Vec<&ContextGroup> = groups.iter().filter_map(|id| group(*id)).collect();
@@ -308,7 +303,7 @@ pub(super) fn check_items(
     findings: &mut Findings,
     (label, tag): (&str, u32),
     (strength, groups): (Strength, &[u32]),
-    items: &[InMemDicomObject],
+    items: &[Dataset],
     nesting: Nesting,
 ) {
     for (index, item) in items.iter().enumerate() {

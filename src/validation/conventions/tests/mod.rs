@@ -17,7 +17,7 @@ mod wg26;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use dicom_object::DefaultDicomObject;
+use wsi_dicom_core::DicomFile;
 
 use super::{ConventionEntry, ConventionProfile};
 use crate::test_support::NoExternalTools;
@@ -29,7 +29,7 @@ use fixture::Slide;
 /// The objects of one scan, by file name.
 struct Scan {
     slide: Slide,
-    objects: Vec<(String, DefaultDicomObject)>,
+    objects: Vec<(String, DicomFile)>,
 }
 
 const VOLUME_1: &str = "volume-1";
@@ -45,7 +45,7 @@ impl Scan {
     fn conformant(suffix: u32) -> Self {
         let slide = Slide::new(suffix);
         let images = fixture::images();
-        let mut objects: Vec<(String, DefaultDicomObject)> = WSI
+        let mut objects: Vec<(String, DicomFile)> = WSI
             .iter()
             .zip(&images)
             .map(|(name, image)| (name.to_string(), image.object(&slide)))
@@ -55,7 +55,7 @@ impl Scan {
         Self { slide, objects }
     }
 
-    fn object(&mut self, name: &str) -> &mut DefaultDicomObject {
+    fn object(&mut self, name: &str) -> &mut DicomFile {
         &mut self
             .objects
             .iter_mut()
@@ -64,12 +64,12 @@ impl Scan {
             .1
     }
 
-    fn edit(mut self, name: &str, edit: impl FnOnce(&mut DefaultDicomObject)) -> Self {
+    fn edit(mut self, name: &str, edit: impl FnOnce(&mut DicomFile)) -> Self {
         edit(self.object(name));
         self
     }
 
-    fn edit_images(mut self, edit: impl Fn(&mut DefaultDicomObject)) -> Self {
+    fn edit_images(mut self, edit: impl Fn(&mut DicomFile)) -> Self {
         for name in WSI {
             if self.objects.iter().any(|(own, _)| own == name) {
                 edit(self.object(name));
@@ -78,7 +78,7 @@ impl Scan {
         self
     }
 
-    fn with(mut self, name: &str, object: DefaultDicomObject) -> Self {
+    fn with(mut self, name: &str, object: DicomFile) -> Self {
         self.objects.retain(|(own, _)| own != name);
         self.objects.push((name.into(), object));
         self

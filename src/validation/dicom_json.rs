@@ -24,8 +24,8 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use dicom_object::InMemDicomObject;
 use serde::{Deserialize, Serialize};
+use wsi_dicom_core::Dataset;
 
 use super::conventions::{ConventionRun, Gaps};
 use super::disclosure::withheld;
@@ -222,7 +222,7 @@ pub(crate) fn bulk_references(bytes: &[u8], source: Source) -> Option<Vec<BulkRe
 pub(crate) fn read_json_data_sets(
     bytes: &[u8],
     fetched: &BTreeMap<String, Vec<u8>>,
-) -> Result<(Vec<InMemDicomObject>, Option<String>), String> {
+) -> Result<(Vec<Dataset>, Option<String>), String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|err| format!("the payload is not UTF-8 ({err}) ({})", cite("F.2")))?;
     let parsed = json::parse(text, json_depth())

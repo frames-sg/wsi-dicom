@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::{tags, uids};
 
 use super::client::{Exchange, Request};
 use super::media::{
@@ -32,7 +32,7 @@ const MISSING_SECTIONS: &str = "10.4.3.1 Table 10.4.3-1 and 8.5";
 pub(super) fn run(
     session: &mut Session<'_>,
     target: &Target,
-    object: Option<&InMemDicomObject>,
+    object: Option<&Dataset>,
     pixel_uri: Option<&Url>,
 ) -> Option<String> {
     if let Some(reason) = session.unavailable(target, DicomWebTransaction::Frames) {
@@ -80,7 +80,7 @@ fn list(numbers: &[usize]) -> String {
 struct Asked<'a> {
     numbers: &'a [usize],
     known: Option<&'a str>,
-    object: Option<&'a InMemDicomObject>,
+    object: Option<&'a Dataset>,
     /// The Instance's URL and the BulkDataURI of its Pixel Data in the
     /// Metadata, which each part's Content-Location corresponds to.
     instance: Url,
@@ -92,7 +92,7 @@ struct Asked<'a> {
 fn native(
     session: &mut Session<'_>,
     target: &Target,
-    object: Option<&InMemDicomObject>,
+    object: Option<&Dataset>,
     numbers: &[usize],
     pixel_uri: Option<&Url>,
 ) -> Option<String> {
@@ -309,7 +309,7 @@ fn corresponding_location(
 fn codestreams(
     session: &mut Session<'_>,
     verdict: &mut Verdict,
-    object: Option<&InMemDicomObject>,
+    object: Option<&Dataset>,
     syntax: &str,
     frames: &[(usize, &[u8])],
     label: PathBuf,
@@ -330,7 +330,7 @@ fn codestreams(
 
 /// The bytes of one native Frame: Rows x Columns x Samples per Pixel x Bits
 /// Allocated, packed without padding for Bits Allocated 1 (8.7.3.3.1).
-pub(super) fn frame_bytes(object: &InMemDicomObject) -> Option<u64> {
+pub(super) fn frame_bytes(object: &Dataset) -> Option<u64> {
     let bits = integer(object, tags::ROWS)?
         .checked_mul(integer(object, tags::COLUMNS)?)?
         .checked_mul(integer(object, tags::SAMPLES_PER_PIXEL)?)?
@@ -346,7 +346,7 @@ pub(super) fn frame_bytes(object: &InMemDicomObject) -> Option<u64> {
 fn uncompressed(
     session: &mut Session<'_>,
     target: &Target,
-    object: Option<&InMemDicomObject>,
+    object: Option<&Dataset>,
     number: usize,
     native: Option<&str>,
 ) {
@@ -382,7 +382,7 @@ fn uncompressed_part(
     session: &mut Session<'_>,
     verdict: &mut Verdict,
     exchange: &Exchange,
-    object: Option<&InMemDicomObject>,
+    object: Option<&Dataset>,
     number: usize,
 ) {
     let Some((_, parts)) = session.retrieved_parts(

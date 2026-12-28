@@ -15,108 +15,108 @@ const FILE_SET_UID: &str = "1.2.826.0.1.3680043.10.999.40.1";
 /// Directory `write_dicomdir_fixture` writes the DICOMDIR to.
 const FIXTURE_DIR_VARIABLE: &str = "WSI_DICOM_IOD_FIXTURES";
 
-fn us(tag: Tag, value: u16) -> InMemElement {
-    DataElement::new(tag, VR::US, PrimitiveValue::from(value))
+fn us(tag: Tag, value: u16) -> Element {
+    Element::new(tag, Vr::US, PrimitiveValue::from(value))
 }
 
-fn ul(tag: Tag, value: u32) -> InMemElement {
-    DataElement::new(tag, VR::UL, PrimitiveValue::from(value))
+fn ul(tag: Tag, value: u32) -> Element {
+    Element::new(tag, Vr::UL, PrimitiveValue::from(value))
 }
 
 /// The Directory Elements of one record (Table F.3-3) and its keys. Offsets
 /// are left zero: the IOD tables bound their presence and VR, and the
 /// File-set rule their Values.
-fn record(record_type: &str, keys: Vec<InMemElement>) -> InMemDicomObject {
+fn record(record_type: &str, keys: Vec<Element>) -> Dataset {
     let mut elements = vec![
         ul(tags::OFFSET_OF_THE_NEXT_DIRECTORY_RECORD, 0),
         us(tags::RECORD_IN_USE_FLAG, 0xFFFF),
         ul(tags::OFFSET_OF_REFERENCED_LOWER_LEVEL_DIRECTORY_ENTITY, 0),
-        text(tags::DIRECTORY_RECORD_TYPE, VR::CS, record_type),
+        text(tags::DIRECTORY_RECORD_TYPE, Vr::CS, record_type),
     ];
     elements.extend(keys);
     item(elements)
 }
 
-fn patient() -> InMemDicomObject {
+fn patient() -> Dataset {
     record(
         "PATIENT",
         vec![
-            text(tags::PATIENT_NAME, VR::PN, "RESEARCH^PLACEHOLDER"),
-            text(tags::PATIENT_ID, VR::LO, "RESEARCH"),
+            text(tags::PATIENT_NAME, Vr::PN, "RESEARCH^PLACEHOLDER"),
+            text(tags::PATIENT_ID, Vr::LO, "RESEARCH"),
         ],
     )
 }
 
-fn study() -> InMemDicomObject {
+fn study() -> Dataset {
     record(
         "STUDY",
         vec![
-            text(tags::STUDY_DATE, VR::DA, "19700101"),
-            text(tags::STUDY_TIME, VR::TM, "000000"),
-            text(tags::ACCESSION_NUMBER, VR::SH, "RESEARCH"),
+            text(tags::STUDY_DATE, Vr::DA, "19700101"),
+            text(tags::STUDY_TIME, Vr::TM, "000000"),
+            text(tags::ACCESSION_NUMBER, Vr::SH, "RESEARCH"),
             text(
                 tags::STUDY_DESCRIPTION,
-                VR::LO,
+                Vr::LO,
                 "Research placeholder WSI export",
             ),
             text(
                 tags::STUDY_INSTANCE_UID,
-                VR::UI,
+                Vr::UI,
                 "1.2.826.0.1.3680043.10.999.40.2",
             ),
-            text(tags::STUDY_ID, VR::SH, "1"),
+            text(tags::STUDY_ID, Vr::SH, "1"),
         ],
     )
 }
 
-fn series() -> InMemDicomObject {
+fn series() -> Dataset {
     record(
         "SERIES",
         vec![
-            text(tags::MODALITY, VR::CS, "SM"),
+            text(tags::MODALITY, Vr::CS, "SM"),
             text(
                 tags::SERIES_INSTANCE_UID,
-                VR::UI,
+                Vr::UI,
                 "1.2.826.0.1.3680043.10.999.40.3",
             ),
-            text(tags::SERIES_NUMBER, VR::IS, "1"),
+            text(tags::SERIES_NUMBER, Vr::IS, "1"),
         ],
     )
 }
 
-fn image() -> InMemDicomObject {
+fn image() -> Dataset {
     record(
         "IMAGE",
         vec![
-            DataElement::new(
+            Element::new(
                 tags::REFERENCED_FILE_ID,
-                VR::CS,
+                Vr::CS,
                 PrimitiveValue::Strs(["IMAGES".to_string(), "IM0001".to_string()].into()),
             ),
             text(
                 tags::REFERENCED_SOP_CLASS_UID_IN_FILE,
-                VR::UI,
+                Vr::UI,
                 VL_WSI_STORAGE,
             ),
             text(
                 tags::REFERENCED_SOP_INSTANCE_UID_IN_FILE,
-                VR::UI,
+                Vr::UI,
                 "1.2.826.0.1.3680043.10.999.40.4",
             ),
             text(
                 tags::REFERENCED_TRANSFER_SYNTAX_UID_IN_FILE,
-                VR::UI,
+                Vr::UI,
                 JPEG_2000_LOSSLESS,
             ),
-            text(tags::INSTANCE_NUMBER, VR::IS, "1"),
+            text(tags::INSTANCE_NUMBER, Vr::IS, "1"),
         ],
     )
 }
 
 /// The DICOMDIR of one VL WSI File: PATIENT, STUDY, SERIES and IMAGE records.
-fn dicomdir(records: Vec<InMemDicomObject>) -> InMemDicomObject {
+fn dicomdir(records: Vec<Dataset>) -> Dataset {
     item(vec![
-        text(tags::FILE_SET_ID, VR::CS, "WSI_DICOM"),
+        text(tags::FILE_SET_ID, Vr::CS, "WSI_DICOM"),
         ul(
             tags::OFFSET_OF_THE_FIRST_DIRECTORY_RECORD_OF_THE_ROOT_DIRECTORY_ENTITY,
             0,
@@ -130,16 +130,16 @@ fn dicomdir(records: Vec<InMemDicomObject>) -> InMemDicomObject {
     ])
 }
 
-fn records() -> Vec<InMemDicomObject> {
+fn records() -> Vec<Dataset> {
     vec![patient(), study(), series(), image()]
 }
 
 /// Writes `object` as `name`, its File Meta Information that of a DICOMDIR
 /// (PS3.10 8.6): Media Storage Directory Storage and the File-set UID.
-fn write(dir: &Path, name: &str, object: InMemDicomObject) -> PathBuf {
+fn write(dir: &Path, name: &str, object: Dataset) -> PathBuf {
     let file = object
         .with_meta(
-            FileMetaTableBuilder::new()
+            FileMetaBuilder::new()
                 .transfer_syntax(EXPLICIT_VR_LITTLE_ENDIAN)
                 .media_storage_sop_class_uid(MEDIA_STORAGE_DIRECTORY_STORAGE)
                 .media_storage_sop_instance_uid(FILE_SET_UID),
@@ -151,7 +151,7 @@ fn write(dir: &Path, name: &str, object: InMemDicomObject) -> PathBuf {
 }
 
 /// Replaces the record at `index` of the Directory Record Sequence.
-fn with_record(index: usize, edit: impl FnOnce(&mut InMemDicomObject)) -> InMemDicomObject {
+fn with_record(index: usize, edit: impl FnOnce(&mut Dataset)) -> Dataset {
     let mut records = records();
     edit(&mut records[index]);
     dicomdir(records)
@@ -193,7 +193,7 @@ struct Breakage {
     case: &'static str,
     check: &'static str,
     expected: &'static str,
-    object: fn() -> InMemDicomObject,
+    object: fn() -> Dataset,
 }
 
 const BREAKAGES: [Breakage; 10] = [
@@ -275,10 +275,10 @@ const BREAKAGES: [Breakage; 10] = [
         object: || {
             with_record(3, |record| {
                 let components = (1..=9).map(|index| format!("D{index}")).collect::<Vec<_>>();
-                record.put(DataElement::new(
+                record.put(Element::new(
                     tags::REFERENCED_FILE_ID,
-                    VR::CS,
-                    PrimitiveValue::Strs(components.into()),
+                    Vr::CS,
+                    PrimitiveValue::Strs(components),
                 ));
             })
         },
@@ -289,7 +289,7 @@ const BREAKAGES: [Breakage; 10] = [
         expected: "(0008,0020)",
         object: || {
             with_record(1, |record| {
-                record.put(text(tags::STUDY_DATE, VR::DA, "1970-01-01"));
+                record.put(text(tags::STUDY_DATE, Vr::DA, "1970-01-01"));
             })
         },
     },
@@ -304,11 +304,11 @@ const BREAKAGES: [Breakage; 10] = [
             records.push(record(
                 "SR DOCUMENT",
                 vec![
-                    text(tags::INSTANCE_NUMBER, VR::IS, "2"),
-                    text(tags::COMPLETION_FLAG, VR::CS, "COMPLETE"),
-                    text(tags::VERIFICATION_FLAG, VR::CS, "UNVERIFIED"),
-                    text(tags::CONTENT_DATE, VR::DA, "19700101"),
-                    text(tags::CONTENT_TIME, VR::TM, "000000"),
+                    text(tags::INSTANCE_NUMBER, Vr::IS, "2"),
+                    text(tags::COMPLETION_FLAG, Vr::CS, "COMPLETE"),
+                    text(tags::VERIFICATION_FLAG, Vr::CS, "UNVERIFIED"),
+                    text(tags::CONTENT_DATE, Vr::DA, "19700101"),
+                    text(tags::CONTENT_TIME, Vr::TM, "000000"),
                     sq(tags::CONCEPT_NAME_CODE_SEQUENCE, vec![title(), title()]),
                 ],
             ));
@@ -349,7 +349,7 @@ fn a_record_is_held_only_to_the_keys_its_type_selects() {
         "series-keyed-as-patient",
         with_record(2, |record| {
             record.remove_element(tags::SERIES_INSTANCE_UID);
-            record.put(text(tags::PATIENT_ID, VR::LO, "RESEARCH"));
+            record.put(text(tags::PATIENT_ID, Vr::LO, "RESEARCH"));
         }),
     );
     let check = iod_check(
@@ -371,7 +371,7 @@ fn a_record_is_held_only_to_the_keys_its_type_selects() {
         tmp.path(),
         "patient-names-a-file",
         with_record(0, |record| {
-            record.put(text(tags::REFERENCED_FILE_ID, VR::CS, "IM0001"));
+            record.put(text(tags::REFERENCED_FILE_ID, Vr::CS, "IM0001"));
         }),
     );
     assert_iod_failure(

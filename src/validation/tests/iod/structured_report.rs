@@ -27,7 +27,7 @@ type Document = (
     &'static str,
     &'static str,
     &'static str,
-    fn(&'static str) -> InMemDicomObject,
+    fn(&'static str) -> Dataset,
 );
 
 /// The KOS, and the TID 1500 Measurement Report in each SR IOD that holds
@@ -59,64 +59,64 @@ const DOCUMENTS: [Document; 5] = [
 fn content_item(
     relationship: &str,
     value_type: &str,
-    concept: InMemDicomObject,
-    mut elements: Vec<InMemElement>,
-) -> InMemDicomObject {
+    concept: Dataset,
+    mut elements: Vec<Element>,
+) -> Dataset {
     elements.extend([
-        text(tags::RELATIONSHIP_TYPE, VR::CS, relationship),
-        text(tags::VALUE_TYPE, VR::CS, value_type),
+        text(tags::RELATIONSHIP_TYPE, Vr::CS, relationship),
+        text(tags::VALUE_TYPE, Vr::CS, value_type),
         sq(tags::CONCEPT_NAME_CODE_SEQUENCE, vec![concept]),
     ]);
     item(elements)
 }
 
-fn image_reference() -> InMemDicomObject {
+fn image_reference() -> Dataset {
     item(vec![
         text(
             tags::REFERENCED_SOP_CLASS_UID,
-            VR::UI,
+            Vr::UI,
             crate::VL_WSI_SOP_CLASS_UID,
         ),
-        text(tags::REFERENCED_SOP_INSTANCE_UID, VR::UI, IMAGE),
+        text(tags::REFERENCED_SOP_INSTANCE_UID, Vr::UI, IMAGE),
     ])
 }
 
 /// The Patient, General Study, Equipment and SOP Common Attributes of a
 /// document of `sop_class`, with its Series and the root CONTAINER titled
 /// `title`.
-fn document(sop_class: &str, modality: &str, title: InMemDicomObject) -> InMemDicomObject {
+fn document(sop_class: &str, modality: &str, title: Dataset) -> Dataset {
     item(vec![
-        text(tags::SOP_CLASS_UID, VR::UI, sop_class),
+        text(tags::SOP_CLASS_UID, Vr::UI, sop_class),
         text(
             tags::SOP_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.50.10",
         ),
-        text(tags::STUDY_DATE, VR::DA, "19700101"),
-        text(tags::CONTENT_DATE, VR::DA, "20261024"),
-        text(tags::STUDY_TIME, VR::TM, "000000"),
-        text(tags::CONTENT_TIME, VR::TM, "120000"),
-        text(tags::ACCESSION_NUMBER, VR::SH, "RESEARCH"),
-        text(tags::MODALITY, VR::CS, modality),
-        text(tags::MANUFACTURER, VR::LO, "WSI-DICOM test"),
-        text(tags::REFERRING_PHYSICIAN_NAME, VR::PN, ""),
+        text(tags::STUDY_DATE, Vr::DA, "19700101"),
+        text(tags::CONTENT_DATE, Vr::DA, "20261024"),
+        text(tags::STUDY_TIME, Vr::TM, "000000"),
+        text(tags::CONTENT_TIME, Vr::TM, "120000"),
+        text(tags::ACCESSION_NUMBER, Vr::SH, "RESEARCH"),
+        text(tags::MODALITY, Vr::CS, modality),
+        text(tags::MANUFACTURER, Vr::LO, "WSI-DICOM test"),
+        text(tags::REFERRING_PHYSICIAN_NAME, Vr::PN, ""),
         sq(tags::REFERENCED_PERFORMED_PROCEDURE_STEP_SEQUENCE, vec![]),
-        text(tags::PATIENT_NAME, VR::PN, "RESEARCH^PLACEHOLDER"),
-        text(tags::PATIENT_ID, VR::LO, "RESEARCH"),
-        text(tags::PATIENT_BIRTH_DATE, VR::DA, ""),
-        text(tags::PATIENT_SEX, VR::CS, ""),
-        text(tags::STUDY_INSTANCE_UID, VR::UI, STUDY),
+        text(tags::PATIENT_NAME, Vr::PN, "RESEARCH^PLACEHOLDER"),
+        text(tags::PATIENT_ID, Vr::LO, "RESEARCH"),
+        text(tags::PATIENT_BIRTH_DATE, Vr::DA, ""),
+        text(tags::PATIENT_SEX, Vr::CS, ""),
+        text(tags::STUDY_INSTANCE_UID, Vr::UI, STUDY),
         text(
             tags::SERIES_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.50.11",
         ),
-        text(tags::STUDY_ID, VR::SH, "1"),
-        text(tags::SERIES_NUMBER, VR::IS, "98"),
-        text(tags::INSTANCE_NUMBER, VR::IS, "1"),
-        text(tags::VALUE_TYPE, VR::CS, "CONTAINER"),
+        text(tags::STUDY_ID, Vr::SH, "1"),
+        text(tags::SERIES_NUMBER, Vr::IS, "98"),
+        text(tags::INSTANCE_NUMBER, Vr::IS, "1"),
+        text(tags::VALUE_TYPE, Vr::CS, "CONTAINER"),
         sq(tags::CONCEPT_NAME_CODE_SEQUENCE, vec![title]),
-        text(tags::CONTINUITY_OF_CONTENT, VR::CS, "CONTINUOUS"),
+        text(tags::CONTINUITY_OF_CONTENT, Vr::CS, "CONTINUOUS"),
         sq(
             tags::CURRENT_REQUESTED_PROCEDURE_EVIDENCE_SEQUENCE,
             vec![evidence(STUDY)],
@@ -125,13 +125,13 @@ fn document(sop_class: &str, modality: &str, title: InMemDicomObject) -> InMemDi
 }
 
 /// A Hierarchical SOP Instance Reference Macro Item naming the image.
-fn evidence(study: &str) -> InMemDicomObject {
+fn evidence(study: &str) -> Dataset {
     item(vec![
-        text(tags::STUDY_INSTANCE_UID, VR::UI, study),
+        text(tags::STUDY_INSTANCE_UID, Vr::UI, study),
         sq(
             tags::REFERENCED_SERIES_SEQUENCE,
             vec![item(vec![
-                text(tags::SERIES_INSTANCE_UID, VR::UI, IMAGE_SERIES),
+                text(tags::SERIES_INSTANCE_UID, Vr::UI, IMAGE_SERIES),
                 sq(tags::REFERENCED_SOP_SEQUENCE, vec![image_reference()]),
             ])],
         ),
@@ -139,7 +139,7 @@ fn evidence(study: &str) -> InMemDicomObject {
 }
 
 /// The Observer Context (TID 1002) of a pathologist.
-fn observer() -> Vec<InMemDicomObject> {
+fn observer() -> Vec<Dataset> {
     vec![
         content_item(
             "HAS OBS CONTEXT",
@@ -154,20 +154,20 @@ fn observer() -> Vec<InMemDicomObject> {
             "HAS OBS CONTEXT",
             "PNAME",
             code("DCM", "121008", "Person Observer Name"),
-            vec![text(tags::PERSON_NAME, VR::PN, "Pathologist^Test")],
+            vec![text(tags::PERSON_NAME, Vr::PN, "Pathologist^Test")],
         ),
     ]
 }
 
 /// TID 2010 "Of Interest" flagging the image (PS3.3 A.35.4).
-fn key_object_selection(sop_class: &'static str) -> InMemDicomObject {
+fn key_object_selection(sop_class: &'static str) -> Dataset {
     let mut object = document(sop_class, "KO", code("DCM", "113000", "Of Interest"));
     let mut content = observer();
     content.push(content_item(
         "CONTAINS",
         "TEXT",
         code("DCM", "113012", "Key Object Description"),
-        vec![text(tags::TEXT_VALUE, VR::UT, "Scan accepted")],
+        vec![text(tags::TEXT_VALUE, Vr::UT, "Scan accepted")],
     ));
     content.push(content_item(
         "CONTAINS",
@@ -181,15 +181,15 @@ fn key_object_selection(sop_class: &'static str) -> InMemDicomObject {
 
 /// The SR Document General Module Attributes of a completed, unverified
 /// report.
-fn report(sop_class: &str, title: InMemDicomObject) -> InMemDicomObject {
+fn report(sop_class: &str, title: Dataset) -> Dataset {
     let mut object = document(sop_class, "SR", title);
-    object.put(text(tags::COMPLETION_FLAG, VR::CS, "COMPLETE"));
-    object.put(text(tags::VERIFICATION_FLAG, VR::CS, "UNVERIFIED"));
+    object.put(text(tags::COMPLETION_FLAG, Vr::CS, "COMPLETE"));
+    object.put(text(tags::VERIFICATION_FLAG, Vr::CS, "UNVERIFIED"));
     object.put(sq(tags::PERFORMED_PROCEDURE_CODE_SEQUENCE, vec![]));
     object
 }
 
-fn basic_text(sop_class: &'static str) -> InMemDicomObject {
+fn basic_text(sop_class: &'static str) -> Dataset {
     let mut object = report(
         sop_class,
         code("DCM", "126000", "Imaging Measurement Report"),
@@ -199,14 +199,14 @@ fn basic_text(sop_class: &'static str) -> InMemDicomObject {
         "CONTAINS",
         "TEXT",
         code("DCM", "121071", "Finding"),
-        vec![text(tags::TEXT_VALUE, VR::UT, "Adequate tissue")],
+        vec![text(tags::TEXT_VALUE, Vr::UT, "Adequate tissue")],
     ));
     object.put(sq(tags::CONTENT_SEQUENCE, content));
     object
 }
 
 /// A TID 1500 Measurement Report: the area of a region of the slide image.
-fn measurement_report(sop_class: &'static str) -> InMemDicomObject {
+fn measurement_report(sop_class: &'static str) -> Dataset {
     let mut object = report(
         sop_class,
         code("DCM", "126000", "Imaging Measurement Report"),
@@ -222,7 +222,7 @@ fn measurement_report(sop_class: &'static str) -> InMemDicomObject {
                     tags::MEASUREMENT_UNITS_CODE_SEQUENCE,
                     vec![code("UCUM", "um2", "square micrometer")],
                 ),
-                text(tags::NUMERIC_VALUE, VR::DS, "600"),
+                text(tags::NUMERIC_VALUE, Vr::DS, "600"),
             ])],
         )],
     );
@@ -231,22 +231,22 @@ fn measurement_report(sop_class: &'static str) -> InMemDicomObject {
         "SCOORD",
         code("DCM", "111030", "Image Region"),
         vec![
-            text(tags::GRAPHIC_TYPE, VR::CS, "POLYLINE"),
-            DataElement::new(
+            text(tags::GRAPHIC_TYPE, Vr::CS, "POLYLINE"),
+            Element::new(
                 tags::GRAPHIC_DATA,
-                VR::FL,
+                Vr::FL,
                 PrimitiveValue::F32(
                     [10.0f32, 10.0, 50.0, 10.0, 50.0, 40.0, 10.0, 10.0]
                         .into_iter()
                         .collect(),
                 ),
             ),
-            text(tags::PIXEL_ORIGIN_INTERPRETATION, VR::CS, "FRAME"),
+            text(tags::PIXEL_ORIGIN_INTERPRETATION, Vr::CS, "FRAME"),
             sq(
                 tags::CONTENT_SEQUENCE,
                 vec![item(vec![
-                    text(tags::RELATIONSHIP_TYPE, VR::CS, "SELECTED FROM"),
-                    text(tags::VALUE_TYPE, VR::CS, "IMAGE"),
+                    text(tags::RELATIONSHIP_TYPE, Vr::CS, "SELECTED FROM"),
+                    text(tags::VALUE_TYPE, Vr::CS, "IMAGE"),
                     sq(tags::REFERENCED_SOP_SEQUENCE, vec![image_reference()]),
                 ])],
             ),
@@ -257,7 +257,7 @@ fn measurement_report(sop_class: &'static str) -> InMemDicomObject {
         "CONTAINER",
         code("DCM", "125007", "Measurement Group"),
         vec![
-            text(tags::CONTINUITY_OF_CONTENT, VR::CS, "SEPARATE"),
+            text(tags::CONTINUITY_OF_CONTENT, Vr::CS, "SEPARATE"),
             sq(tags::CONTENT_SEQUENCE, vec![region, area]),
         ],
     );
@@ -266,7 +266,7 @@ fn measurement_report(sop_class: &'static str) -> InMemDicomObject {
         "CONTAINER",
         code("DCM", "126010", "Imaging Measurements"),
         vec![
-            text(tags::CONTINUITY_OF_CONTENT, VR::CS, "SEPARATE"),
+            text(tags::CONTINUITY_OF_CONTENT, Vr::CS, "SEPARATE"),
             sq(tags::CONTENT_SEQUENCE, vec![group]),
         ],
     );
@@ -278,18 +278,14 @@ fn measurement_report(sop_class: &'static str) -> InMemDicomObject {
 
 /// Writes `object` as `name`.dcm with File Meta Information from its SOP
 /// Class and Instance UIDs, then applies `edit` to the Data Set.
-fn write(
-    dir: &Path,
-    name: &str,
-    object: InMemDicomObject,
-    edit: impl FnOnce(&mut InMemDicomObject),
-) -> PathBuf {
+fn write(dir: &Path, name: &str, object: Dataset, edit: impl FnOnce(&mut Dataset)) -> PathBuf {
     let mut file = object
-        .with_meta(FileMetaTableBuilder::new().transfer_syntax(EXPLICIT_VR_LITTLE_ENDIAN))
+        .with_meta(FileMetaBuilder::new().transfer_syntax(EXPLICIT_VR_LITTLE_ENDIAN))
         .expect("file meta");
     edit(&mut file);
     let path = dir.join(format!("{name}.dcm"));
-    file.write_to_file(&path).expect("write document");
+    file.write_to_file_structural(&path)
+        .expect("write document");
     path
 }
 
@@ -372,12 +368,12 @@ struct Breakage {
     case: &'static str,
     check: &'static str,
     expected: &'static str,
-    edit: fn(&mut InMemDicomObject),
+    edit: fn(&mut Dataset),
 }
 
 /// The first Content Item of the root's Content Sequence that is not
 /// Observer Context: the KOS's description, the report's measurements.
-fn first_content(object: &mut InMemDicomObject, edit: impl FnOnce(&mut InMemDicomObject)) {
+fn first_content(object: &mut Dataset, edit: impl FnOnce(&mut Dataset)) {
     edit_items(object, tags::CONTENT_SEQUENCE, |items| edit(&mut items[2]));
 }
 
@@ -431,9 +427,9 @@ const BREAKAGES: [Breakage; 10] = [
         expected: "Content Sequence[3] > Referenced Content Item Identifier (0040,DB73): Type 1C present although its condition is not met",
         edit: |object| {
             first_content(object, |item| {
-                item.put(DataElement::new(
+                item.put(Element::new(
                     tags::REFERENCED_CONTENT_ITEM_IDENTIFIER,
-                    VR::UL,
+                    Vr::UL,
                     PrimitiveValue::U32([1u32, 1].into_iter().collect()),
                 ));
             });
@@ -445,7 +441,7 @@ const BREAKAGES: [Breakage; 10] = [
         expected: "Content Sequence[3] > Relationship Type (0040,A010) \"OWNS\" is not an Enumerated Value",
         edit: |object| {
             first_content(object, |item| {
-                item.put(text(tags::RELATIONSHIP_TYPE, VR::CS, "OWNS"));
+                item.put(text(tags::RELATIONSHIP_TYPE, Vr::CS, "OWNS"));
             });
         },
     },
@@ -454,7 +450,7 @@ const BREAKAGES: [Breakage; 10] = [
         check: "intrinsic-wsi-dicom-iod-vr-vm",
         expected: "(0008,0060)",
         edit: |object| {
-            object.put(text(tags::MODALITY, VR::CS, "KO\\SR"));
+            object.put(text(tags::MODALITY, Vr::CS, "KO\\SR"));
         },
     },
     Breakage {
@@ -462,7 +458,7 @@ const BREAKAGES: [Breakage; 10] = [
         check: "intrinsic-wsi-dicom-iod-value-format",
         expected: "(0008,0023)",
         edit: |object| {
-            object.put(text(tags::CONTENT_DATE, VR::DA, "2026-10-24"));
+            object.put(text(tags::CONTENT_DATE, Vr::DA, "2026-10-24"));
         },
     },
     Breakage {
@@ -500,7 +496,7 @@ const BREAKAGES: [Breakage; 10] = [
         edit: |object| {
             object.put(text(
                 tags::SOP_INSTANCE_UID,
-                VR::UI,
+                Vr::UI,
                 "1.2.826.0.1.3680043.10.999.50.99",
             ));
         },
@@ -543,7 +539,7 @@ fn breaking_an_attribute_of_each_family_fails_its_check_in_every_document() {
 #[test]
 fn each_content_item_is_held_to_the_macro_of_its_value_type() {
     let tmp = tempfile::tempdir().unwrap();
-    let measurement = |edit: fn(&mut InMemDicomObject)| {
+    let measurement = |edit: fn(&mut Dataset)| {
         let mut object = measurement_report(COMPREHENSIVE_3D_SR_STORAGE);
         edit_items(&mut object, tags::CONTENT_SEQUENCE, |items| {
             edit_items(&mut items[2], tags::CONTENT_SEQUENCE, |groups| {
@@ -574,7 +570,7 @@ fn each_content_item_is_held_to_the_macro_of_its_value_type() {
         tmp.path(),
         "num-as-code",
         measurement(|area| {
-            area.put(text(tags::VALUE_TYPE, VR::CS, "CODE"));
+            area.put(text(tags::VALUE_TYPE, Vr::CS, "CODE"));
         }),
         |_| {},
     );
@@ -622,7 +618,7 @@ fn a_kos_of_several_studies_lists_its_identical_documents() {
 }
 
 /// A predecessor report whose Purpose of Reference is `purpose`.
-fn with_predecessor(dir: &Path, name: &str, purpose: InMemDicomObject) -> PathBuf {
+fn with_predecessor(dir: &Path, name: &str, purpose: Dataset) -> PathBuf {
     write(
         dir,
         name,

@@ -1,9 +1,9 @@
 //! `ihe-dpia`: each Appendix B rule a file or set shows fails on its broken
 //! variant, and the profile's expectations and conflicts are advisories.
 
-use dicom_core::VR;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Vr;
 
 use super::fixture::{self, code, item, sq, text};
 use super::wg26::edit_specimen;
@@ -12,13 +12,13 @@ use super::*;
 const P: &[ConventionProfile] = &[ConventionProfile::IheDpia];
 
 /// Applies `edit` to the Specimen Preparation Sequence Items of every image.
-fn edit_steps(scan: Scan, edit: impl Fn(&mut Vec<InMemDicomObject>)) -> Scan {
+fn edit_steps(scan: Scan, edit: impl Fn(&mut Vec<Dataset>)) -> Scan {
     scan.edit_images(|object| {
         edit_specimen(object, |specimen| {
             let mut steps = specimen
                 .take(tags::SPECIMEN_PREPARATION_SEQUENCE)
                 .expect("preparation");
-            let mut items: Vec<InMemDicomObject> = steps.items().expect("items").to_vec();
+            let mut items: Vec<Dataset> = steps.items().expect("items").to_vec();
             edit(&mut items);
             steps = sq(tags::SPECIMEN_PREPARATION_SEQUENCE, items);
             specimen.put(steps);
@@ -28,9 +28,9 @@ fn edit_steps(scan: Scan, edit: impl Fn(&mut Vec<InMemDicomObject>)) -> Scan {
 
 /// Applies `edit` to the Content Items of Specimen Preparation Sequence
 /// Item `step`.
-fn edit_content(scan: Scan, step: usize, edit: impl Fn(&mut Vec<InMemDicomObject>)) -> Scan {
+fn edit_content(scan: Scan, step: usize, edit: impl Fn(&mut Vec<Dataset>)) -> Scan {
     edit_steps(scan, |steps| {
-        let mut content: Vec<InMemDicomObject> = steps[step]
+        let mut content: Vec<Dataset> = steps[step]
             .get(tags::SPECIMEN_PREPARATION_STEP_CONTENT_ITEM_SEQUENCE)
             .and_then(|element| element.items())
             .expect("content items")
@@ -48,7 +48,7 @@ fn request_attributes_repeat_the_accession_and_study() {
     let other_accession = Scan::conformant(50).edit(VOLUME_2, |object| {
         object.put(sq(
             tags::REQUEST_ATTRIBUTES_SEQUENCE,
-            vec![item(vec![text(tags::ACCESSION_NUMBER, VR::SH, "A9")])],
+            vec![item(vec![text(tags::ACCESSION_NUMBER, Vr::SH, "A9")])],
         ));
     });
     let report = assert_outcome(
@@ -95,7 +95,7 @@ fn order_numbers_in_the_request_attributes_are_standard_extended() {
             .expect("request attributes");
         requests.items_mut().expect("items")[0].put(text(
             tags::PLACER_ORDER_NUMBER_IMAGING_SERVICE_REQUEST,
-            VR::LO,
+            Vr::LO,
             "ORDER-1",
         ));
         object.put(requests);
@@ -164,7 +164,7 @@ fn each_preparation_step_of_appendix_b_is_required() {
     // The staining steps are recorded as generic processing.
     let no_staining = edit_steps(Scan::conformant(56), |steps| {
         for step in [3, 4] {
-            let mut content: Vec<InMemDicomObject> = steps[step]
+            let mut content: Vec<Dataset> = steps[step]
                 .get(tags::SPECIMEN_PREPARATION_STEP_CONTENT_ITEM_SEQUENCE)
                 .and_then(|element| element.items())
                 .expect("content items")
@@ -194,7 +194,7 @@ fn every_step_names_the_specimen_and_its_issuer() {
         content[0] = fixture::content(
             "TEXT",
             code("DCM", "121041", "Specimen Identifier"),
-            text(tags::TEXT_VALUE, VR::UT, "SPECIMEN-9"),
+            text(tags::TEXT_VALUE, Vr::UT, "SPECIMEN-9"),
         );
         content.remove(1);
     });
@@ -218,7 +218,7 @@ fn every_step_names_the_specimen_and_its_issuer() {
 fn a_clean_structured_content_object_need_not_name_the_specimen_in_steps() {
     let scan = edit_steps(Scan::conformant(58), |steps| {
         for step in steps.iter_mut() {
-            let content: Vec<InMemDicomObject> = step
+            let content: Vec<Dataset> = step
                 .get(tags::SPECIMEN_PREPARATION_STEP_CONTENT_ITEM_SEQUENCE)
                 .and_then(|element| element.items())
                 .expect("content items")[2..]
@@ -230,7 +230,7 @@ fn a_clean_structured_content_object_need_not_name_the_specimen_in_steps() {
         }
     })
     .edit_images(|object| {
-        object.put(text(tags::PATIENT_IDENTITY_REMOVED, VR::CS, "YES"));
+        object.put(text(tags::PATIENT_IDENTITY_REMOVED, Vr::CS, "YES"));
         object.put(sq(
             tags::DEIDENTIFICATION_METHOD_CODE_SEQUENCE,
             vec![
@@ -297,7 +297,7 @@ fn the_specimen_type_is_coded_and_hl7_codes_are_a_conflict() {
 #[test]
 fn patient_sex_comes_from_pid_8() {
     let scan = Scan::conformant(62).edit_images(|object| {
-        object.put(text(tags::PATIENT_SEX, VR::CS, "O"));
+        object.put(text(tags::PATIENT_SEX, Vr::CS, "O"));
     });
     assert_outcome(
         "dpia-patient-sex",
@@ -317,21 +317,21 @@ fn a_study_maps_one_to_one_to_an_accession() {
         .without(ANNOTATION)
         .without(COMPLETION)
         .edit_images(|object| {
-            object.put(text(tags::STUDY_INSTANCE_UID, VR::UI, &study));
-            object.put(text(tags::ACCESSION_NUMBER, VR::SH, "A2"));
+            object.put(text(tags::STUDY_INSTANCE_UID, Vr::UI, &study));
+            object.put(text(tags::ACCESSION_NUMBER, Vr::SH, "A2"));
             object.put(sq(
                 tags::REQUEST_ATTRIBUTES_SEQUENCE,
                 vec![item(vec![
-                    text(tags::ACCESSION_NUMBER, VR::SH, "A2"),
+                    text(tags::ACCESSION_NUMBER, Vr::SH, "A2"),
                     sq(
                         tags::ISSUER_OF_ACCESSION_NUMBER_SEQUENCE,
                         vec![item(vec![text(
                             tags::LOCAL_NAMESPACE_ENTITY_ID,
-                            VR::UT,
+                            Vr::UT,
                             "FIXTURE-LIS",
                         )])],
                     ),
-                    text(tags::STUDY_INSTANCE_UID, VR::UI, &study),
+                    text(tags::STUDY_INSTANCE_UID, Vr::UI, &study),
                 ])],
             ));
         });
@@ -351,8 +351,8 @@ fn a_study_maps_one_to_one_to_an_accession() {
 fn label_and_container_expectations_are_advisories() {
     let scan = Scan::conformant(65)
         .edit(LABEL, |object| {
-            object.put(text(tags::BARCODE_VALUE, VR::LT, "\\SLIDE-1\\"));
-            object.put(text(tags::LABEL_TEXT, VR::UT, ""));
+            object.put(text(tags::BARCODE_VALUE, Vr::LT, "\\SLIDE-1\\"));
+            object.put(text(tags::LABEL_TEXT, Vr::UT, ""));
         })
         .edit(OVERVIEW, |object| {
             object.put(sq(tags::CONTAINER_TYPE_CODE_SEQUENCE, Vec::new()));

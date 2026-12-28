@@ -11,7 +11,7 @@ mod frames;
 
 use std::path::{Path, PathBuf};
 
-use dicom_dictionary_std::{tags, uids};
+use wsi_dicom_core::{tags, uids};
 
 use super::{FakeRunner, ValidationOptions, ValidationProfile, ValidationStatus};
 use crate::validation::{validate_dicom_path_with_runner, ValidationReport};
@@ -422,7 +422,7 @@ fn optical_path_identification_names_a_declared_path() {
         tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE,
         vec![fixture::item(vec![fixture::text(
             tags::OPTICAL_PATH_IDENTIFIER,
-            dicom_core::VR::SH,
+            wsi_dicom_core::Vr::SH,
             "TRITC",
         )])],
     ));

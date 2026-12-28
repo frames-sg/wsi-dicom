@@ -8,10 +8,10 @@
 use std::fmt;
 use std::path::Path;
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Element;
+use wsi_dicom_core::Tag;
 
 use super::{is_empty, Declaration, Findings};
 use crate::validation::disclosure::shown;
@@ -85,11 +85,7 @@ fn breach(candidates: &[DeidentificationAction], table: &str) -> String {
 /// Holds every Data Element of `object`, at any depth, to PS3.15 E.1.1
 /// (group 0004, Table E.1-1), E.3.10 (Private Attributes) and, under the
 /// Clean Structured Content Option, Table E.3.4-1.
-pub(super) fn check_data_set(
-    object: &InMemDicomObject,
-    declaration: &Declaration,
-    findings: &mut Findings,
-) {
+pub(super) fn check_data_set(object: &Dataset, declaration: &Declaration, findings: &mut Findings) {
     let structured = declaration.has(ConfidentialityOption::CleanStructuredContent);
     let mut walk = Walk {
         declaration,
@@ -136,7 +132,7 @@ impl fmt::Display for RecordAt<'_> {
 /// Record Key, which PS3.3 F.5 may require as Type 2, holds nothing to
 /// remove, and group 0004 is the record's own structure.
 pub(super) fn check_record(
-    record: &InMemDicomObject,
+    record: &Dataset,
     at: RecordAt<'_>,
     declaration: &Declaration,
     violations: &mut Family,
@@ -216,7 +212,7 @@ struct PrivateBlock {
     actions: Vec<(Vec<u16>, String)>,
 }
 
-fn private_blocks(object: &InMemDicomObject) -> Vec<PrivateBlock> {
+fn private_blocks(object: &Dataset) -> Vec<PrivateBlock> {
     items(object, tags::PRIVATE_DATA_ELEMENT_CHARACTERISTICS_SEQUENCE)
         .iter()
         .filter_map(|block| {
@@ -241,14 +237,14 @@ fn private_blocks(object: &InMemDicomObject) -> Vec<PrivateBlock> {
         .collect()
 }
 
-fn offsets(item: &InMemDicomObject, tag: Tag) -> Vec<u16> {
+fn offsets(item: &Dataset, tag: Tag) -> Vec<u16> {
     item.get(tag)
         .and_then(|element| element.to_multi_int::<u16>().ok())
         .unwrap_or_default()
 }
 
 impl Walk<'_> {
-    fn data_set(&mut self, data_set: &InMemDicomObject) {
+    fn data_set(&mut self, data_set: &Dataset) {
         if self.report.trail.len() > MAX_NESTING {
             self.report.item(|path| {
                 format!(
@@ -278,7 +274,7 @@ impl Walk<'_> {
 
     /// Reports `element` when it breaks Annex E; a reported Sequence's Items
     /// are not walked.
-    fn reported(&mut self, data_set: &InMemDicomObject, element: &InMemElement, tag: Tag) -> bool {
+    fn reported(&mut self, data_set: &Dataset, element: &Element, tag: Tag) -> bool {
         if tag.group() == 0x0004 && self.report.record.is_some() {
             return true;
         }
@@ -328,7 +324,7 @@ impl Walk<'_> {
     /// E.3.10: without the Retain Safe Private Option every Private
     /// Attribute is removed; with it, each retained one keeps the Private
     /// Creator that reserves its block (PS3.5 7.8.1).
-    fn private(&mut self, data_set: &InMemDicomObject, element: &InMemElement) -> bool {
+    fn private(&mut self, data_set: &Dataset, element: &Element) -> bool {
         let tag = element.header().tag;
         if !self.declaration.options_known() {
             // Retain Safe Private may apply; the text does not say.
@@ -373,7 +369,7 @@ impl Walk<'_> {
 
     /// Table E.3.4-1: a Content Item whose Concept Name and Value Type the
     /// table lists, held to the action the declared Options give it.
-    fn content_item(&mut self, item: &InMemDicomObject) {
+    fn content_item(&mut self, item: &Dataset) {
         let Some(value_type) = string_value(item, tags::VALUE_TYPE, 1) else {
             return;
         };
@@ -442,7 +438,7 @@ fn characterized_breach<'a>(
     blocks: &'a [PrivateBlock],
     tag: Tag,
     creator: &str,
-    element: &InMemElement,
+    element: &Element,
 ) -> Option<PrivateBreach<'a>> {
     let block = blocks
         .iter()
@@ -486,7 +482,7 @@ fn content_value_tag(value_type: &str) -> Option<Tag> {
 /// Content Items under the Clean Structured Content Option, while PS3.16 TID
 /// 8001 requires one in each Specimen Preparation step: a conflict within
 /// the standard, reported as an advisory, never a failure.
-fn specimen_identifier_conflict(object: &InMemDicomObject, findings: &mut Findings) {
+fn specimen_identifier_conflict(object: &Dataset, findings: &mut Findings) {
     let steps = items(object, tags::SPECIMEN_DESCRIPTION_SEQUENCE)
         .iter()
         .flat_map(|specimen| items(specimen, tags::SPECIMEN_PREPARATION_SEQUENCE))
@@ -505,7 +501,7 @@ fn specimen_identifier_conflict(object: &InMemDicomObject, findings: &mut Findin
     ));
 }
 
-fn is_specimen_identifier(item: &InMemDicomObject) -> bool {
+fn is_specimen_identifier(item: &Dataset) -> bool {
     items(item, tags::CONCEPT_NAME_CODE_SEQUENCE)
         .first()
         .is_some_and(|concept| is_code(concept, "DCM", "121041"))

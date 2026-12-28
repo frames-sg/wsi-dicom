@@ -1,11 +1,11 @@
 //! Attribute Values whose encoding PS3.3 C.12.1, PS3.5 6.2, 8.3, 9 and Annex A
 //! constrain beyond their VR, read from the parsed Data Set.
 
-use dicom_core::value::{PrimitiveValue, Value};
-use dicom_core::{Tag, VR};
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::mem::InMemElement;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Element;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{PrimitiveValue, Value};
+use wsi_dicom_core::{Tag, Vr};
 
 use super::EXPLICIT_VR_BIG_ENDIAN;
 use crate::validation::disclosure::{shown, Nesting, Shown};
@@ -57,18 +57,13 @@ pub(super) struct Attributes<'f> {
 }
 
 impl Attributes<'_> {
-    pub(super) fn check(&mut self, root: &InMemDicomObject) {
+    pub(super) fn check(&mut self, root: &Dataset) {
         self.data_set(root, "", (0, Nesting::default()));
         self.veterinary_name(root);
     }
 
     /// `object` at `depth`, whose Values `nesting` withholds.
-    fn data_set(
-        &mut self,
-        object: &InMemDicomObject,
-        path: &str,
-        (depth, nesting): (usize, Nesting),
-    ) {
+    fn data_set(&mut self, object: &Dataset, path: &str, (depth, nesting): (usize, Nesting)) {
         self.private_definition(object, path);
         if self.explicit_vr {
             self.waveform(object, path);
@@ -91,7 +86,7 @@ impl Attributes<'_> {
         }
     }
 
-    fn element(&mut self, element: &InMemElement, path: &str, nesting: Nesting) {
+    fn element(&mut self, element: &Element, path: &str, nesting: Nesting) {
         let tag = element.header().tag;
         let label = || element_label(path, tag);
         // Only the text Attributes below are read as text.
@@ -187,7 +182,7 @@ impl Attributes<'_> {
 
     /// PS3.3 C.12.1.1.7: Private Data Element Value Multiplicity and Number
     /// of Items of one Private Data Element Definition Sequence Item.
-    fn private_definition(&mut self, item: &InMemDicomObject, path: &str) {
+    fn private_definition(&mut self, item: &Dataset, path: &str) {
         let element = |tag| item.get(tag);
         if let Some(multiplicity) = element(tags::PRIVATE_DATA_ELEMENT_VALUE_MULTIPLICITY) {
             let values = integers(multiplicity);
@@ -220,7 +215,7 @@ impl Attributes<'_> {
     /// Waveform Bits Allocated is 8 and OW otherwise, and Channel Minimum
     /// Value, Channel Maximum Value and Waveform Padding Value have its VR.
     /// A zero-length element means the same as an absent one (PS3.5 7.4.5).
-    fn waveform(&mut self, item: &InMemDicomObject, path: &str) {
+    fn waveform(&mut self, item: &Dataset, path: &str) {
         let Some(data) = valued(item, tags::WAVEFORM_DATA) else {
             return;
         };
@@ -232,7 +227,7 @@ impl Attributes<'_> {
         // Without Waveform Bits Allocated, a presence violation the IOD
         // checks report, the required VR is unknown.
         if let Some(bits) = bits {
-            let expected = if bits == 8 { VR::OB } else { VR::OW };
+            let expected = if bits == 8 { Vr::OB } else { Vr::OW };
             if vr != expected {
                 self.findings.push(|| format!(
                     "{}: VR {vr:?} with Waveform Bits Allocated (5400,1004) {bits}; Waveform Data shall be OW, and OB where Waveform Bits Allocated is 8 in an Explicit VR Transfer Syntax (PS3.5 8.3)",
@@ -270,7 +265,7 @@ impl Attributes<'_> {
 
     /// PS3.5 A.1, A.2 and A.4: a Descriptor's third Value (bits per entry,
     /// 8 to 16) read byte-swapped shows a Big Endian encoding.
-    fn descriptor(&mut self, element: &InMemElement, label: &str) {
+    fn descriptor(&mut self, element: &Element, label: &str) {
         let Some(annex) = self.little_endian else {
             return;
         };
@@ -288,7 +283,7 @@ impl Attributes<'_> {
 
     /// PS3.5 A.1, A.2 and A.4: segments (PS3.3 C.7.9.2) that parse only
     /// byte-swapped show a Big Endian encoding.
-    fn segmented_palette(&mut self, element: &InMemElement, label: &str) {
+    fn segmented_palette(&mut self, element: &Element, label: &str) {
         let Some(annex) = self.little_endian else {
             return;
         };
@@ -306,7 +301,7 @@ impl Attributes<'_> {
     /// sapiens identifies a veterinary patient, as for the IOD conditions
     /// (`non_human_species`); without a coded species the Patient is taken
     /// to be human.
-    fn veterinary_name(&mut self, root: &InMemDicomObject) {
+    fn veterinary_name(&mut self, root: &Dataset) {
         let Some(name) = root.get(tags::PATIENT_NAME) else {
             return;
         };
@@ -332,7 +327,7 @@ impl Attributes<'_> {
     }
 }
 
-fn valued(holder: &InMemDicomObject, tag: Tag) -> Option<&InMemElement> {
+fn valued(holder: &Dataset, tag: Tag) -> Option<&Element> {
     holder.get(tag).filter(|element| {
         !matches!(element.value(), Value::Primitive(primitive) if primitive.calculate_byte_len() == 0)
     })
@@ -344,18 +339,18 @@ fn fixed_as_range(values: &[i64]) -> bool {
         && values.len() <= 3
 }
 
-fn texts(element: &InMemElement) -> Vec<String> {
+fn texts(element: &Element) -> Vec<String> {
     element
         .to_multi_str()
         .map(|values| values.to_vec())
         .unwrap_or_default()
 }
 
-fn integers(element: &InMemElement) -> Vec<i64> {
+fn integers(element: &Element) -> Vec<i64> {
     element.to_multi_int::<i64>().unwrap_or_default()
 }
 
-fn words(element: &InMemElement) -> Vec<u16> {
+fn words(element: &Element) -> Vec<u16> {
     match element.value() {
         Value::Primitive(PrimitiveValue::U16(words)) => words.to_vec(),
         Value::Primitive(PrimitiveValue::U8(bytes)) => bytes

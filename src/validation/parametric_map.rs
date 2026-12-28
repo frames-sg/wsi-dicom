@@ -8,10 +8,10 @@
 
 use std::path::Path;
 
-use dicom_core::value::Value;
-use dicom_core::{Tag, VR};
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile};
+use wsi_dicom_core::{Tag, Vr};
 
 use super::image_semantics::{
     color_space, encapsulated, frame_laterality, integer, integers, label, palette, patient_planes,
@@ -26,13 +26,13 @@ use super::ValidationCheck;
 /// then does not show.
 pub(super) fn run_parametric_map_check(
     path: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     held: Option<usize>,
 ) -> Option<ValidationCheck> {
     if Iod::of(object) != Some(Iod::ParametricMap) {
         return None;
     }
-    let root: &InMemDicomObject = object;
+    let root: &Dataset = object;
     let mut findings = Findings::default();
     let groups = FunctionalGroups::of(root);
     image_type(root, &groups, &mut findings);
@@ -63,7 +63,7 @@ pub(super) fn run_parametric_map_check(
 /// Pixel Contrast, not zero length; Value 4 is NONE when Value 1 is
 /// ORIGINAL, in Image Type and in each Frame Type; and no Frame Type Value
 /// is MIXED (Table C.8.32-3).
-fn image_type(root: &InMemDicomObject, groups: &FunctionalGroups<'_>, findings: &mut Findings) {
+fn image_type(root: &Dataset, groups: &FunctionalGroups<'_>, findings: &mut Findings) {
     if let Some(values) = strings(root, tags::IMAGE_TYPE) {
         for (index, what) in [
             (2, "Value 3 (Image Flavor)"),
@@ -127,7 +127,7 @@ fn original_contrast(
 /// Whether the VOI LUT input may be signed: the Identity Pixel Value
 /// Transformation leaves the stored values, which are signed for Pixel
 /// Representation 1 and for floating point pixels.
-fn signed_input(root: &InMemDicomObject) -> bool {
+fn signed_input(root: &Dataset) -> bool {
     root.get(tags::FLOAT_PIXEL_DATA).is_some()
         || root.get(tags::DOUBLE_FLOAT_PIXEL_DATA).is_some()
         || integer(root, tags::PIXEL_REPRESENTATION) == Some(1)
@@ -153,7 +153,7 @@ impl std::fmt::Display for LutPath {
 
 /// C.11.2.1.1: the LUT Descriptor and LUT Data of a VOI LUT in an Image IOD.
 fn lut_descriptor(
-    lut: &InMemDicomObject,
+    lut: &Dataset,
     path: LutPath,
     signed: bool,
     explicit: bool,
@@ -162,9 +162,9 @@ fn lut_descriptor(
     let Some(descriptor) = lut.get(tags::LUT_DESCRIPTOR) else {
         return;
     };
-    let expected = if signed { VR::SS } else { VR::US };
+    let expected = if signed { Vr::SS } else { Vr::US };
     let vr = descriptor.header().vr();
-    if explicit && matches!(vr, VR::US | VR::SS) && vr != expected {
+    if explicit && matches!(vr, Vr::US | Vr::SS) && vr != expected {
         findings.push(|| format!(
             "{path}LUT Descriptor (0028,3002) is encoded as {vr:?}, but the input to the VOI LUT {} signed; the Value Representation of its second Value shall be {expected:?} ({CITATION} C.11.2.1.1)",
             if signed { "may be" } else { "is not" }
@@ -221,15 +221,15 @@ fn lut_descriptor(
 
 /// The floating point Pixel Data Attributes and the Bits Allocated each
 /// requires (PS3.5 8.2).
-const FLOAT_PIXELS: [(Tag, VR, i64); 2] = [
-    (tags::FLOAT_PIXEL_DATA, VR::OF, 32),
-    (tags::DOUBLE_FLOAT_PIXEL_DATA, VR::OD, 64),
+const FLOAT_PIXELS: [(Tag, Vr, i64); 2] = [
+    (tags::FLOAT_PIXEL_DATA, Vr::OF, 32),
+    (tags::DOUBLE_FLOAT_PIXEL_DATA, Vr::OD, 64),
 ];
 
 /// PS3.5 8.2: Float and Double Float Pixel Data are Native in a Standard
 /// Transfer Syntax, of VR OF or OD, with Bits Allocated 32 or 64 and no Bits
 /// Stored, High Bit or Pixel Representation.
-fn float_pixels(object: &DefaultDicomObject, held: bool, findings: &mut Findings) {
+fn float_pixels(object: &DicomFile, held: bool, findings: &mut Findings) {
     let syntax = object.meta().transfer_syntax();
     let standard = syntax.starts_with("1.2.840.10008.1.2");
     let explicit = syntax != uids::IMPLICIT_VR_LITTLE_ENDIAN;

@@ -10,11 +10,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine;
-use dicom_core::smallvec::SmallVec;
-use dicom_core::value::{DataSetSequence, PrimitiveValue, Value};
-use dicom_core::{DataElement, Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::{Element, Tag, Vr};
+use wsi_dicom_core::{PrimitiveValue, Sequence, Value};
 
 use super::cite;
 use super::json::Json;
@@ -41,7 +40,7 @@ pub(crate) struct BulkReference {
     /// JSON Pointer (RFC 6901) to the Attribute object.
     pub(crate) pointer: String,
     pub(crate) tag: Tag,
-    pub(crate) vr: VR,
+    pub(crate) vr: Vr,
     pub(crate) uri: String,
     /// Pixel Data, Float Pixel Data or Double Float Pixel Data of the
     /// top-level Data Set, which only Frames retrieval checks.
@@ -83,46 +82,46 @@ pub(super) struct Reader<'r> {
 }
 
 /// The value tokens of a VR the model writes as JSON Strings.
-const STRING_VRS: &[VR] = &[
-    VR::AE,
-    VR::AS,
-    VR::CS,
-    VR::DA,
-    VR::DT,
-    VR::LO,
-    VR::LT,
-    VR::SH,
-    VR::ST,
-    VR::TM,
-    VR::UC,
-    VR::UI,
-    VR::UR,
-    VR::UT,
+const STRING_VRS: &[Vr] = &[
+    Vr::AE,
+    Vr::AS,
+    Vr::CS,
+    Vr::DA,
+    Vr::DT,
+    Vr::LO,
+    Vr::LT,
+    Vr::SH,
+    Vr::ST,
+    Vr::TM,
+    Vr::UC,
+    Vr::UI,
+    Vr::UR,
+    Vr::UT,
 ];
-const BINARY_VRS: &[VR] = &[VR::OB, VR::OD, VR::OF, VR::OL, VR::OV, VR::OW, VR::UN];
+const BINARY_VRS: &[Vr] = &[Vr::OB, Vr::OD, Vr::OF, Vr::OL, Vr::OV, Vr::OW, Vr::UN];
 /// F.2.2 BulkDataURI, which PS3.18 10.4.3.3.2 repeats for Metadata.
-const BULK_VRS: &[VR] = &[
-    VR::DS,
-    VR::FL,
-    VR::FD,
-    VR::IS,
-    VR::LT,
-    VR::OB,
-    VR::OD,
-    VR::OF,
-    VR::OL,
-    VR::OV,
-    VR::OW,
-    VR::SL,
-    VR::SS,
-    VR::ST,
-    VR::SV,
-    VR::UC,
-    VR::UL,
-    VR::UN,
-    VR::US,
-    VR::UT,
-    VR::UV,
+const BULK_VRS: &[Vr] = &[
+    Vr::DS,
+    Vr::FL,
+    Vr::FD,
+    Vr::IS,
+    Vr::LT,
+    Vr::OB,
+    Vr::OD,
+    Vr::OF,
+    Vr::OL,
+    Vr::OV,
+    Vr::OW,
+    Vr::SL,
+    Vr::SS,
+    Vr::ST,
+    Vr::SV,
+    Vr::UC,
+    Vr::UL,
+    Vr::UN,
+    Vr::US,
+    Vr::UT,
+    Vr::UV,
 ];
 
 /// RFC 6901 escaping of one reference token.
@@ -143,8 +142,8 @@ impl Reader<'_> {
         members: &[(String, Json<'_>)],
         pointer: &str,
         depth: usize,
-    ) -> InMemDicomObject {
-        let mut object = InMemDicomObject::new_empty();
+    ) -> Dataset {
+        let mut object = Dataset::new();
         let mut seen: BTreeSet<&str> = BTreeSet::new();
         let mut previous: Option<&str> = None;
         for (name, value) in members {
@@ -227,7 +226,7 @@ impl Reader<'_> {
         &mut self,
         tag: Tag,
         attribute: &[(String, Json<'_>)],
-        object: &InMemDicomObject,
+        object: &Dataset,
         here: &str,
     ) {
         if tag.group().is_multiple_of(2) {
@@ -263,7 +262,7 @@ impl Reader<'_> {
 
     /// Group 0002 in Metadata violates PS3.18 10.4.1.1.2; in a saved document
     /// it is kept as the File Meta Information the document declares.
-    fn file_meta_attribute(&mut self, element: &DataElement<InMemDicomObject>, here: &str) {
+    fn file_meta_attribute(&mut self, element: &Element, here: &str) {
         let tag = element.header().tag;
         if self.source == Source::Metadata {
             self.violation(here, || {
@@ -286,10 +285,10 @@ impl Reader<'_> {
         &mut self,
         tag: Tag,
         members: &[(String, Json<'_>)],
-        parent: &InMemDicomObject,
+        parent: &Dataset,
         here: &str,
         depth: usize,
-    ) -> Option<DataElement<InMemDicomObject>> {
+    ) -> Option<Element> {
         let mut seen: Vec<&str> = Vec::new();
         let mut vr_member = None;
         let mut payload: Vec<(&str, &Json<'_>)> = Vec::new();
@@ -330,10 +329,10 @@ impl Reader<'_> {
             Some(("InlineBinary", value)) => self.inline_binary(vr, value, here)?,
             Some((_, value)) => self.bulk_data(tag, vr, value, parent, here, depth)?,
         };
-        Some(DataElement::new(tag, vr, value))
+        Some(Element::new(tag, vr, value))
     }
 
-    fn vr(&mut self, member: Option<&Json<'_>>, here: &str) -> Option<VR> {
+    fn vr(&mut self, member: Option<&Json<'_>>, here: &str) -> Option<Vr> {
         let Some(member) = member else {
             self.violation(here, || {
                 format!(
@@ -353,7 +352,7 @@ impl Reader<'_> {
             });
             return None;
         };
-        let vr = text.parse::<VR>().ok();
+        let vr = text.as_bytes().try_into().ok().and_then(Vr::from_bytes);
         if vr.is_none() {
             self.violation(here, || {
                 format!(
@@ -369,11 +368,11 @@ impl Reader<'_> {
     fn value(
         &mut self,
         tag: Tag,
-        vr: VR,
+        vr: Vr,
         value: &Json<'_>,
         here: &str,
         depth: usize,
-    ) -> Option<Value<InMemDicomObject>> {
+    ) -> Option<Value> {
         let here = format!("{here}/Value");
         let Json::Array(elements) = value else {
             self.violation(&here, || {
@@ -393,7 +392,7 @@ impl Reader<'_> {
             return None;
         }
         let empty_value = elements.is_empty()
-            || (vr != VR::SQ && elements.len() == 1 && is_empty_value(&elements[0]));
+            || (vr != Vr::SQ && elements.len() == 1 && is_empty_value(&elements[0]));
         if empty_value {
             self.violation(&here, || format!(
                 "an empty Attribute (Value Length 0) shall be encoded without \"Value\", \"BulkDataURI\" or \"InlineBinary\", not as {} ({})",
@@ -402,22 +401,14 @@ impl Reader<'_> {
             ));
         }
         Some(match vr {
-            VR::SQ => Value::from(DataSetSequence::from(
-                self.items(tag, elements, &here, depth),
-            )),
-            VR::PN => Value::Primitive(self.person_names(tag, elements, &here)),
+            Vr::SQ => Value::from(Sequence::from(self.items(tag, elements, &here, depth))),
+            Vr::PN => Value::Primitive(self.person_names(tag, elements, &here)),
             _ => Value::Primitive(self.primitive(tag, vr, elements, &here)),
         })
     }
 
     /// The Items of Sequence `tag`, each read with its `Nesting`.
-    fn items(
-        &mut self,
-        tag: Tag,
-        elements: &[Json<'_>],
-        here: &str,
-        depth: usize,
-    ) -> Vec<InMemDicomObject> {
+    fn items(&mut self, tag: Tag, elements: &[Json<'_>], here: &str, depth: usize) -> Vec<Dataset> {
         if depth >= MAX_NESTING {
             self.violation(here, || {
                 format!("Sequence Items nest deeper than {MAX_NESTING} levels; deeper Items are not read")
@@ -440,7 +431,7 @@ impl Reader<'_> {
                         other.kind(),
                         cite("F.2.5")
                     ));
-                    items.push(InMemDicomObject::new_empty());
+                    items.push(Dataset::new());
                 }
             }
         }
@@ -450,7 +441,7 @@ impl Reader<'_> {
     /// F.2.2: each PN Value is an object of the non-empty component groups
     /// "Alphabetic", "Ideographic" and "Phonetic"; an empty Value is null.
     fn person_names(&mut self, tag: Tag, elements: &[Json<'_>], here: &str) -> PrimitiveValue {
-        let mut names = SmallVec::<[String; 2]>::new();
+        let mut names = Vec::new();
         for (index, element) in elements.iter().enumerate() {
             let at = format!("{here}/{index}");
             match element {
@@ -458,7 +449,7 @@ impl Reader<'_> {
                 Json::Object(members) => {
                     let name = self.person_name(members, &at);
                     if !name.is_empty() {
-                        self.encoding((tag, VR::PN), &name, &at);
+                        self.encoding((tag, Vr::PN), &name, &at);
                     }
                     names.push(name);
                 }
@@ -538,16 +529,16 @@ impl Reader<'_> {
         joined
     }
 
-    fn primitive(&mut self, tag: Tag, vr: VR, elements: &[Json<'_>], here: &str) -> PrimitiveValue {
+    fn primitive(&mut self, tag: Tag, vr: Vr, elements: &[Json<'_>], here: &str) -> PrimitiveValue {
         match vr {
-            VR::AT => self.tags(tag, elements, here),
-            VR::US | VR::SS | VR::UL | VR::SL | VR::SV | VR::UV => {
+            Vr::AT => self.tags(tag, elements, here),
+            Vr::US | Vr::SS | Vr::UL | Vr::SL | Vr::SV | Vr::UV => {
                 self.integers((tag, vr), elements, here)
             }
-            VR::FL | VR::FD => self.floats((tag, vr), elements, here),
+            Vr::FL | Vr::FD => self.floats((tag, vr), elements, here),
             _ => {
                 debug_assert!(
-                    STRING_VRS.contains(&vr) || matches!(vr, VR::DS | VR::IS),
+                    STRING_VRS.contains(&vr) || matches!(vr, Vr::DS | Vr::IS),
                     "{tag} {vr}"
                 );
                 self.strings((tag, vr), elements, here)
@@ -560,17 +551,17 @@ impl Reader<'_> {
     /// value checks' to judge (`encoding`); an IS Number is an integer.
     fn strings(
         &mut self,
-        (tag, vr): (Tag, VR),
+        (tag, vr): (Tag, Vr),
         elements: &[Json<'_>],
         here: &str,
     ) -> PrimitiveValue {
-        let numeric = matches!(vr, VR::DS | VR::IS);
+        let numeric = matches!(vr, Vr::DS | Vr::IS);
         let required = if numeric {
             "a Number or String"
         } else {
             "a String"
         };
-        let mut values = SmallVec::<[String; 2]>::new();
+        let mut values = Vec::new();
         for (index, element) in elements.iter().enumerate() {
             let at = format!("{here}/{index}");
             match element {
@@ -593,7 +584,7 @@ impl Reader<'_> {
                 Json::Number(text) => {
                     if !numeric {
                         self.wrong_type(&at, vr, element, required);
-                    } else if vr == VR::IS && !is_integer_literal(text) {
+                    } else if vr == Vr::IS && !is_integer_literal(text) {
                         let number = self.number(tag, text);
                         self.violation(&at, || format!(
                             "IS Number {number} is not an integer; an Integer String holds an integer (PS3.5 {EDITION} 6.2, {})",
@@ -613,9 +604,9 @@ impl Reader<'_> {
     /// F.2.3: the encodings "shall conform to the Definition, Character
     /// Repertoire (if applicable) and Length of Value" of the VR (PS3.5
     /// 6.2), padding to even length aside.
-    fn encoding(&mut self, (tag, vr): (Tag, VR), value: &str, at: &str) {
+    fn encoding(&mut self, (tag, vr): (Tag, Vr), value: &str, at: &str) {
         let unpadded = match vr {
-            VR::UI => value.strip_suffix('\0'),
+            Vr::UI => value.strip_suffix('\0'),
             _ => value.strip_suffix(' '),
         }
         .unwrap_or(value);
@@ -639,7 +630,7 @@ impl Reader<'_> {
         )
     }
 
-    fn wrong_type(&mut self, at: &str, vr: VR, found: &Json<'_>, required: &str) {
+    fn wrong_type(&mut self, at: &str, vr: Vr, found: &Json<'_>, required: &str) {
         let found = found.kind();
         self.violation(at, || {
             format!(
@@ -652,7 +643,7 @@ impl Reader<'_> {
     /// F.2.3: "Attributes with a Value Representation of AT shall be
     /// restricted to eight character uppercase hexadecimal representation".
     fn tags(&mut self, tag: Tag, elements: &[Json<'_>], here: &str) -> PrimitiveValue {
-        let mut values = SmallVec::<[Tag; 2]>::new();
+        let mut values = Vec::new();
         for (index, element) in elements.iter().enumerate() {
             let at = format!("{here}/{index}");
             let Json::String(text) = element else {
@@ -683,19 +674,19 @@ impl Reader<'_> {
     /// US, SS, UL, SL: Numbers. SV, UV: Numbers or decimal Strings.
     fn integers(
         &mut self,
-        (tag, vr): (Tag, VR),
+        (tag, vr): (Tag, Vr),
         elements: &[Json<'_>],
         here: &str,
     ) -> PrimitiveValue {
         let (min, max): (i128, i128) = match vr {
-            VR::US => (0, u16::MAX.into()),
-            VR::SS => (i16::MIN.into(), i16::MAX.into()),
-            VR::UL => (0, u32::MAX.into()),
-            VR::SL => (i32::MIN.into(), i32::MAX.into()),
-            VR::SV => (i64::MIN.into(), i64::MAX.into()),
+            Vr::US => (0, u16::MAX.into()),
+            Vr::SS => (i16::MIN.into(), i16::MAX.into()),
+            Vr::UL => (0, u32::MAX.into()),
+            Vr::SL => (i32::MIN.into(), i32::MAX.into()),
+            Vr::SV => (i64::MIN.into(), i64::MAX.into()),
             _ => (0, u64::MAX.into()),
         };
-        let strings_allowed = matches!(vr, VR::SV | VR::UV);
+        let strings_allowed = matches!(vr, Vr::SV | Vr::UV);
         let mut values: Vec<i128> = Vec::with_capacity(elements.len());
         for (index, element) in elements.iter().enumerate() {
             let at = format!("{here}/{index}");
@@ -736,7 +727,7 @@ impl Reader<'_> {
         integer_primitive(vr, &values)
     }
 
-    fn binary_null(&mut self, at: &str, vr: VR) {
+    fn binary_null(&mut self, at: &str, vr: Vr) {
         self.violation(at, || format!(
             "a {vr} Value is null; a binary VR has no empty Value within a multi-valued Attribute (PS3.5 {EDITION} 6.4, {})",
             cite("F.2.5")
@@ -745,7 +736,7 @@ impl Reader<'_> {
 
     fn floats(
         &mut self,
-        (tag, vr): (Tag, VR),
+        (tag, vr): (Tag, Vr),
         elements: &[Json<'_>],
         here: &str,
     ) -> PrimitiveValue {
@@ -756,14 +747,14 @@ impl Reader<'_> {
                 Json::Number(text) => {
                     let value = text.parse::<f64>().unwrap_or(f64::INFINITY);
                     let finite =
-                        value.is_finite() && (vr == VR::FD || value.abs() <= f64::from(f32::MAX));
+                        value.is_finite() && (vr == Vr::FD || value.abs() <= f64::from(f32::MAX));
                     if finite {
                         values.push(value);
                     } else {
                         let number = self.number(tag, text);
                         self.violation(&at, || format!(
                             "{vr} Value {number} is outside the range of an IEEE 754 {} (PS3.5 {EDITION} 6.2, {})",
-                            if vr == VR::FL { "binary32" } else { "binary64" },
+                            if vr == Vr::FL { "binary32" } else { "binary64" },
                             cite("F.2.3")
                         ));
                     }
@@ -772,7 +763,7 @@ impl Reader<'_> {
                 other => self.wrong_type(&at, vr, other, "a Number"),
             }
         }
-        if vr == VR::FL {
+        if vr == Vr::FL {
             PrimitiveValue::F32(values.iter().map(|value| *value as f32).collect())
         } else {
             PrimitiveValue::F64(values.into_iter().collect())
@@ -781,12 +772,7 @@ impl Reader<'_> {
 
     /// F.2.7 InlineBinary: the base64 encoding of an OB, OD, OF, OL, OV, OW
     /// or UN Value Field.
-    fn inline_binary(
-        &mut self,
-        vr: VR,
-        value: &Json<'_>,
-        here: &str,
-    ) -> Option<Value<InMemDicomObject>> {
+    fn inline_binary(&mut self, vr: Vr, value: &Json<'_>, here: &str) -> Option<Value> {
         let here = format!("{here}/InlineBinary");
         if !BINARY_VRS.contains(&vr) {
             self.violation(&here, || format!(
@@ -823,7 +809,7 @@ impl Reader<'_> {
 
     /// PS3.5 6.2: an OW, OF, OL, OD or OV Value Field is a whole number of
     /// its words.
-    fn binary_length(&mut self, vr: VR, length: usize, here: &str) {
+    fn binary_length(&mut self, vr: Vr, length: usize, here: &str) {
         let word = word_size(vr);
         if !length.is_multiple_of(word) {
             self.violation(here, || format!(
@@ -837,12 +823,12 @@ impl Reader<'_> {
     fn bulk_data(
         &mut self,
         tag: Tag,
-        vr: VR,
+        vr: Vr,
         value: &Json<'_>,
-        parent: &InMemDicomObject,
+        parent: &Dataset,
         here: &str,
         depth: usize,
-    ) -> Option<Value<InMemDicomObject>> {
+    ) -> Option<Value> {
         let at = format!("{here}/BulkDataURI");
         if !BULK_VRS.contains(&vr) {
             self.violation(&at, || format!(
@@ -891,9 +877,9 @@ impl Reader<'_> {
     }
 }
 
-fn empty(vr: VR) -> Value<InMemDicomObject> {
-    if vr == VR::SQ {
-        Value::from(DataSetSequence::from(Vec::<InMemDicomObject>::new()))
+fn empty(vr: Vr) -> Value {
+    if vr == Vr::SQ {
+        Value::from(Sequence::from(Vec::<Dataset>::new()))
     } else {
         Value::Primitive(PrimitiveValue::Empty)
     }
@@ -983,23 +969,23 @@ fn integer_value(text: &str) -> Option<i128> {
         .then_some(value as i128)
 }
 
-fn integer_primitive(vr: VR, values: &[i128]) -> PrimitiveValue {
+fn integer_primitive(vr: Vr, values: &[i128]) -> PrimitiveValue {
     // Values were range-checked against `vr`, so these conversions are exact.
     match vr {
-        VR::US => PrimitiveValue::U16(values.iter().map(|value| *value as u16).collect()),
-        VR::SS => PrimitiveValue::I16(values.iter().map(|value| *value as i16).collect()),
-        VR::UL => PrimitiveValue::U32(values.iter().map(|value| *value as u32).collect()),
-        VR::SL => PrimitiveValue::I32(values.iter().map(|value| *value as i32).collect()),
-        VR::SV => PrimitiveValue::I64(values.iter().map(|value| *value as i64).collect()),
+        Vr::US => PrimitiveValue::U16(values.iter().map(|value| *value as u16).collect()),
+        Vr::SS => PrimitiveValue::I16(values.iter().map(|value| *value as i16).collect()),
+        Vr::UL => PrimitiveValue::U32(values.iter().map(|value| *value as u32).collect()),
+        Vr::SL => PrimitiveValue::I32(values.iter().map(|value| *value as i32).collect()),
+        Vr::SV => PrimitiveValue::I64(values.iter().map(|value| *value as i64).collect()),
         _ => PrimitiveValue::U64(values.iter().map(|value| *value as u64).collect()),
     }
 }
 
-fn word_size(vr: VR) -> usize {
+fn word_size(vr: Vr) -> usize {
     match vr {
-        VR::OW => 2,
-        VR::OF | VR::OL => 4,
-        VR::OD | VR::OV => 8,
+        Vr::OW => 2,
+        Vr::OF | Vr::OL => 4,
+        Vr::OD | Vr::OV => 8,
         _ => 1,
     }
 }
@@ -1009,34 +995,34 @@ fn words<const N: usize>(bytes: &[u8]) -> impl Iterator<Item = [u8; N]> + '_ {
     bytes.as_chunks::<N>().0.iter().copied()
 }
 
-/// A binary Value Field as dicom-object holds the VR: Little Endian words.
-pub(super) fn binary_value(vr: VR, bytes: &[u8]) -> PrimitiveValue {
+/// A binary Value Field in Little Endian words.
+pub(super) fn binary_value(vr: Vr, bytes: &[u8]) -> PrimitiveValue {
     if !bytes.len().is_multiple_of(word_size(vr)) {
-        return PrimitiveValue::U8(bytes.iter().copied().collect());
+        return PrimitiveValue::U8(bytes.to_vec());
     }
     match vr {
-        VR::OW => PrimitiveValue::U16(words(bytes).map(u16::from_le_bytes).collect()),
-        VR::OF => PrimitiveValue::F32(words(bytes).map(f32::from_le_bytes).collect()),
-        VR::OL => PrimitiveValue::U32(words(bytes).map(u32::from_le_bytes).collect()),
-        VR::OD => PrimitiveValue::F64(words(bytes).map(f64::from_le_bytes).collect()),
-        VR::OV => PrimitiveValue::U64(words(bytes).map(u64::from_le_bytes).collect()),
-        _ => PrimitiveValue::U8(bytes.iter().copied().collect()),
+        Vr::OW => PrimitiveValue::U16(words(bytes).map(u16::from_le_bytes).collect()),
+        Vr::OF => PrimitiveValue::F32(words(bytes).map(f32::from_le_bytes).collect()),
+        Vr::OL => PrimitiveValue::U32(words(bytes).map(u32::from_le_bytes).collect()),
+        Vr::OD => PrimitiveValue::F64(words(bytes).map(f64::from_le_bytes).collect()),
+        Vr::OV => PrimitiveValue::U64(words(bytes).map(u64::from_le_bytes).collect()),
+        _ => PrimitiveValue::U8(bytes.to_vec()),
     }
 }
 
 /// A fetched Bulk Data Value: "a stream of uncompressed bytes (octets) in
 /// Little Endian byte order" (PS3.18 8.7.3.3.1), text as UTF-8.
-fn fetched_value(vr: VR, bytes: &[u8]) -> PrimitiveValue {
+fn fetched_value(vr: Vr, bytes: &[u8]) -> PrimitiveValue {
     match vr {
-        VR::US => PrimitiveValue::U16(words(bytes).map(u16::from_le_bytes).collect()),
-        VR::SS => PrimitiveValue::I16(words(bytes).map(i16::from_le_bytes).collect()),
-        VR::UL => PrimitiveValue::U32(words(bytes).map(u32::from_le_bytes).collect()),
-        VR::SL => PrimitiveValue::I32(words(bytes).map(i32::from_le_bytes).collect()),
-        VR::FL => PrimitiveValue::F32(words(bytes).map(f32::from_le_bytes).collect()),
-        VR::FD => PrimitiveValue::F64(words(bytes).map(f64::from_le_bytes).collect()),
-        VR::SV => PrimitiveValue::I64(words(bytes).map(i64::from_le_bytes).collect()),
-        VR::UV => PrimitiveValue::U64(words(bytes).map(u64::from_le_bytes).collect()),
-        VR::DS | VR::IS | VR::UC => {
+        Vr::US => PrimitiveValue::U16(words(bytes).map(u16::from_le_bytes).collect()),
+        Vr::SS => PrimitiveValue::I16(words(bytes).map(i16::from_le_bytes).collect()),
+        Vr::UL => PrimitiveValue::U32(words(bytes).map(u32::from_le_bytes).collect()),
+        Vr::SL => PrimitiveValue::I32(words(bytes).map(i32::from_le_bytes).collect()),
+        Vr::FL => PrimitiveValue::F32(words(bytes).map(f32::from_le_bytes).collect()),
+        Vr::FD => PrimitiveValue::F64(words(bytes).map(f64::from_le_bytes).collect()),
+        Vr::SV => PrimitiveValue::I64(words(bytes).map(i64::from_le_bytes).collect()),
+        Vr::UV => PrimitiveValue::U64(words(bytes).map(u64::from_le_bytes).collect()),
+        Vr::DS | Vr::IS | Vr::UC => {
             let text = String::from_utf8_lossy(bytes);
             PrimitiveValue::Strs(
                 unpadded(&text)
@@ -1045,7 +1031,7 @@ fn fetched_value(vr: VR, bytes: &[u8]) -> PrimitiveValue {
                     .collect(),
             )
         }
-        VR::LT | VR::ST | VR::UT => PrimitiveValue::Strs(
+        Vr::LT | Vr::ST | Vr::UT => PrimitiveValue::Strs(
             [unpadded(&String::from_utf8_lossy(bytes)).to_string()]
                 .into_iter()
                 .collect(),
@@ -1055,13 +1041,7 @@ fn fetched_value(vr: VR, bytes: &[u8]) -> PrimitiveValue {
 }
 
 /// The stand-in for a Value the document gives only as a BulkDataURI.
-fn stand_in(
-    tag: Tag,
-    vr: VR,
-    parent: &InMemDicomObject,
-    pixel_data: bool,
-    stand: Stand,
-) -> PrimitiveValue {
+fn stand_in(tag: Tag, vr: Vr, parent: &Dataset, pixel_data: bool, stand: Stand) -> PrimitiveValue {
     if pixel_data {
         // Present and not empty, as a BulkDataURI implies; never decoded.
         return binary_value(vr, &[0; 8]);
@@ -1080,23 +1060,23 @@ fn stand_in(
     }
     let one = i32::from(plausible);
     match vr {
-        VR::DS | VR::IS => PrimitiveValue::from(one.to_string()),
-        VR::LT | VR::ST | VR::UC | VR::UT => {
+        Vr::DS | Vr::IS => PrimitiveValue::from(one.to_string()),
+        Vr::LT | Vr::ST | Vr::UC | Vr::UT => {
             PrimitiveValue::from(if plausible { "-" } else { "0" })
         }
-        VR::FL => PrimitiveValue::from(one as f32),
-        VR::FD => PrimitiveValue::from(f64::from(one)),
-        VR::US => PrimitiveValue::from(one as u16),
-        VR::SS => PrimitiveValue::from(one as i16),
-        VR::UL => PrimitiveValue::from(one as u32),
-        VR::SL => PrimitiveValue::from(one),
-        VR::SV => PrimitiveValue::from(i64::from(one)),
+        Vr::FL => PrimitiveValue::from(one as f32),
+        Vr::FD => PrimitiveValue::from(f64::from(one)),
+        Vr::US => PrimitiveValue::from(one as u16),
+        Vr::SS => PrimitiveValue::from(one as i16),
+        Vr::UL => PrimitiveValue::from(one as u32),
+        Vr::SL => PrimitiveValue::from(one),
+        Vr::SV => PrimitiveValue::from(i64::from(one)),
         _ => PrimitiveValue::from(one as u64),
     }
 }
 
 /// Native Pixel Data bytes of the image `item` declares, capped at 16 MiB.
-fn icon_bytes(item: &InMemDicomObject) -> usize {
+fn icon_bytes(item: &Dataset) -> usize {
     let value = |tag| {
         item.get(tag)
             .and_then(|element| element.to_int::<u64>().ok())

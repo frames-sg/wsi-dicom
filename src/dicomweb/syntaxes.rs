@@ -4,8 +4,8 @@
 //! and Explicit VR Big Endian never used. The forbidden ones are gathered
 //! over the whole run, so the check is finished last.
 
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::{tags, uids};
 
 use super::client::Exchange;
 use super::frames::frame_bytes;
@@ -31,7 +31,7 @@ struct Native {
     lossy: bool,
 }
 
-pub(super) fn run(session: &mut Session<'_>, target: &Target, object: Option<&InMemDicomObject>) {
+pub(super) fn run(session: &mut Session<'_>, target: &Target, object: Option<&Dataset>) {
     let mut verdict = Verdict::default();
     let syntax = target.syntax().map(str::to_string);
     let native = Native {
@@ -222,7 +222,7 @@ fn instances(
     session: &mut Session<'_>,
     verdict: &mut Verdict,
     path: &str,
-    object: Option<&InMemDicomObject>,
+    object: Option<&Dataset>,
     native: &Native,
     frames: Option<u64>,
 ) {
@@ -314,14 +314,14 @@ pub(super) fn file_meta_syntax(bytes: &[u8]) -> Option<String> {
     if bytes.get(128..132) != Some(b"DICM".as_slice()) {
         return None;
     }
-    let object = dicom_object::OpenFileOptions::new()
+    let object = wsi_dicom_core::OpenFileOptions::new()
         .read_until(tags::PIXEL_DATA)
-        .from_reader(bytes)
+        .from_bytes(bytes)
         .ok()?;
     Some(
         object
             .meta()
-            .transfer_syntax
+            .transfer_syntax_uid
             .trim_end_matches('\0')
             .to_string(),
     )

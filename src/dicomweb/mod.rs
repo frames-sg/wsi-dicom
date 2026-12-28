@@ -34,9 +34,9 @@ pub(crate) mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
 use serde::{Deserialize, Serialize};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
 
 use audit::{Audit, Resource};
 pub(crate) use client::Client;
@@ -298,13 +298,13 @@ struct Target {
     missing_retrieve_url: Vec<String>,
     /// The Search results of the Study, Series and Instance targeted, for
     /// the matching checks that query by their values.
-    study_result: Option<InMemDicomObject>,
-    series_result: Option<InMemDicomObject>,
-    instance_result: Option<InMemDicomObject>,
+    study_result: Option<Dataset>,
+    series_result: Option<Dataset>,
+    instance_result: Option<Dataset>,
 }
 
 impl Target {
-    fn note_retrieve_url(&mut self, level: &str, result: &InMemDicomObject) {
+    fn note_retrieve_url(&mut self, level: &str, result: &Dataset) {
         self.searched = true;
         let missing = result.get(tags::RETRIEVE_URL).is_none();
         if missing && !self.missing_retrieve_url.iter().any(|known| known == level) {

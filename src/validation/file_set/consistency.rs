@@ -7,12 +7,11 @@
 //! OBJECT DOC record included (Tables F.5-25 and F.5-26).
 
 use std::collections::BTreeSet;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Tag;
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::content::{check_content_sequence, has_content_key};
 use super::file_id::{self, Unresolved};
@@ -54,9 +53,9 @@ pub(super) struct Root<'a> {
 pub(super) struct Context<'a> {
     pub(super) root: Root<'a>,
     pub(super) options: &'a ValidationOptions,
-    /// The records as dicom-object reads them, aligned with the raw ones,
+    /// The parsed records, aligned with the raw ones,
     /// or why they could not be read.
-    pub(super) parsed: Result<&'a [InMemDicomObject], &'a str>,
+    pub(super) parsed: Result<&'a [Dataset], &'a str>,
 }
 
 /// Checks every record's Referenced File and the File-set Descriptor File;
@@ -167,11 +166,11 @@ fn resolve(
 }
 
 /// A record's referenced file, with the record (`lineage[0]`), its
-/// ancestors and the record as dicom-object reads it.
+/// ancestors and the parsed record.
 struct ReferencedFile<'a> {
     path: &'a Path,
     lineage: &'a [&'a Record],
-    parsed: Result<&'a InMemDicomObject, &'a str>,
+    parsed: Result<&'a Dataset, &'a str>,
 }
 
 impl ReferencedFile<'_> {
@@ -198,7 +197,7 @@ impl ReferencedFile<'_> {
         }
     }
 
-    fn open(&self, options: &ValidationOptions, family: &mut Family) -> Option<DefaultDicomObject> {
+    fn open(&self, options: &ValidationOptions, family: &mut Family) -> Option<DicomFile> {
         match open(self.path, options.max_input_bytes) {
             Ok(object) => Some(object),
             Err(reason) => {
@@ -218,12 +217,7 @@ impl ReferencedFile<'_> {
 /// PS3.3 F.3.2.2: the record's Referenced SOP Class, SOP Instance and
 /// Transfer Syntax UIDs in File agree with the File Meta Information and
 /// the Data Set of the file at `path`.
-fn check_reference_uids(
-    record: &Record,
-    path: &Path,
-    object: &DefaultDicomObject,
-    family: &mut Family,
-) {
+fn check_reference_uids(record: &Record, path: &Path, object: &DicomFile, family: &mut Family) {
     let meta = object.meta();
     let class = string_value(object, tags::SOP_CLASS_UID, 1);
     let instance = string_value(object, tags::SOP_INSTANCE_UID, 1);
@@ -335,7 +329,7 @@ pub(super) fn check_record_class(record: &Record, path: &Path, class: &str, fami
 }
 
 /// PS3.3 F.5: the record Keys of `lineage` agree with the file's values.
-fn check_keys(path: &Path, lineage: &[&Record], object: &DefaultDicomObject, family: &mut Family) {
+fn check_keys(path: &Path, lineage: &[&Record], object: &DicomFile, family: &mut Family) {
     for ancestor in lineage {
         for &(tag, name) in KEYS {
             let Some(value) = ancestor.get(tag) else {
@@ -407,7 +401,7 @@ fn trim_uid(value: &str) -> &str {
 
 /// Opens `path` as a DICOM File up to its Pixel Data, reading at most
 /// `max_input_bytes`.
-fn open(path: &Path, max_input_bytes: u64) -> Result<DefaultDicomObject, String> {
+fn open(path: &Path, max_input_bytes: u64) -> Result<DicomFile, String> {
     let file = std::fs::File::open(path).map_err(|err| format!("cannot be opened: {err}"))?;
     let length = file
         .metadata()
@@ -418,9 +412,9 @@ fn open(path: &Path, max_input_bytes: u64) -> Result<DefaultDicomObject, String>
             "has {length} bytes, exceeding max_input_bytes={max_input_bytes}"
         ));
     }
-    dicom_object::OpenFileOptions::new()
-        .read_preamble(dicom_object::file::ReadPreamble::Always)
+    wsi_dicom_core::OpenFileOptions::new()
+        .read_preamble(wsi_dicom_core::Preamble::Required)
         .read_until(tags::PIXEL_DATA)
-        .from_reader(file.take(max_input_bytes))
+        .from_limited_file(file, max_input_bytes)
         .map_err(|err| format!("cannot be read as a DICOM File: {err}"))
 }

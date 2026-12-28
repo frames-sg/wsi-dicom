@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use dicom_core::Tag;
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::Tag;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use crate::validation::iod::{
     code_identifier, integer_value, is_code, items, string_value, unpadded, validated_sop_class,
@@ -104,8 +104,8 @@ pub(super) struct Facts {
 }
 
 impl Facts {
-    pub(super) fn of(path: &Path, object: &DefaultDicomObject, gaps: super::Gaps) -> Self {
-        let root: &InMemDicomObject = object;
+    pub(super) fn of(path: &Path, object: &DicomFile, gaps: super::Gaps) -> Self {
+        let root: &Dataset = object;
         let kind = match validated_sop_class(object) {
             Some(crate::VL_WSI_SOP_CLASS_UID) => Kind::Wsi,
             Some(uids::MICROSCOPY_BULK_SIMPLE_ANNOTATIONS_STORAGE) => Kind::Annotation,
@@ -379,16 +379,17 @@ pub(super) fn differing_z_offsets(layers: &[&Facts]) -> Option<String> {
     (offsets.len() > 1).then(|| offsets.into_iter().collect::<Vec<_>>().join(", "))
 }
 
-pub(super) fn text(object: &InMemDicomObject, tag: Tag) -> Option<String> {
+pub(super) fn text(object: &Dataset, tag: Tag) -> Option<String> {
     string_value(object, tag, 1)
 }
 
 /// Value `index` (1-based) of a decimal or floating point Attribute.
-pub(super) fn number(object: &InMemDicomObject, tag: Tag, index: usize) -> Option<f64> {
+pub(super) fn number(object: &Dataset, tag: Tag, index: usize) -> Option<f64> {
     let element = object.get(tag)?;
     match element.value() {
-        dicom_core::DicomValue::Primitive(
-            value @ (dicom_core::PrimitiveValue::F32(_) | dicom_core::PrimitiveValue::F64(_)),
+        wsi_dicom_core::Value::Primitive(
+            value @ (wsi_dicom_core::PrimitiveValue::F32(_)
+            | wsi_dicom_core::PrimitiveValue::F64(_)),
         ) => value
             .to_multi_float64()
             .ok()?
@@ -399,12 +400,12 @@ pub(super) fn number(object: &InMemDicomObject, tag: Tag, index: usize) -> Optio
     .filter(|value: &f64| value.is_finite())
 }
 
-fn unsigned(object: &InMemDicomObject, tag: Tag) -> Option<u64> {
+fn unsigned(object: &Dataset, tag: Tag) -> Option<u64> {
     integer_value(object, tag).and_then(|value| u64::try_from(value).ok())
 }
 
 /// "(value, scheme, "meaning")" of a code Item, as encoded.
-pub(super) fn describe_code(item: &InMemDicomObject) -> String {
+pub(super) fn describe_code(item: &Dataset) -> String {
     let part = |tag| text(item, tag).unwrap_or_else(|| "?".into());
     format!(
         "({}, {}, \"{}\")",
@@ -414,7 +415,7 @@ pub(super) fn describe_code(item: &InMemDicomObject) -> String {
     )
 }
 
-fn shared_pixel_spacing(root: &InMemDicomObject) -> Option<(f64, f64)> {
+fn shared_pixel_spacing(root: &Dataset) -> Option<(f64, f64)> {
     let shared = items(root, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE).first()?;
     let measures = items(shared, tags::PIXEL_MEASURES_SEQUENCE).first()?;
     let row = number(measures, tags::PIXEL_SPACING, 1)?;
@@ -422,7 +423,7 @@ fn shared_pixel_spacing(root: &InMemDicomObject) -> Option<(f64, f64)> {
     (row > 0.0 && column > 0.0).then_some((row, column))
 }
 
-fn reference(item: &InMemDicomObject, series: Option<&str>) -> Option<Reference> {
+fn reference(item: &Dataset, series: Option<&str>) -> Option<Reference> {
     Some(Reference {
         series: series.map(str::to_string),
         instance: text(item, tags::REFERENCED_SOP_INSTANCE_UID)?,
@@ -433,7 +434,7 @@ fn reference(item: &InMemDicomObject, series: Option<&str>) -> Option<Reference>
 
 /// Referenced Image Sequence, and the Common Instance Reference Module's
 /// Referenced Series Sequence (PS3.3 C.12.2).
-fn annotation_references(root: &InMemDicomObject) -> Vec<Reference> {
+fn annotation_references(root: &Dataset) -> Vec<Reference> {
     let mut found: Vec<Reference> = items(root, tags::REFERENCED_IMAGE_SEQUENCE)
         .iter()
         .filter_map(|item| reference(item, None))
@@ -450,7 +451,7 @@ fn annotation_references(root: &InMemDicomObject) -> Vec<Reference> {
 }
 
 /// Current Requested Procedure Evidence Sequence (PS3.3 C.17.2).
-fn evidence_references(root: &InMemDicomObject) -> Vec<Reference> {
+fn evidence_references(root: &Dataset) -> Vec<Reference> {
     let mut found = Vec::new();
     for study in items(root, tags::CURRENT_REQUESTED_PROCEDURE_EVIDENCE_SEQUENCE) {
         for series in items(study, tags::REFERENCED_SERIES_SEQUENCE) {
@@ -467,10 +468,10 @@ fn evidence_references(root: &InMemDicomObject) -> Vec<Reference> {
 
 /// The Referenced SOP Sequence Items of the IMAGE Content Items, to
 /// `MAX_NESTING` levels of the content tree, and whether it nests deeper.
-fn content_references(root: &InMemDicomObject) -> (Vec<Reference>, bool) {
+fn content_references(root: &Dataset) -> (Vec<Reference>, bool) {
     let mut found = Vec::new();
     let mut truncated = false;
-    let mut pending: Vec<(&InMemDicomObject, usize)> = vec![(root, 0)];
+    let mut pending: Vec<(&Dataset, usize)> = vec![(root, 0)];
     while let Some((node, depth)) = pending.pop() {
         if depth >= MAX_NESTING {
             truncated |= !items(node, tags::CONTENT_SEQUENCE).is_empty();

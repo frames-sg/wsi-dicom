@@ -1,8 +1,8 @@
 //! The Specimen Description Sequence as the profiles read it: each specimen,
 //! its preparation steps and their PS3.16 TID 8001 Content Items.
 
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
 
 use super::facts::{describe_code, text};
 use crate::validation::disclosure::shown;
@@ -34,7 +34,7 @@ pub(super) const USING_SUBSTANCE: (&str, &str) = ("SCT", "424361007");
 pub(super) struct Specimen<'a> {
     /// 1-based position in the Sequence.
     pub(super) number: usize,
-    pub(super) item: &'a InMemDicomObject,
+    pub(super) item: &'a Dataset,
     pub(super) identifier: Option<String>,
     /// Local Namespace Entity ID, else Universal Entity ID, of the Issuer of
     /// the Specimen Identifier Sequence.
@@ -52,13 +52,13 @@ pub(super) struct Step<'a> {
 /// One Item of the Specimen Preparation Step Content Item Sequence.
 pub(super) struct ContentItem<'a> {
     pub(super) value_type: Option<String>,
-    pub(super) concept: Option<&'a InMemDicomObject>,
-    pub(super) code: Option<&'a InMemDicomObject>,
+    pub(super) concept: Option<&'a Dataset>,
+    pub(super) code: Option<&'a Dataset>,
     pub(super) text: Option<String>,
     pub(super) datetime: Option<String>,
 }
 
-pub(super) fn specimens(root: &InMemDicomObject) -> Vec<Specimen<'_>> {
+pub(super) fn specimens(root: &Dataset) -> Vec<Specimen<'_>> {
     items(root, tags::SPECIMEN_DESCRIPTION_SEQUENCE)
         .iter()
         .enumerate()
@@ -88,7 +88,7 @@ pub(super) fn specimens(root: &InMemDicomObject) -> Vec<Specimen<'_>> {
 }
 
 impl<'a> ContentItem<'a> {
-    fn of(item: &'a InMemDicomObject) -> Self {
+    fn of(item: &'a Dataset) -> Self {
         Self {
             value_type: text(item, tags::VALUE_TYPE),
             concept: items(item, tags::CONCEPT_NAME_CODE_SEQUENCE).first(),
@@ -108,7 +108,7 @@ impl<'a> ContentItem<'a> {
     }
 
     /// The coded value of a CODE Content Item.
-    pub(super) fn coded(&self) -> Option<&'a InMemDicomObject> {
+    pub(super) fn coded(&self) -> Option<&'a Dataset> {
         self.code.filter(|_| self.value_type_is("CODE"))
     }
 }
@@ -119,7 +119,7 @@ impl Step<'_> {
     }
 
     /// The code of the step's Processing type.
-    fn processing(&self) -> Option<&InMemDicomObject> {
+    fn processing(&self) -> Option<&Dataset> {
         self.find(PROCESSING_TYPE).and_then(ContentItem::coded)
     }
 
@@ -130,7 +130,7 @@ impl Step<'_> {
     }
 
     /// The CODE Content Item `concept`, or what it is instead.
-    pub(super) fn coded(&self, concept: (&str, &str)) -> Result<&InMemDicomObject, String> {
+    pub(super) fn coded(&self, concept: (&str, &str)) -> Result<&Dataset, String> {
         let item = self
             .find(concept)
             .ok_or_else(|| format!("has no ({}, {}) Content Item", concept.1, concept.0))?;

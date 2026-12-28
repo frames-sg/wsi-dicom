@@ -1,9 +1,9 @@
 //! Broken variants of the conformant configurations: each breaks one
 //! requirement specific to its configuration and fails the check for it.
 
-use dicom_core::VR;
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::DefaultDicomObject;
+use wsi_dicom_core::DicomFile;
+use wsi_dicom_core::Vr;
+use wsi_dicom_core::{tags, uids};
 
 use super::super::{edit_items, first_item};
 use super::fixture::{self, code, item, sq, text, Concatenation, Flavor, OpticalPath};
@@ -21,7 +21,7 @@ fn variant(
     dir: &std::path::Path,
     name: &str,
     wsi: &Wsi,
-    edit: impl FnOnce(&mut DefaultDicomObject),
+    edit: impl FnOnce(&mut DicomFile),
 ) -> std::path::PathBuf {
     let study = Study::new(wsi.instance);
     let mut object = wsi.object(&study);
@@ -45,7 +45,7 @@ fn tiled_full_frames_cover_every_tile_plane_and_path() {
         ..Wsi::volume(70)
     };
     let short = variant(broken.path(), "short", &planes, |object| {
-        fixture::put(object, tags::NUMBER_OF_FRAMES, VR::IS, "7");
+        fixture::put(object, tags::NUMBER_OF_FRAMES, Vr::IS, "7");
     });
     assert_fails(
         &short,
@@ -134,7 +134,7 @@ fn three_d_planes_are_equally_spaced() {
                         if depth == 4.0 {
                             position.put(text(
                                 tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
-                                VR::DS,
+                                Vr::DS,
                                 "5",
                             ));
                         }
@@ -151,7 +151,7 @@ fn three_d_planes_are_equally_spaced() {
     let spacing = variant(broken.path(), "spacing", &volume, |object| {
         first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, |shared| {
             first_item(shared, tags::PIXEL_MEASURES_SEQUENCE, |measures| {
-                measures.put(text(tags::SPACING_BETWEEN_SLICES, VR::DS, "0.003"));
+                measures.put(text(tags::SPACING_BETWEEN_SLICES, Vr::DS, "0.003"));
             });
         });
     });
@@ -223,11 +223,11 @@ fn optical_paths_tiles_and_specimens_are_described_where_frames_refer_to_them() 
     );
 
     let specimen = |uid: String| {
-        move |object: &mut DefaultDicomObject| {
+        move |object: &mut DicomFile| {
             first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, |shared| {
                 shared.put(sq(
                     tags::SPECIMEN_REFERENCE_SEQUENCE,
-                    vec![item(vec![text(tags::SPECIMEN_UID, VR::UI, &uid)])],
+                    vec![item(vec![text(tags::SPECIMEN_UID, Vr::UI, &uid)])],
                 ));
             });
         }
@@ -266,8 +266,7 @@ fn lossy_history_follows_the_frames_coding() {
     };
     let path = variant(&dir.path, "jpeg-2000-reversible", &reversible, |object| {
         let meta = object.meta_mut();
-        meta.transfer_syntax = uids::JPEG2000.to_string();
-        meta.update_information_group_length();
+        meta.transfer_syntax_uid = uids::JPEG2000.to_string();
     });
     assert_conformant(&path);
 
@@ -277,7 +276,7 @@ fn lossy_history_follows_the_frames_coding() {
         ..Wsi::volume(81)
     };
     let reset = variant(broken.path(), "irreversible-00", &irreversible, |object| {
-        fixture::put(object, tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "00");
+        fixture::put(object, tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "00");
         assert!(object.remove_element(tags::LOSSY_IMAGE_COMPRESSION_RATIO));
         assert!(object.remove_element(tags::LOSSY_IMAGE_COMPRESSION_METHOD));
     });
@@ -297,7 +296,7 @@ fn lossy_history_follows_the_frames_coding() {
         fixture::put(
             object,
             tags::LOSSY_IMAGE_COMPRESSION_METHOD,
-            VR::CS,
+            Vr::CS,
             "ISO_10918_1",
         );
     });
@@ -316,7 +315,7 @@ fn lossy_history_follows_the_frames_coding() {
             fixture::put(
                 object,
                 tags::IMAGE_TYPE,
-                VR::CS,
+                Vr::CS,
                 "DERIVED\\PRIMARY\\VOLUME\\NONE",
             );
             first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, |shared| {
@@ -347,7 +346,7 @@ fn jpeg_2000_part_2_photometric_follows_the_part_1_transform_rule() {
         ..Wsi::volume(84)
     };
     let path = variant(broken.path(), "part-2-ict", &part_2, |object| {
-        fixture::put(object, tags::PHOTOMETRIC_INTERPRETATION, VR::CS, "YBR_ICT");
+        fixture::put(object, tags::PHOTOMETRIC_INTERPRETATION, Vr::CS, "YBR_ICT");
     });
     assert_fails(
         &path,
@@ -382,7 +381,7 @@ fn pyramid_levels_place_the_same_image_within_a_pixel() {
             |origin| {
                 origin.put(text(
                     tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
-                    VR::DS,
+                    Vr::DS,
                     shift,
                 ));
             },
@@ -510,10 +509,10 @@ fn dimension_index_values_are_ordinals_from_one() {
             tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
             |frames| {
                 first_item(&mut frames[0], tags::FRAME_CONTENT_SEQUENCE, |content| {
-                    content.put(dicom_core::DataElement::new(
+                    content.put(wsi_dicom_core::Element::new(
                         tags::DIMENSION_INDEX_VALUES,
-                        VR::UL,
-                        dicom_core::PrimitiveValue::U32([0u32, 1].into_iter().collect()),
+                        Vr::UL,
+                        wsi_dicom_core::PrimitiveValue::U32([0u32, 1].into_iter().collect()),
                     ));
                 });
             },
@@ -538,7 +537,7 @@ fn image_flavors_depth_of_field_and_color_follow_their_own_requirements() {
             broken.path(),
             &format!("{term}-without-label"),
             &Wsi::associated(instance, flavor),
-            |object| fixture::put(object, tags::SPECIMEN_LABEL_IN_IMAGE, VR::CS, "NO"),
+            |object| fixture::put(object, tags::SPECIMEN_LABEL_IN_IMAGE, Vr::CS, "NO"),
         );
         assert_fails(
             &path,
@@ -575,7 +574,7 @@ fn image_flavors_depth_of_field_and_color_follow_their_own_requirements() {
         broken.path(),
         "thumbnail-two-frames",
         &Wsi::associated(104, Flavor::Thumbnail),
-        |object| fixture::put(object, tags::NUMBER_OF_FRAMES, VR::IS, "2"),
+        |object| fixture::put(object, tags::NUMBER_OF_FRAMES, Vr::IS, "2"),
     );
     assert_fails(
         &two_frames,

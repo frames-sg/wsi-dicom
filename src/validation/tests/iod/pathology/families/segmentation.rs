@@ -7,11 +7,11 @@ const LIMIT: Option<usize> = Some(1 << 20);
 
 /// The fixture as a 2 x 2 FRACTIONAL Segmentation of `pixels`, Maximum
 /// Fractional Value 100.
-fn fractional(object: &mut InMemDicomObject, pixels: &[u8]) {
-    object.put(text(tags::SEGMENTATION_TYPE, VR::CS, "FRACTIONAL"));
+fn fractional(object: &mut Dataset, pixels: &[u8]) {
+    object.put(text(tags::SEGMENTATION_TYPE, Vr::CS, "FRACTIONAL"));
     object.put(text(
         tags::SEGMENTATION_FRACTIONAL_TYPE,
-        VR::CS,
+        Vr::CS,
         "PROBABILITY",
     ));
     object.put(us(tags::MAXIMUM_FRACTIONAL_VALUE, &[100]));
@@ -19,21 +19,21 @@ fn fractional(object: &mut InMemDicomObject, pixels: &[u8]) {
     object.put(ob(tags::PIXEL_DATA, pixels));
 }
 
-fn eight_bits(object: &mut InMemDicomObject) {
+fn eight_bits(object: &mut Dataset) {
     object.put(us(tags::BITS_ALLOCATED, &[8]));
     object.put(us(tags::BITS_STORED, &[8]));
     object.put(us(tags::HIGH_BIT, &[7]));
 }
 
-fn segment(number: u16) -> InMemDicomObject {
+fn segment(number: u16) -> Dataset {
     item(vec![
         sq(
             tags::SEGMENTED_PROPERTY_CATEGORY_CODE_SEQUENCE,
             vec![code("SCT", "91723000", "Anatomical structure")],
         ),
         us(tags::SEGMENT_NUMBER, &[number]),
-        text(tags::SEGMENT_LABEL, VR::LO, "tissue"),
-        text(tags::SEGMENT_ALGORITHM_TYPE, VR::CS, "MANUAL"),
+        text(tags::SEGMENT_LABEL, Vr::LO, "tissue"),
+        text(tags::SEGMENT_ALGORITHM_TYPE, Vr::CS, "MANUAL"),
         sq(
             tags::SEGMENTED_PROPERTY_TYPE_CODE_SEQUENCE,
             vec![code("SCT", "85756007", "Tissue")],
@@ -42,13 +42,13 @@ fn segment(number: u16) -> InMemDicomObject {
 }
 
 /// The fixture as a LABELMAP Segmentation of Segments 1 and 2.
-fn label_map(object: &mut InMemDicomObject, pixels: &[u8]) {
+fn label_map(object: &mut Dataset, pixels: &[u8]) {
     object.put(text(
         tags::SOP_CLASS_UID,
-        VR::UI,
+        Vr::UI,
         "1.2.840.10008.5.1.4.1.1.66.7",
     ));
-    object.put(text(tags::SEGMENTATION_TYPE, VR::CS, "LABELMAP"));
+    object.put(text(tags::SEGMENTATION_TYPE, Vr::CS, "LABELMAP"));
     eight_bits(object);
     object.put(sq(tags::SEGMENT_SEQUENCE, vec![segment(1), segment(2)]));
     first_item(
@@ -79,7 +79,7 @@ fn image_type_has_no_value_beyond_two() {
         SEGMENTATION,
         "no other Values shall be present",
         |object| {
-            object.put(text(tags::IMAGE_TYPE, VR::CS, "DERIVED\\PRIMARY\\VOLUME"));
+            object.put(text(tags::IMAGE_TYPE, Vr::CS, "DERIVED\\PRIMARY\\VOLUME"));
         },
     );
 }
@@ -138,7 +138,7 @@ fn conceptual_volume_constituents_are_numbered_in_sequence_order() {
 #[test]
 fn a_frame_references_one_existing_segment() {
     let referencing = |numbers: &'static [u16]| {
-        move |object: &mut InMemDicomObject| {
+        move |object: &mut Dataset| {
             first_item(
                 object,
                 tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
@@ -176,7 +176,7 @@ fn a_label_map_does_not_overlap_and_describes_every_value() {
         "shall be NO when Segmentation Type is LABELMAP",
         |object| {
             label_map(object, &[1, 2, 2, 1]);
-            object.put(text(tags::SEGMENTS_OVERLAP, VR::CS, "YES"));
+            object.put(text(tags::SEGMENTS_OVERLAP, Vr::CS, "YES"));
         },
     );
     assert_family_fails(
@@ -198,7 +198,7 @@ fn segments_are_located_in_the_frame_of_reference_or_derived_pixel_by_pixel() {
         |object| {
             object.put(text(
                 tags::FRAME_OF_REFERENCE_UID,
-                VR::UI,
+                Vr::UI,
                 "1.2.826.0.1.3680043.10.999.7.80",
             ));
         },
@@ -206,15 +206,15 @@ fn segments_are_located_in_the_frame_of_reference_or_derived_pixel_by_pixel() {
     assert_family_passes("segmentation", SEGMENTATION, |object| {
         object.put(text(
             tags::FRAME_OF_REFERENCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.7.80",
         ));
         first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, |shared| {
             shared.put(sq(
                 tags::PIXEL_MEASURES_SEQUENCE,
                 vec![item(vec![
-                    text(tags::SLICE_THICKNESS, VR::DS, "0.005"),
-                    text(tags::PIXEL_SPACING, VR::DS, "0.001\\0.001"),
+                    text(tags::SLICE_THICKNESS, Vr::DS, "0.005"),
+                    text(tags::PIXEL_SPACING, Vr::DS, "0.001\\0.001"),
                 ])],
             ));
         });
@@ -225,9 +225,9 @@ fn segments_are_located_in_the_frame_of_reference_or_derived_pixel_by_pixel() {
                 frame.put(sq(
                     tags::PLANE_POSITION_SLIDE_SEQUENCE,
                     vec![item(vec![
-                        text(tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, VR::DS, "10"),
-                        text(tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, VR::DS, "20"),
-                        text(tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, VR::DS, "0"),
+                        text(tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, Vr::DS, "10"),
+                        text(tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, Vr::DS, "20"),
+                        text(tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, Vr::DS, "0"),
                         sl(tags::COLUMN_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX, &[1]),
                         sl(tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX, &[1]),
                     ])],
@@ -260,10 +260,10 @@ fn binary_pixels_are_packed_eight_to_a_byte_across_frames() {
         },
     );
     // Three 3 x 3 Frames: 27 bits in 4 bytes, not 2 bytes per Frame.
-    let frames = |object: &mut InMemDicomObject, bytes: &[u8]| {
+    let frames = |object: &mut Dataset, bytes: &[u8]| {
         object.put(us(tags::ROWS, &[3]));
         object.put(us(tags::COLUMNS, &[3]));
-        object.put(text(tags::NUMBER_OF_FRAMES, VR::IS, "3"));
+        object.put(text(tags::NUMBER_OF_FRAMES, Vr::IS, "3"));
         let frame = object
             .get(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
             .and_then(|frames| frames.items())
@@ -391,11 +391,11 @@ fn values_a_validator_cannot_decode_are_reported_unexamined() {
 #[test]
 fn a_segmentation_palette_is_lookup_table_data_of_8_or_16_bits() {
     let palette = |segmented: bool, bits: u16| {
-        move |object: &mut InMemDicomObject| {
+        move |object: &mut Dataset| {
             label_map(object, &[1, 2, 2, 1]);
             object.put(text(
                 tags::PHOTOMETRIC_INTERPRETATION,
-                VR::CS,
+                Vr::CS,
                 "PALETTE COLOR",
             ));
             object.put(ob(
@@ -445,12 +445,12 @@ fn a_segmentation_palette_is_lookup_table_data_of_8_or_16_bits() {
 #[test]
 fn color_space_names_the_space_of_the_icc_profile() {
     let profile = |space: &'static str| {
-        move |object: &mut InMemDicomObject| {
+        move |object: &mut Dataset| {
             object.put(ob(
                 tags::ICC_PROFILE,
                 &crate::icc::synthetic_srgb_icc_profile().unwrap(),
             ));
-            object.put(text(tags::COLOR_SPACE, VR::CS, space));
+            object.put(text(tags::COLOR_SPACE, Vr::CS, space));
         }
     };
     assert_family_passes("segmentation", SEGMENTATION, profile("SRGB"));
@@ -470,7 +470,7 @@ fn a_patient_plane_has_orthonormal_direction_cosines() {
                 tags::PLANE_ORIENTATION_SEQUENCE,
                 vec![item(vec![text(
                     tags::IMAGE_ORIENTATION_PATIENT,
-                    VR::DS,
+                    Vr::DS,
                     "2\\0\\0\\0\\1\\0",
                 )])],
             ));
@@ -478,7 +478,7 @@ fn a_patient_plane_has_orthonormal_direction_cosines() {
                 tags::PLANE_POSITION_SEQUENCE,
                 vec![item(vec![text(
                     tags::IMAGE_POSITION_PATIENT,
-                    VR::DS,
+                    Vr::DS,
                     "0\\0\\0",
                 )])],
             ));

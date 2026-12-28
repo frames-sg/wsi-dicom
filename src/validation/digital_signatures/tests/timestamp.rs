@@ -9,9 +9,9 @@ use cms::signed_data::{
 };
 use der::asn1::{GeneralizedTime, ObjectIdentifier, OctetString, SetOfVec};
 use der::{Any, Decode, Encode, Sequence, Tag as DerTag};
-use dicom_core::VR;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Vr;
 use x509_cert::attr::Attribute;
 use x509_cert::ext::pkix::SubjectKeyIdentifier;
 use x509_cert::spki::AlgorithmIdentifierOwned;
@@ -177,7 +177,7 @@ fn token(request: &Token) -> Vec<u8> {
 }
 
 /// The test image signed, then timestamped by `stamp` from its Signature.
-fn timestamped(stamp: impl FnOnce(&[u8]) -> Vec<u8>) -> InMemDicomObject {
+fn timestamped(stamp: impl FnOnce(&[u8]) -> Vec<u8>) -> Dataset {
     let mut data_set = image();
     let tags = signable_tags(&data_set);
     sign(&mut data_set, JPEG_BASELINE, &tags);
@@ -188,7 +188,7 @@ fn timestamped(stamp: impl FnOnce(&[u8]) -> Vec<u8>) -> InMemDicomObject {
             .to_bytes()
             .unwrap()
             .into_owned();
-        item.put(text(tags::CERTIFIED_TIMESTAMP_TYPE, VR::CS, "CMS_TSP"));
+        item.put(text(tags::CERTIFIED_TIMESTAMP_TYPE, Vr::CS, "CMS_TSP"));
         item.put(binary(tags::CERTIFIED_TIMESTAMP, stamp(&signature)));
     });
     data_set
@@ -278,7 +278,7 @@ fn a_timestamp_the_rule_cannot_read_fails() {
 
     let mut data_set = timestamped(|signature| token(&Token::certifying(signature)));
     edit_first(&mut data_set, tags::DIGITAL_SIGNATURES_SEQUENCE, |item| {
-        item.put(text(tags::CERTIFIED_TIMESTAMP_TYPE, VR::CS, "PGP"));
+        item.put(text(tags::CERTIFIED_TIMESTAMP_TYPE, Vr::CS, "PGP"));
     });
     assert_violation(
         &file(data_set, JPEG_BASELINE),

@@ -7,30 +7,6 @@ version = "0.10"
 [imports.wsi-rs]
 url = "https://raw.githubusercontent.com/frames-sg/wsi-rs/1fcbd903bd14aa808e123d869af755d2b2516c3c/supply-chain/audits.toml"
 
-[policy.dicom-core]
-audit-as-crates-io = true
-notes = "frames-sg/dicom-rs fork (branch frames/core-0.9.1) of dicom-rs 0.9: upstream code plus the move from Chrono to Jiff. Exempted at the locked fork commit, as the crates.io release was."
-
-[policy.dicom-dictionary-std]
-audit-as-crates-io = true
-notes = "frames-sg/dicom-rs fork (branch frames/core-0.9.1) of dicom-rs 0.9: upstream code plus the move from Chrono to Jiff. Exempted at the locked fork commit, as the crates.io release was."
-
-[policy.dicom-encoding]
-audit-as-crates-io = true
-notes = "frames-sg/dicom-rs fork (branch frames/core-0.9.1) of dicom-rs 0.9: upstream code plus the move from Chrono to Jiff. Exempted at the locked fork commit, as the crates.io release was."
-
-[policy.dicom-object]
-audit-as-crates-io = true
-notes = "frames-sg/dicom-rs fork (branch frames/core-0.9.1) of dicom-rs 0.9: upstream code plus the move from Chrono to Jiff. Exempted at the locked fork commit, as the crates.io release was."
-
-[policy.dicom-parser]
-audit-as-crates-io = true
-notes = "frames-sg/dicom-rs fork (branch frames/core-0.9.1) of dicom-rs 0.9: upstream code plus the move from Chrono to Jiff. Exempted at the locked fork commit, as the crates.io release was."
-
-[policy.dicom-transfer-syntax-registry]
-audit-as-crates-io = true
-notes = "frames-sg/dicom-rs fork (branch frames/core-0.9.1) of dicom-rs 0.9: upstream code plus the move from Chrono to Jiff. Exempted at the locked fork commit, as the crates.io release was."
-
 [policy.wsi-dicom]
 audit-as-crates-io = true
 
@@ -310,10 +286,6 @@ criteria = "safe-to-deploy"
 version = "0.3.2"
 criteria = "safe-to-deploy"
 
-[[exemptions.chrono]]
-version = "0.4.45"
-criteria = "safe-to-deploy"
-
 [[exemptions.ciborium]]
 version = "0.2.2"
 criteria = "safe-to-run"
@@ -440,30 +412,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.der_derive]]
 version = "0.7.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.dicom-core]]
-version = "0.9.1@git:493fe0a85bec4d69cce7dd910fd156db17b4809f"
-criteria = "safe-to-deploy"
-
-[[exemptions.dicom-dictionary-std]]
-version = "0.9.0@git:493fe0a85bec4d69cce7dd910fd156db17b4809f"
-criteria = "safe-to-deploy"
-
-[[exemptions.dicom-encoding]]
-version = "0.9.1@git:493fe0a85bec4d69cce7dd910fd156db17b4809f"
-criteria = "safe-to-deploy"
-
-[[exemptions.dicom-object]]
-version = "0.9.1@git:493fe0a85bec4d69cce7dd910fd156db17b4809f"
-criteria = "safe-to-deploy"
-
-[[exemptions.dicom-parser]]
-version = "0.9.1@git:493fe0a85bec4d69cce7dd910fd156db17b4809f"
-criteria = "safe-to-deploy"
-
-[[exemptions.dicom-transfer-syntax-registry]]
-version = "0.9.1@git:493fe0a85bec4d69cce7dd910fd156db17b4809f"
 criteria = "safe-to-deploy"
 
 [[exemptions.digest]]
@@ -957,7 +905,7 @@ version = "0.3.103"
 criteria = "safe-to-deploy"
 
 [[exemptions.jxr]]
-version = "0.6.0"
+version = "0.6.1"
 criteria = "safe-to-deploy"
 notes = "First-party release from frames-sg/jxr."
 
@@ -972,7 +920,7 @@ criteria = "safe-to-deploy"
 notes = "First-party release from frames-sg/jxr."
 
 [[exemptions.jxr-native]]
-version = "0.6.0"
+version = "0.6.1"
 criteria = "safe-to-deploy"
 notes = "First-party release from frames-sg/jxr."
 
@@ -2073,11 +2021,15 @@ version = "0.9.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.wsi-dicom-annotations]]
-version = "0.2.2"
+version = "0.3.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.wsi-dicom-core]]
+version = "0.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.wsi-rs]]
-version = "0.9.3"
+version = "0.9.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.x11-dl]]

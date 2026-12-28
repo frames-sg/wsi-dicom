@@ -11,8 +11,8 @@ use cms::content_info::{CmsVersion, ContentInfo};
 use cms::signed_data::{EncapsulatedContentInfo, SignedAttributes, SignerIdentifier, SignerInfo};
 use der::asn1::{Any, Int, ObjectIdentifier, OctetString};
 use der::{Decode, Encode, Header, Reader, Sequence, SliceReader, Tag, TagNumber};
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
 use x509_cert::ext::pkix::SubjectKeyIdentifier;
 use x509_cert::spki::AlgorithmIdentifierOwned;
 use x509_cert::Certificate;
@@ -69,7 +69,7 @@ pub(super) struct MessageImprint {
 
 /// Checks the Certified Timestamp of a Digital Signatures Sequence Item
 /// against the `signature` it certifies.
-pub(super) fn check(item: &InMemDicomObject, signature: &[u8]) -> Result<Timestamp, String> {
+pub(super) fn check(item: &Dataset, signature: &[u8]) -> Result<Timestamp, String> {
     let Some(value) = bytes(item, tags::CERTIFIED_TIMESTAMP).filter(|value| !value.is_empty())
     else {
         return Ok(Timestamp::Absent);

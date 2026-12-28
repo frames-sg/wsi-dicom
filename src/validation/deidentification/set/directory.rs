@@ -23,9 +23,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Tag;
 
 use super::super::actions::{candidates, check_record, RecordAt};
 use super::{Declaration, Facts};
@@ -46,7 +46,7 @@ pub(super) const RECORD_KEYS: [Tag; 4] = [
     tags::SERIES_INSTANCE_UID,
 ];
 
-pub(super) fn record_keys(object: &InMemDicomObject) -> Vec<Option<String>> {
+pub(super) fn record_keys(object: &Dataset) -> Vec<Option<String>> {
     RECORD_KEYS
         .iter()
         .map(|tag| string_value(object, *tag, 1))

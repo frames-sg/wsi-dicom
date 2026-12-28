@@ -6,18 +6,18 @@
 use super::*;
 use crate::validation::image_semantics::{run_family_set_checks, FamilyCorpus};
 
-fn object(name: &str, edit: impl FnOnce(&mut InMemDicomObject)) -> DefaultDicomObject {
+fn object(name: &str, edit: impl FnOnce(&mut Dataset)) -> DicomFile {
     in_syntax(name, EXPLICIT_VR_LITTLE_ENDIAN, edit)
 }
 
 /// A 2 x 2 VL WSI image `uid` as the set checks read it, after `edit`.
-fn image(uid: &str, edit: impl FnOnce(&mut InMemDicomObject)) -> DefaultDicomObject {
+fn image(uid: &str, edit: impl FnOnce(&mut Dataset)) -> DicomFile {
     let mut image = item(vec![
-        text(tags::SOP_CLASS_UID, VR::UI, crate::VL_WSI_SOP_CLASS_UID),
-        text(tags::SOP_INSTANCE_UID, VR::UI, uid),
+        text(tags::SOP_CLASS_UID, Vr::UI, crate::VL_WSI_SOP_CLASS_UID),
+        text(tags::SOP_INSTANCE_UID, Vr::UI, uid),
         text(
             tags::SERIES_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.7.89",
         ),
         us(tags::ROWS, &[2]),
@@ -25,7 +25,7 @@ fn image(uid: &str, edit: impl FnOnce(&mut InMemDicomObject)) -> DefaultDicomObj
     ]);
     edit(&mut image);
     image
-        .with_meta(FileMetaTableBuilder::new().transfer_syntax(EXPLICIT_VR_LITTLE_ENDIAN))
+        .with_meta(FileMetaBuilder::new().transfer_syntax(EXPLICIT_VR_LITTLE_ENDIAN))
         .expect("file meta")
 }
 
@@ -36,7 +36,7 @@ const ANNOTATED: &str = "1.2.826.0.1.3680043.10.999.7.31";
 const SLIDE_FRAME: &str = "1.2.826.0.1.3680043.10.999.7.5";
 
 /// The set checks of `objects`, each labelled with its index.
-fn set_checks(objects: &[DefaultDicomObject]) -> Vec<ValidationCheck> {
+fn set_checks(objects: &[DicomFile]) -> Vec<ValidationCheck> {
     let mut corpus = FamilyCorpus::default();
     for (index, object) in objects.iter().enumerate() {
         corpus.observe(Path::new(&format!("object-{index}.dcm")), object);
@@ -45,12 +45,7 @@ fn set_checks(objects: &[DefaultDicomObject]) -> Vec<ValidationCheck> {
 }
 
 #[track_caller]
-fn assert_set(
-    objects: &[DefaultDicomObject],
-    rule: &str,
-    status: ValidationStatus,
-    expected: &str,
-) {
+fn assert_set(objects: &[DicomFile], rule: &str, status: ValidationStatus, expected: &str) {
     let checks = set_checks(objects);
     let found: Vec<&ValidationCheck> = checks.iter().filter(|check| check.name == rule).collect();
     assert_eq!(found.len(), 1, "{rule}: {checks:?}");
@@ -89,12 +84,12 @@ fn a_segmentation_without_frame_of_reference_matches_its_image() {
         "the Segmentation's Rows x Columns 2 x 3 differ from the image's 2 x 2; it shall have the image's spatial sampling and extent (PS3.3 2026e A.51.1 and A.51.5.1)",
     );
     let fine = image(SOURCE, |image| {
-        image.put(text(tags::PIXEL_SPACING, VR::DS, "0.0005\\0.0005"));
+        image.put(text(tags::PIXEL_SPACING, Vr::DS, "0.0005\\0.0005"));
     });
     let coarse = object("segmentation", |object| {
         object.put(text(
             tags::FRAME_OF_REFERENCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.7.81",
         ));
         first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, |shared| {
@@ -102,7 +97,7 @@ fn a_segmentation_without_frame_of_reference_matches_its_image() {
                 tags::PIXEL_MEASURES_SEQUENCE,
                 vec![item(vec![text(
                     tags::PIXEL_SPACING,
-                    VR::DS,
+                    Vr::DS,
                     "0.001\\0.001",
                 )])],
             ));
@@ -120,13 +115,13 @@ fn a_segmentation_without_frame_of_reference_matches_its_image() {
 fn a_segmentation_shares_the_frame_of_reference_of_its_image() {
     let slide = || {
         image(SOURCE, |image| {
-            image.put(text(tags::FRAME_OF_REFERENCE_UID, VR::UI, SLIDE_FRAME));
+            image.put(text(tags::FRAME_OF_REFERENCE_UID, Vr::UI, SLIDE_FRAME));
         })
     };
     let segmentation = |frame_of_reference: Option<&'static str>| {
         object("segmentation", move |object| {
             if let Some(uid) = frame_of_reference {
-                object.put(text(tags::FRAME_OF_REFERENCE_UID, VR::UI, uid));
+                object.put(text(tags::FRAME_OF_REFERENCE_UID, Vr::UI, uid));
             }
         })
     };
@@ -152,25 +147,25 @@ fn a_segmentation_shares_the_frame_of_reference_of_its_image() {
 
 /// The image the annotation fixture references, rows along -Y and columns
 /// along -X of the slide, after `edit`.
-fn annotated(edit: impl FnOnce(&mut InMemDicomObject)) -> DefaultDicomObject {
+fn annotated(edit: impl FnOnce(&mut Dataset)) -> DicomFile {
     image(ANNOTATED, |image| {
         image.put(text(
             tags::IMAGE_ORIENTATION_SLIDE,
-            VR::DS,
+            Vr::DS,
             "0\\-1\\0\\-1\\0\\0",
         ));
         edit(image);
     })
 }
 
-fn polygon(points: &'static [f32]) -> impl FnOnce(&mut InMemDicomObject) {
+fn polygon(points: &'static [f32]) -> impl FnOnce(&mut Dataset) {
     move |object| {
         first_item(object, tags::ANNOTATION_GROUP_SEQUENCE, |group| {
-            group.put(text(tags::GRAPHIC_TYPE, VR::CS, "POLYGON"));
+            group.put(text(tags::GRAPHIC_TYPE, Vr::CS, "POLYGON"));
             group.put(of(tags::POINT_COORDINATES_DATA, points));
-            group.put(DataElement::new(
+            group.put(Element::new(
                 tags::LONG_PRIMITIVE_POINT_INDEX_LIST,
-                VR::OL,
+                Vr::OL,
                 PrimitiveValue::U32([1].into_iter().collect()),
             ));
         });
@@ -192,7 +187,7 @@ fn an_annotated_image_is_no_concatenation_instance() {
             annotated(|image| {
                 image.put(text(
                     tags::CONCATENATION_UID,
-                    VR::UI,
+                    Vr::UI,
                     "1.2.826.0.1.3680043.10.999.7.93",
                 ));
             }),
@@ -231,7 +226,7 @@ fn image_relative_outlines_wind_clockwise_viewed_from_the_slide_top() {
     let mirrored = annotated(|image| {
         image.put(text(
             tags::IMAGE_ORIENTATION_SLIDE,
-            VR::DS,
+            Vr::DS,
             "0\\1\\0\\-1\\0\\0",
         ));
     });
@@ -258,16 +253,16 @@ fn a_synchronized_parametric_map_series_shares_one_frame_of_reference() {
         object("parametric-map", move |object| {
             object.put(text(
                 tags::SYNCHRONIZATION_FRAME_OF_REFERENCE_UID,
-                VR::UI,
+                Vr::UI,
                 "1.2.840.10008.15.1.1",
             ));
-            object.put(text(tags::SOP_INSTANCE_UID, VR::UI, instance));
+            object.put(text(tags::SOP_INSTANCE_UID, Vr::UI, instance));
             object.put(text(
                 tags::SERIES_INSTANCE_UID,
-                VR::UI,
+                Vr::UI,
                 "1.2.826.0.1.3680043.10.999.7.94",
             ));
-            object.put(text(tags::FRAME_OF_REFERENCE_UID, VR::UI, frame));
+            object.put(text(tags::FRAME_OF_REFERENCE_UID, Vr::UI, frame));
         })
     };
     let first = synchronized(

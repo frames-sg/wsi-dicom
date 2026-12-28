@@ -5,8 +5,8 @@
 
 use std::collections::BTreeMap;
 
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
 
 use super::wsi_image::{integer, sequence, string, strings};
 use crate::validation::disclosure::shown;
@@ -57,7 +57,7 @@ impl Layout {
 /// Violations of the TILED_FULL layout; nothing to check for other
 /// organizations, or while the attributes it derives from are absent or not
 /// positive, which the IOD checks report.
-pub(super) fn validate_tiled_full(object: &InMemDicomObject, violations: &mut Vec<String>) {
+pub(super) fn validate_tiled_full(object: &Dataset, violations: &mut Vec<String>) {
     if string(object, tags::DIMENSION_ORGANIZATION_TYPE).as_deref() != Some("TILED_FULL") {
         return;
     }
@@ -81,7 +81,7 @@ pub(super) fn validate_tiled_full(object: &InMemDicomObject, violations: &mut Ve
     explicit_positions(object, &layout, (offset, frames), violations);
 }
 
-fn layout(object: &InMemDicomObject) -> Option<Layout> {
+fn layout(object: &Dataset) -> Option<Layout> {
     let positive = |tag| {
         integer(object, tag)
             .filter(|value| *value > 0)
@@ -112,7 +112,7 @@ fn layout(object: &InMemDicomObject) -> Option<Layout> {
 /// Number of Frames against the layout, for the whole image or this member
 /// of a Concatenation; the member's first Frame in the layout.
 fn frame_count(
-    object: &InMemDicomObject,
+    object: &Dataset,
     total: i128,
     frames: i128,
     layout: &Layout,
@@ -160,7 +160,7 @@ fn frame_count(
 /// of the layout this instance holds, and how many it holds; a Shared Item
 /// describes every Frame.
 fn explicit_positions(
-    object: &InMemDicomObject,
+    object: &Dataset,
     layout: &Layout,
     (offset, frames): (i128, i128),
     violations: &mut Vec<String>,

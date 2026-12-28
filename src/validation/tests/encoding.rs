@@ -88,18 +88,14 @@ fn timezone_offset_from_utc_is_encoded_as_signed_hours_and_minutes() {
         ("format", "0100", "it shall be encoded as \"&ZZXX\""),
     ] {
         let path = edited_wsi(tmp.path(), name, |object| {
-            object.put(DataElement::new(
-                tags::TIMEZONE_OFFSET_FROM_UTC,
-                VR::SH,
-                value,
-            ));
+            object.put(Element::new(tags::TIMEZONE_OFFSET_FROM_UTC, Vr::SH, value));
         });
         assert_encoding_failure(&path, expected);
     }
     let path = edited_wsi(tmp.path(), "utc", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::TIMEZONE_OFFSET_FROM_UTC,
-            VR::SH,
+            Vr::SH,
             "+0000",
         ));
     });
@@ -110,30 +106,30 @@ fn timezone_offset_from_utc_is_encoded_as_signed_hours_and_minutes() {
 fn signature_and_encryption_attributes_follow_their_encoding_rules() {
     let tmp = tempfile::tempdir().unwrap();
     let path = edited_wsi(tmp.path(), "signature", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::DIGITAL_SIGNATURES_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![item(vec![DataElement::new(
+            Vr::SQ,
+            Sequence::from(vec![item(vec![Element::new(
                 tags::DIGITAL_SIGNATURE_DATE_TIME,
-                VR::DT,
+                Vr::DT,
                 "20240101120000",
             )])]),
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::MAC_PARAMETERS_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![item(vec![DataElement::new(
+            Vr::SQ,
+            Sequence::from(vec![item(vec![Element::new(
                 tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID,
-                VR::UI,
+                Vr::UI,
                 "1.2.840.10008.1.2",
             )])]),
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::ENCRYPTED_ATTRIBUTES_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![item(vec![DataElement::new(
+            Vr::SQ,
+            Sequence::from(vec![item(vec![Element::new(
                 tags::ENCRYPTED_CONTENT_TRANSFER_SYNTAX_UID,
-                VR::UI,
+                Vr::UI,
                 "1.2.840.10008.1.2.2",
             )])]),
         ));
@@ -157,41 +153,41 @@ fn private_data_element_characteristics_encode_counts_and_lists() {
     let tmp = tempfile::tempdir().unwrap();
     let definition = |vr: &str, multiplicity: Vec<u32>, items: Vec<u32>| {
         let mut elements = vec![
-            DataElement::new(
+            Element::new(
                 tags::PRIVATE_DATA_ELEMENT_VALUE_MULTIPLICITY,
-                VR::UL,
-                PrimitiveValue::U32(multiplicity.into()),
+                Vr::UL,
+                PrimitiveValue::U32(multiplicity),
             ),
-            DataElement::new(tags::PRIVATE_DATA_ELEMENT_VALUE_REPRESENTATION, VR::CS, vr),
+            Element::new(tags::PRIVATE_DATA_ELEMENT_VALUE_REPRESENTATION, Vr::CS, vr),
         ];
         if !items.is_empty() {
-            elements.push(DataElement::new(
+            elements.push(Element::new(
                 tags::PRIVATE_DATA_ELEMENT_NUMBER_OF_ITEMS,
-                VR::UL,
-                PrimitiveValue::U32(items.into()),
+                Vr::UL,
+                PrimitiveValue::U32(items),
             ));
         }
         item(elements)
     };
     let path = edited_wsi(tmp.path(), "private-characteristics", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::PRIVATE_DATA_ELEMENT_CHARACTERISTICS_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![item(vec![
-                DataElement::new(
+            Vr::SQ,
+            Sequence::from(vec![item(vec![
+                Element::new(
                     tags::IDENTIFYING_PRIVATE_ELEMENTS,
-                    VR::US,
-                    PrimitiveValue::U16(vec![0x1002, 0x1001].into()),
+                    Vr::US,
+                    PrimitiveValue::U16(vec![0x1002, 0x1001]),
                 ),
-                DataElement::new(
+                Element::new(
                     tags::NONIDENTIFYING_PRIVATE_ELEMENTS,
-                    VR::US,
-                    PrimitiveValue::U16(vec![0x1003, 0x1003].into()),
+                    Vr::US,
+                    PrimitiveValue::U16(vec![0x1003, 0x1003]),
                 ),
-                DataElement::new(
+                Element::new(
                     tags::PRIVATE_DATA_ELEMENT_DEFINITION_SEQUENCE,
-                    VR::SQ,
-                    DataSetSequence::from(vec![
+                    Vr::SQ,
+                    Sequence::from(vec![
                         definition("LO", vec![2, 2], Vec::new()),
                         definition("SQ", vec![1, 0], vec![3, 3]),
                     ]),
@@ -209,13 +205,13 @@ fn private_data_element_characteristics_encode_counts_and_lists() {
         assert_encoding_failure(&path, expected);
     }
     let conformant = edited_wsi(tmp.path(), "private-characteristics-ok", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::PRIVATE_DATA_ELEMENT_CHARACTERISTICS_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![item(vec![DataElement::new(
+            Vr::SQ,
+            Sequence::from(vec![item(vec![Element::new(
                 tags::PRIVATE_DATA_ELEMENT_DEFINITION_SEQUENCE,
-                VR::SQ,
-                DataSetSequence::from(vec![
+                Vr::SQ,
+                Sequence::from(vec![
                     definition("LO", vec![1, 3], Vec::new()),
                     definition("SQ", vec![1], vec![1, 0]),
                 ]),
@@ -229,9 +225,9 @@ fn private_data_element_characteristics_encode_counts_and_lists() {
 fn privately_defined_items_do_not_use_the_dicom_root() {
     let tmp = tempfile::tempdir().unwrap();
     let path = edited_wsi(tmp.path(), "dicom-root", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::SERIES_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.840.10008.99.1",
         ));
     });
@@ -241,9 +237,9 @@ fn privately_defined_items_do_not_use_the_dicom_root() {
     );
     // A well-known Frame of Reference of PS3.6 Annex A is DICOM defined.
     let atlas = edited_wsi(tmp.path(), "atlas", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::FRAME_OF_REFERENCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.840.10008.1.4.1.1",
         ));
     });
@@ -254,21 +250,21 @@ fn privately_defined_items_do_not_use_the_dicom_root() {
 fn a_veterinary_patient_name_has_two_components() {
     let tmp = tempfile::tempdir().unwrap();
     let species = |code: &str| {
-        DataElement::new(
+        Element::new(
             tags::PATIENT_SPECIES_CODE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![item(vec![
-                DataElement::new(tags::CODE_VALUE, VR::SH, code),
-                DataElement::new(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "SCT"),
-                DataElement::new(tags::CODE_MEANING, VR::LO, "species"),
+            Vr::SQ,
+            Sequence::from(vec![item(vec![
+                Element::new(tags::CODE_VALUE, Vr::SH, code),
+                Element::new(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, "SCT"),
+                Element::new(tags::CODE_MEANING, Vr::LO, "species"),
             ])]),
         )
     };
     let dog = edited_wsi(tmp.path(), "dog", |object| {
         object.put(species("448771007"));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::PATIENT_NAME,
-            VR::PN,
+            Vr::PN,
             "Smith^Fluffy^Middle",
         ));
     });
@@ -278,7 +274,7 @@ fn a_veterinary_patient_name_has_two_components() {
     );
     let human = edited_wsi(tmp.path(), "human", |object| {
         object.put(species("337915000"));
-        object.put(DataElement::new(tags::PATIENT_NAME, VR::PN, "Doe^John^Q"));
+        object.put(Element::new(tags::PATIENT_NAME, Vr::PN, "Doe^John^Q"));
     });
     assert_eq!(encoding_check(&human).status, ValidationStatus::Passed);
 }
@@ -291,30 +287,26 @@ fn a_patient_of_a_species_coded_in_any_scheme_is_veterinary() {
     let tmp = tempfile::tempdir().unwrap();
     let species = |identifier: Tag, scheme: Option<&str>, code: &str| {
         let mut elements = vec![
-            DataElement::new(identifier, VR::SH, code),
-            DataElement::new(tags::CODE_MEANING, VR::LO, "species"),
+            Element::new(identifier, Vr::SH, code),
+            Element::new(tags::CODE_MEANING, Vr::LO, "species"),
         ];
         if let Some(scheme) = scheme {
-            elements.push(DataElement::new(
-                tags::CODING_SCHEME_DESIGNATOR,
-                VR::SH,
-                scheme,
-            ));
+            elements.push(Element::new(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, scheme));
         }
-        DataElement::new(
+        Element::new(
             tags::PATIENT_SPECIES_CODE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![item(elements)]),
+            Vr::SQ,
+            Sequence::from(vec![item(elements)]),
         )
     };
-    let named = |name: &str, species: Option<InMemElement>| {
+    let named = |name: &str, species: Option<Element>| {
         edited_wsi(tmp.path(), name, |object| {
             if let Some(species) = species {
                 object.put(species);
             }
-            object.put(DataElement::new(
+            object.put(Element::new(
                 tags::PATIENT_NAME,
-                VR::PN,
+                Vr::PN,
                 "Smith^Fluffy^Middle",
             ));
         })
@@ -355,31 +347,26 @@ fn a_patient_of_a_species_coded_in_any_scheme_is_veterinary() {
 fn lookup_table_descriptors_are_little_endian() {
     let tmp = tempfile::tempdir().unwrap();
     let path = edited_wsi(tmp.path(), "descriptor", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::ICON_IMAGE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![item(vec![
-                DataElement::new(
+            Vr::SQ,
+            Sequence::from(vec![item(vec![
+                Element::new(
                     tags::RED_PALETTE_COLOR_LOOKUP_TABLE_DESCRIPTOR,
-                    VR::US,
-                    PrimitiveValue::U16(vec![0x0001, 0, 0x1000].into()),
+                    Vr::US,
+                    PrimitiveValue::U16(vec![0x0001, 0, 0x1000]),
                 ),
-                DataElement::new(
+                Element::new(
                     tags::SEGMENTED_GREEN_PALETTE_COLOR_LOOKUP_TABLE_DATA,
-                    VR::OW,
+                    Vr::OW,
                     // A discrete segment of two entries, then a linear one,
                     // byte-swapped.
-                    PrimitiveValue::U16(
-                        [0, 2, 10, 20, 1, 4, 255]
-                            .map(u16::swap_bytes)
-                            .to_vec()
-                            .into(),
-                    ),
+                    PrimitiveValue::U16([0, 2, 10, 20, 1, 4, 255].map(u16::swap_bytes).to_vec()),
                 ),
-                DataElement::new(
+                Element::new(
                     tags::SEGMENTED_BLUE_PALETTE_COLOR_LOOKUP_TABLE_DATA,
-                    VR::OW,
-                    PrimitiveValue::U16(vec![0, 2, 10, 20, 1, 4, 255].into()),
+                    Vr::OW,
+                    PrimitiveValue::U16(vec![0, 2, 10, 20, 1, 4, 255]),
                 ),
             ])]),
         ));
@@ -408,25 +395,25 @@ fn named_check(path: &Path, rule: &str) -> ValidationCheck {
 #[test]
 fn waveform_and_extended_lookup_data_keep_their_value_representations() {
     let tmp = tempfile::tempdir().unwrap();
-    let binary = |tag, vr| DataElement::new(tag, vr, PrimitiveValue::U8(vec![0; 8].into()));
+    let binary = |tag, vr| Element::new(tag, vr, PrimitiveValue::U8(vec![0; 8]));
     let path = edited_wsi(tmp.path(), "waveform", |object| {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::WAVEFORM_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![item(vec![
-                DataElement::new(
+            Vr::SQ,
+            Sequence::from(vec![item(vec![
+                Element::new(
                     tags::WAVEFORM_BITS_ALLOCATED,
-                    VR::US,
+                    Vr::US,
                     PrimitiveValue::from(16u16),
                 ),
-                binary(tags::WAVEFORM_PADDING_VALUE, VR::OW),
-                binary(tags::WAVEFORM_DATA, VR::OB),
+                binary(tags::WAVEFORM_PADDING_VALUE, Vr::OW),
+                binary(tags::WAVEFORM_DATA, Vr::OB),
             ])]),
         ));
         // Standard Type 3 Attributes beyond the IOD (Standard Extended SOP
         // Class), in the wrong VR.
-        object.put(binary(tags::BLENDING_LOOKUP_TABLE_DATA, VR::OB));
-        object.put(binary(tags::TRACK_POINT_INDEX_LIST, VR::OW));
+        object.put(binary(tags::BLENDING_LOOKUP_TABLE_DATA, Vr::OB));
+        object.put(binary(tags::TRACK_POINT_INDEX_LIST, Vr::OW));
     });
     assert_encoding_failure(
         &path,
@@ -454,10 +441,10 @@ fn waveform_and_extended_lookup_data_keep_their_value_representations() {
 fn data_set_trailing_padding_is_accepted_at_any_level_and_its_value_ignored() {
     let tmp = tempfile::tempdir().unwrap();
     let padding = || {
-        DataElement::new(
+        Element::new(
             tags::DATA_SET_TRAILING_PADDING,
-            VR::OB,
-            PrimitiveValue::U8(vec![0xDE, 0xAD, 0xBE, 0xEF].into()),
+            Vr::OB,
+            PrimitiveValue::U8(vec![0xDE, 0xAD, 0xBE, 0xEF]),
         )
     };
     let path = edited_wsi(tmp.path(), "padding", |object| {

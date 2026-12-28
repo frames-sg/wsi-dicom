@@ -3,11 +3,11 @@ mod j2k_frames;
 use std::borrow::Cow;
 use std::path::PathBuf;
 
-use dicom_core::value::{PixelFragmentSequence, Value};
-use dicom_core::{Tag, VR};
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::Element;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile};
+use wsi_dicom_core::{PixelSequence, Value};
+use wsi_dicom_core::{Tag, Vr};
 
 use super::iod::{unpadded, EDITION};
 use super::transfer_syntaxes::{pixel_encoding, smpte_st2110, Fragments, PixelEncoding};
@@ -17,7 +17,7 @@ pub(super) const PIXEL_STRUCTURE_RULE: &str = "intrinsic-pixel-structure";
 
 pub(super) fn run_intrinsic_pixel_structure_check(
     file: &PathBuf,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     max_frame_bytes: usize,
 ) -> ValidationCheck {
     match check_pixel_structure(object, max_frame_bytes) {
@@ -31,20 +31,22 @@ pub(super) fn run_intrinsic_pixel_structure_check(
     }
 }
 
-/// The Pixel Data encoding PS3.5 requires of the declared Transfer Syntax:
-/// which pixel element is present, and the Native length or encapsulated
-/// Fragment structure. Framing that only the encoded bytes show (the
-/// encapsulated VR, Item Lengths and delimiters) is the encoding check's.
-fn check_pixel_structure(
-    object: &DefaultDicomObject,
-    max_frame_bytes: usize,
-) -> Result<(), String> {
-    let transfer_syntax = object.meta().transfer_syntax.trim_end_matches('\0');
+pub(super) fn check_file_syntax(transfer_syntax: &str) -> Result<(), String> {
     if let Some((name, sections)) = smpte_st2110(transfer_syntax) {
         return Err(format!(
             "Transfer Syntax {transfer_syntax} ({name}) describes a DICOM-RTV Flow, carried outside any file, and defines no encoding of a Data Set (PS3.5 {EDITION} {sections}); a file's Transfer Syntax UID identifies the Transfer Syntax that encodes its Data Set (PS3.10 {EDITION} 7.1 and 7.2), so no file uses it"
         ));
     }
+    Ok(())
+}
+
+/// The Pixel Data encoding PS3.5 requires of the declared Transfer Syntax:
+/// which pixel element is present, and the Native length or encapsulated
+/// Fragment structure. Framing that only the encoded bytes show (the
+/// encapsulated VR, Item Lengths and delimiters) is the encoding check's.
+fn check_pixel_structure(object: &DicomFile, max_frame_bytes: usize) -> Result<(), String> {
+    let transfer_syntax = object.meta().transfer_syntax().trim_end_matches('\0');
+    check_file_syntax(transfer_syntax)?;
     let encoding = pixel_encoding(transfer_syntax);
     let Some(pixel_data) = check_pixel_elements(object, transfer_syntax, encoding)? else {
         return Ok(());
@@ -77,10 +79,10 @@ fn check_pixel_structure(
 /// holds (PS3.5 8.2, A.4, A.6, A.11), and the Pixel Data element to check
 /// further, if any.
 fn check_pixel_elements<'a>(
-    object: &'a DefaultDicomObject,
+    object: &'a DicomFile,
     transfer_syntax: &str,
     encoding: PixelEncoding,
-) -> Result<Option<&'a InMemElement>, String> {
+) -> Result<Option<&'a Element>, String> {
     const URL: (Tag, &str) = (
         tags::PIXEL_DATA_PROVIDER_URL,
         "Pixel Data Provider URL (0028,7FE0)",
@@ -141,7 +143,7 @@ fn check_pixel_elements<'a>(
 
 /// PS3.5 A.6 and A.11 replace Pixel Data with a Pixel Data Provider URL,
 /// whose transport is HTTP or HTTPS (PS3.5 8.4.1).
-fn check_provider_url(object: &DefaultDicomObject, transfer_syntax: &str) -> Result<(), String> {
+fn check_provider_url(object: &DicomFile, transfer_syntax: &str) -> Result<(), String> {
     let url = object
         .element(tags::PIXEL_DATA_PROVIDER_URL)
         .map_err(|_| {
@@ -167,8 +169,8 @@ fn check_provider_url(object: &DefaultDicomObject, transfer_syntax: &str) -> Res
 /// PS3.5 A.4 and the Fragment rule of the syntax (A.4.x, 8.2.5-8.2.11),
 /// with the offset tables of PS3.3 C.7.6.3.1.8.
 fn check_encapsulated(
-    object: &DefaultDicomObject,
-    sequence: &PixelFragmentSequence<Vec<u8>>,
+    object: &DicomFile,
+    sequence: &PixelSequence,
     fragments: Fragments,
     frame_count: usize,
     max_frame_bytes: usize,
@@ -261,8 +263,8 @@ fn check_encapsulated(
 
 /// PS3.5 8.1.1 Native length and A.1/A.2 Value Representation.
 fn check_native(
-    object: &DefaultDicomObject,
-    pixel_data: &InMemElement,
+    object: &DicomFile,
+    pixel_data: &Element,
     transfer_syntax: &str,
     frame_count: usize,
 ) -> Result<(), String> {
@@ -290,13 +292,13 @@ fn check_native(
     // Implicit VR conveys no VR; there Pixel Data is OW (PS3.5 A.1).
     if transfer_syntax != uids::IMPLICIT_VR_LITTLE_ENDIAN {
         let vr = pixel_data.vr();
-        if frame.bits_allocated > 8 && vr != VR::OW {
+        if frame.bits_allocated > 8 && vr != Vr::OW {
             return Err(format!(
                 "Native Pixel Data (7FE0,0010) has VR {vr:?} with Bits Allocated {}; Bits Allocated greater than 8 requires OW (PS3.5 {EDITION} A.2)",
                 frame.bits_allocated
             ));
         }
-        if !matches!(vr, VR::OB | VR::OW) {
+        if !matches!(vr, Vr::OB | Vr::OW) {
             return Err(format!(
                 "Native Pixel Data (7FE0,0010) has VR {vr:?}; it shall be OB or OW (PS3.5 {EDITION} A.2)"
             ));
@@ -318,7 +320,7 @@ pub(in crate::validation) struct NativeFrame {
 }
 
 impl NativeFrame {
-    pub(in crate::validation) fn of(item: &InMemDicomObject) -> Result<Self, String> {
+    pub(in crate::validation) fn of(item: &Dataset) -> Result<Self, String> {
         let attribute = |tag, name: &str| {
             item.get(tag)
                 .and_then(|element| element.to_int::<u64>().ok())
@@ -393,9 +395,7 @@ pub(in crate::validation) fn is_padded_length(actual: u64, expected: u64) -> boo
 /// The Frames of the Pixel Data. Without the Multi-frame Module the image has
 /// one Frame; an IOD that requires Number of Frames is the presence check's to
 /// judge.
-pub(super) fn dicom_frame_count(
-    object: &dicom_object::DefaultDicomObject,
-) -> Result<usize, String> {
+pub(super) fn dicom_frame_count(object: &wsi_dicom_core::DicomFile) -> Result<usize, String> {
     let Some(element) = object.get(tags::NUMBER_OF_FRAMES) else {
         return Ok(1);
     };
@@ -473,8 +473,8 @@ fn item_end(bytes: &[u8], offset: usize) -> Option<usize> {
 }
 
 pub(super) fn optional_u64_values(
-    object: &dicom_object::DefaultDicomObject,
-    tag: dicom_core::Tag,
+    object: &wsi_dicom_core::DicomFile,
+    tag: wsi_dicom_core::Tag,
 ) -> Result<Option<Vec<u64>>, String> {
     let Ok(element) = object.element(tag) else {
         return Ok(None);
@@ -489,7 +489,7 @@ pub(super) fn optional_u64_values(
 #[cfg(test)]
 pub(super) fn assemble_encapsulated_frames(
     syntax: &str,
-    sequence: &PixelFragmentSequence<Vec<u8>>,
+    sequence: &PixelSequence,
     frame_count: usize,
     extended_offsets: Option<&[u64]>,
     extended_lengths: Option<&[u64]>,
@@ -552,7 +552,7 @@ impl<'a> EncapsulatedFrame<'a> {
 /// mapping is known to be valid, without copying Fragments.
 pub(super) fn visit_encapsulated_frames(
     syntax: &str,
-    sequence: &PixelFragmentSequence<Vec<u8>>,
+    sequence: &PixelSequence,
     frame_count: usize,
     extended_offsets: Option<&[u64]>,
     extended_lengths: Option<&[u64]>,
@@ -576,8 +576,8 @@ pub(super) fn visit_encapsulated_frames(
 /// Calls `visit` with every Frame of `sequence`, the encapsulated Pixel Data
 /// of `object`, which its Number of Frames and Extended Offset Table locate.
 pub(super) fn visit_object_frames(
-    object: &DefaultDicomObject,
-    sequence: &PixelFragmentSequence<Vec<u8>>,
+    object: &DicomFile,
+    sequence: &PixelSequence,
     max_frame_bytes: usize,
     visit: impl FnMut(EncapsulatedFrame<'_>),
 ) -> Result<(), String> {
@@ -597,7 +597,7 @@ pub(super) fn visit_object_frames(
 
 fn frame_offsets_and_lengths<'a>(
     syntax: &str,
-    sequence: &'a PixelFragmentSequence<Vec<u8>>,
+    sequence: &'a PixelSequence,
     frame_count: usize,
     extended_offsets: Option<&'a [u64]>,
     extended_lengths: Option<&'a [u64]>,
@@ -677,7 +677,7 @@ impl<'a> FrameSpans<'a> {
     /// `max_frame_bytes` each, or says why they do not map.
     fn of(
         syntax: &str,
-        sequence: &'a PixelFragmentSequence<Vec<u8>>,
+        sequence: &'a PixelSequence,
         frame_count: usize,
         extended_offsets: Option<&'a [u64]>,
         extended_lengths: Option<&'a [u64]>,

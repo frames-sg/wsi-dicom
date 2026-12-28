@@ -10,7 +10,7 @@ mod size;
 
 use std::collections::BTreeMap;
 
-use dicom_dictionary_std::uids;
+use wsi_dicom_core::uids;
 
 use super::{signature, without_trailing_padding, Declared, Frame, FrameReport, Reader};
 

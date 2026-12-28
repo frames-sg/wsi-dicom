@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use dicom_dictionary_std::tags;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::super::{ValidationCheck, ValidationStatus};
 pub(in crate::validation) use super::copies::Origin;
@@ -59,7 +59,7 @@ impl WsiConformanceCorpus {
     pub(in crate::validation) fn observe(
         &mut self,
         path: &Path,
-        object: &DefaultDicomObject,
+        object: &DicomFile,
         origin: Origin,
     ) {
         // A DICOMDIR names no SOP Instance of its own in its Data Set; the
@@ -351,7 +351,7 @@ struct PyramidFact {
     extent: Result<PyramidExtent, String>,
 }
 
-fn pyramid_fact(object: &DefaultDicomObject, path: &Path) -> Option<PyramidFact> {
+fn pyramid_fact(object: &DicomFile, path: &Path) -> Option<PyramidFact> {
     object.element(tags::PYRAMID_UID).ok()?;
     Some(PyramidFact {
         path: path.to_path_buf(),
@@ -360,10 +360,7 @@ fn pyramid_fact(object: &DefaultDicomObject, path: &Path) -> Option<PyramidFact>
     })
 }
 
-fn source_facts(
-    object: &DefaultDicomObject,
-    path: &Path,
-) -> Option<Result<Vec<SourceReference>, String>> {
+fn source_facts(object: &DicomFile, path: &Path) -> Option<Result<Vec<SourceReference>, String>> {
     let element = object.element(tags::SOURCE_IMAGE_SEQUENCE).ok()?;
     Some((|| {
         let Some(items) = element.items() else {
@@ -612,7 +609,7 @@ fn run_pyramid_geometry_set_check(corpus: &WsiConformanceCorpus) -> Option<Valid
     ))
 }
 
-fn pyramid_extent(object: &DefaultDicomObject, path: &Path) -> Result<PyramidExtent, String> {
+fn pyramid_extent(object: &DicomFile, path: &Path) -> Result<PyramidExtent, String> {
     let rows = required_positive_u64(
         object,
         tags::TOTAL_PIXEL_MATRIX_ROWS,
@@ -710,7 +707,7 @@ fn run_source_relationship_set_check(corpus: &WsiConformanceCorpus) -> Option<Va
     ))
 }
 
-fn source_reference(item: &InMemDicomObject) -> Result<SourceReference, String> {
+fn source_reference(item: &Dataset) -> Result<SourceReference, String> {
     let class_uid = required_string(
         item,
         tags::REFERENCED_SOP_CLASS_UID,

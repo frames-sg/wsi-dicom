@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use dicom_core::Tag;
+use wsi_dicom_core::Tag;
 
 use crate::validation::disclosure::shown;
 use crate::validation::iod::{element_label, Family};

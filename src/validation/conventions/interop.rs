@@ -4,9 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use dicom_core::value::Value;
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::facts::{text, Facts, Kind, SetIndex};
 use super::wg26::has_bytes;
@@ -260,11 +260,11 @@ const MISPLACED_SHOWN: usize = 5;
 /// dciodvfy's relative tolerance for the Imaged Volume.
 const DCIODVFY_IMAGED_VOLUME_RELATIVE: f64 = 0.001;
 
-pub(super) fn file_advisories(object: &DefaultDicomObject, facts: &Facts, out: &mut Out) {
+pub(super) fn file_advisories(object: &DicomFile, facts: &Facts, out: &mut Out) {
     if facts.kind != Kind::Wsi {
         return;
     }
-    let root: &InMemDicomObject = object;
+    let root: &Dataset = object;
     let file = Subject::File(&facts.path);
     unevaluated(facts, out);
     // The Transfer Syntax, when the source names it.
@@ -378,7 +378,7 @@ pub(super) fn set_advisories(index: &SetIndex<'_>, out: &mut Out) {
 
 /// A `distinct` value of `tag` as a message lists it: as it is, unless
 /// `disclosure` withholds it.
-fn listed(tag: dicom_core::Tag, value: &str) -> String {
+fn listed(tag: wsi_dicom_core::Tag, value: &str) -> String {
     if value != "absent" && withholds(tag) {
         shown(tag, value).to_string()
     } else {
@@ -421,7 +421,7 @@ fn unevaluated(facts: &Facts, out: &mut Out) {
 
 /// OpenSlide's file requirements; those of the Transfer Syntax only when
 /// `syntax` is known.
-fn openslide(root: &InMemDicomObject, facts: &Facts, syntax: Option<&str>, out: &mut Out) {
+fn openslide(root: &Dataset, facts: &Facts, syntax: Option<&str>, out: &mut Out) {
     let file = Subject::File(&facts.path);
     if let Some(syntax) = syntax.filter(|syntax| !OPENSLIDE_SYNTAXES.contains(syntax)) {
         out.advise(
@@ -477,7 +477,7 @@ fn openslide(root: &InMemDicomObject, facts: &Facts, syntax: Option<&str>, out: 
     }
 }
 
-fn sparse_tiles(root: &InMemDicomObject, facts: &Facts, out: &mut Out) {
+fn sparse_tiles(root: &Dataset, facts: &Facts, out: &mut Out) {
     let (Some((tile_rows, tile_columns)), Some((rows, columns))) = (facts.tile, facts.matrix)
     else {
         return;
@@ -524,7 +524,7 @@ fn sparse_tiles(root: &InMemDicomObject, facts: &Facts, out: &mut Out) {
 
 /// An estimate of the encoded bytes of a Data Set: Explicit VR element
 /// headers, padded Values, and Item headers, to `MAX_NESTING` levels.
-fn encoded_bytes(item: &InMemDicomObject, depth: usize) -> u64 {
+fn encoded_bytes(item: &Dataset, depth: usize) -> u64 {
     item.iter()
         .map(|element| {
             12 + match element.value() {
@@ -541,7 +541,7 @@ fn encoded_bytes(item: &InMemDicomObject, depth: usize) -> u64 {
         .sum()
 }
 
-fn metadata_size(root: &InMemDicomObject, facts: &Facts, out: &mut Out) {
+fn metadata_size(root: &Dataset, facts: &Facts, out: &mut Out) {
     for element in root.iter() {
         let Value::Sequence(sequence) = element.value() else {
             continue;
@@ -582,7 +582,7 @@ fn idc_index(facts: &Facts, out: &mut Out) {
     }
 }
 
-fn icc_first_path(root: &InMemDicomObject, facts: &Facts, out: &mut Out) {
+fn icc_first_path(root: &Dataset, facts: &Facts, out: &mut Out) {
     if facts.photometric.as_deref() == Some("MONOCHROME2") {
         return;
     }
@@ -597,7 +597,7 @@ fn icc_first_path(root: &InMemDicomObject, facts: &Facts, out: &mut Out) {
     }
 }
 
-fn offset_table(object: &DefaultDicomObject, facts: &Facts, out: &mut Out) {
+fn offset_table(object: &DicomFile, facts: &Facts, out: &mut Out) {
     let Some(element) = object.get(tags::PIXEL_DATA) else {
         return;
     };
@@ -614,7 +614,7 @@ fn offset_table(object: &DefaultDicomObject, facts: &Facts, out: &mut Out) {
     }
 }
 
-fn dciodvfy(root: &InMemDicomObject, facts: &Facts, out: &mut Out) {
+fn dciodvfy(root: &Dataset, facts: &Facts, out: &mut Out) {
     let file = Subject::File(&facts.path);
     if facts.shows_label() && facts.pyramid_uid.is_some() {
         out.advise(

@@ -5,7 +5,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use dicom_core::Tag;
+use wsi_dicom_core::Tag;
 
 use crate::validation::disclosure::shown;
 

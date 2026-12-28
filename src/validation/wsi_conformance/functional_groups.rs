@@ -1,12 +1,11 @@
 //! Functional-group requirements for the selected single-path TILED_FULL profile.
 
-use dicom_core::header::Header;
-use dicom_dictionary_std::tags;
-use dicom_object::DefaultDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::DicomFile;
 
 use super::fields::{required_string, sequence_items};
 
-pub(super) fn validate_functional_groups(object: &DefaultDicomObject) -> Result<(), String> {
+pub(super) fn validate_functional_groups(object: &DicomFile) -> Result<(), String> {
     let shared = sequence_items(
         object,
         tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE,

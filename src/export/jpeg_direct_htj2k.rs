@@ -656,9 +656,9 @@ mod tests {
         );
         assert_eq!(report.metrics.routes.jpeg_passthrough_frames, 2);
         assert_eq!(report.metrics.routes.jpeg_decode_fallback_frames, 0);
-        let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+        let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
         assert_eq!(
-            object.meta().transfer_syntax.trim_end_matches('\0'),
+            object.meta().transfer_syntax_uid.trim_end_matches('\0'),
             TransferSyntax::JpegBaseline8Bit.uid()
         );
     }

@@ -1,13 +1,13 @@
 use std::io::{self, Write};
 
+use wsi_dicom_core::tags;
 #[cfg(test)]
-use dicom_core::value::DataSetSequence;
-use dicom_core::Tag;
+use wsi_dicom_core::Dataset;
 #[cfg(test)]
-use dicom_core::{DataElement, PrimitiveValue, VR};
-use dicom_dictionary_std::tags;
+use wsi_dicom_core::Sequence;
+use wsi_dicom_core::Tag;
 #[cfg(test)]
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::{Element, PrimitiveValue, Vr};
 
 use super::encoding::{
     format_ds, write_item_delimiter, write_item_header, write_long_element_header,
@@ -466,7 +466,7 @@ pub(super) fn per_frame_items(
     frame_grid: FrameGrid,
     row_spacing_mm: f64,
     column_spacing_mm: f64,
-) -> Result<Vec<InMemDicomObject>, Error> {
+) -> Result<Vec<Dataset>, Error> {
     frame_grid.validate()?;
     let mut items = Vec::new();
     items
@@ -480,15 +480,15 @@ pub(super) fn per_frame_items(
         let (column_position, row_position) = location.slide_matrix_positions(frame_grid)?;
         let (x_offset, y_offset) =
             location.slide_coordinate_offsets(frame_grid, row_spacing_mm, column_spacing_mm);
-        let mut position = InMemDicomObject::new_empty();
-        position.put(DataElement::new(
+        let mut position = Dataset::new();
+        position.put(Element::new(
             tags::COLUMN_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX,
-            VR::SL,
+            Vr::SL,
             PrimitiveValue::from(column_position),
         ));
-        position.put(DataElement::new(
+        position.put(Element::new(
             tags::ROW_POSITION_IN_TOTAL_IMAGE_PIXEL_MATRIX,
-            VR::SL,
+            Vr::SL,
             PrimitiveValue::from(row_position),
         ));
         put_ds(
@@ -506,22 +506,22 @@ pub(super) fn per_frame_items(
             tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM,
             0.0,
         );
-        let mut frame_content = InMemDicomObject::new_empty();
-        frame_content.put(DataElement::new(
+        let mut frame_content = Dataset::new();
+        frame_content.put(Element::new(
             tags::DIMENSION_INDEX_VALUES,
-            VR::UL,
-            PrimitiveValue::U32(vec![row_index_value, column_index_value].into()),
+            Vr::UL,
+            PrimitiveValue::U32(vec![row_index_value, column_index_value]),
         ));
-        let mut item = InMemDicomObject::new_empty();
-        item.put(DataElement::<InMemDicomObject>::new(
+        let mut item = Dataset::new();
+        item.put(Element::new(
             tags::FRAME_CONTENT_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![frame_content]),
+            Vr::SQ,
+            Sequence::from(vec![frame_content]),
         ));
-        item.put(DataElement::<InMemDicomObject>::new(
+        item.put(Element::new(
             tags::PLANE_POSITION_SLIDE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![position]),
+            Vr::SQ,
+            Sequence::from(vec![position]),
         ));
         items.push(item);
     }

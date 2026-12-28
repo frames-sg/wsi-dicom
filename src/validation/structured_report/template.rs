@@ -18,8 +18,8 @@
 //! counted as undeterminable. Template parameters ("$Measurement") admit any
 //! Concept Name: the Value Sets INCLUDE rows bind them to are not applied.
 
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
 
 mod conditions;
 mod matcher;
@@ -45,7 +45,7 @@ const MAX_INCLUDE_DEPTH: usize = 8;
 const MAX_WORK: usize = 2_000_000;
 
 pub(super) fn check(
-    root: &InMemDicomObject,
+    root: &Dataset,
     tree: &Tree<'_>,
     constraints: &DocumentConstraints,
     findings: &mut Findings,
@@ -110,7 +110,7 @@ impl Declared {
 /// Identifier (0040,DB00) is a string of digits, without leading zeroes, and
 /// does not include the string \"TID\"."
 fn declaration(
-    object: &InMemDicomObject,
+    object: &Dataset,
     at: impl std::fmt::Display,
     findings: &mut Findings,
 ) -> Option<Declared> {
@@ -244,7 +244,7 @@ impl Report for Count {
 }
 
 /// A coded entry for messages: "(value, scheme, \"meaning\")".
-fn code_text(code: &InMemDicomObject) -> String {
+fn code_text(code: &Dataset) -> String {
     format!(
         "({}, {}, \"{}\")",
         code_identifier(code).unwrap_or_default(),
@@ -254,7 +254,7 @@ fn code_text(code: &InMemDicomObject) -> String {
 }
 
 /// A Content Item's Value Type and Concept Name for messages.
-fn describe(object: &InMemDicomObject, value_type: Option<&str>) -> String {
+fn describe(object: &Dataset, value_type: Option<&str>) -> String {
     let name = items(object, tags::CONCEPT_NAME_CODE_SEQUENCE)
         .first()
         .map_or("without a Concept Name".to_string(), code_text);
@@ -263,7 +263,7 @@ fn describe(object: &InMemDicomObject, value_type: Option<&str>) -> String {
 
 /// Whether `code` is the coded entry (`scheme`, `value`) (`is_code`), or
 /// has the identifier `value` where the Template names no scheme.
-fn code_is(code: &InMemDicomObject, scheme: Option<&str>, value: &str) -> bool {
+fn code_is(code: &Dataset, scheme: Option<&str>, value: &str) -> bool {
     match scheme {
         Some(scheme) => is_code(code, scheme, value),
         None => code_identifier(code).as_deref() == Some(value),

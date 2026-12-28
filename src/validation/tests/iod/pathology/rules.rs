@@ -3,8 +3,8 @@
 //! fixture passes every one of them, and breaking a representative statement
 //! of each rule fails it in each IOD family.
 
-use dicom_core::value::{PixelFragmentSequence, Value};
-use dicom_dictionary_std::uids;
+use wsi_dicom_core::uids;
+use wsi_dicom_core::{PixelSequence, Value};
 
 use super::*;
 use crate::validation::wsi_conformance::rule_iods;
@@ -51,41 +51,45 @@ fn iod_of(name: &str) -> &'static str {
 }
 
 /// Writes `object` as `name`.dcm in Transfer Syntax `syntax`.
-fn write_in(dir: &Path, name: &str, object: InMemDicomObject, syntax: &str) -> PathBuf {
+fn write_in(dir: &Path, name: &str, object: Dataset, syntax: &str) -> PathBuf {
     let path = dir.join(format!("{name}.dcm"));
-    object
-        .with_meta(FileMetaTableBuilder::new().transfer_syntax(syntax))
-        .expect("file meta")
-        .write_to_file(&path)
-        .expect("write fixture");
+    let file = object
+        .with_meta(FileMetaBuilder::new().transfer_syntax(syntax))
+        .expect("file meta");
+    let mut bytes = Vec::new();
+    wsi_dicom_core::write_meta(&mut bytes, file.meta()).expect("write file meta");
+    wsi_dicom_core::write_dataset_structural(
+        &mut bytes,
+        &file,
+        wsi_dicom_core::Encoding::ExplicitLittle,
+    )
+    .expect("write data set");
+    std::fs::write(&path, bytes).expect("write fixture");
     path
 }
 
 /// Fixture `name` edited by `edit`, without writing it.
-fn edited(name: &str, edit: impl FnOnce(&mut InMemDicomObject)) -> InMemDicomObject {
+fn edited(name: &str, edit: impl FnOnce(&mut Dataset)) -> Dataset {
     let mut object = fixture(name);
     edit(&mut object);
     object
 }
 
-fn put_text(object: &mut InMemDicomObject, tag: Tag, vr: VR, value: &str) {
+fn put_text(object: &mut Dataset, tag: Tag, vr: Vr, value: &str) {
     object.put(text(tag, vr, value));
 }
 
-fn put_us(object: &mut InMemDicomObject, tag: Tag, value: u16) {
+fn put_us(object: &mut Dataset, tag: Tag, value: u16) {
     object.put(us(tag, &[value]));
 }
 
 /// Replaces the pixel element with one encapsulated Fragment.
-fn encapsulate(object: &mut InMemDicomObject, fragment: Vec<u8>) {
+fn encapsulate(object: &mut Dataset, fragment: Vec<u8>) {
     object.remove_element(tags::FLOAT_PIXEL_DATA);
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::PIXEL_DATA,
-        VR::OB,
-        Value::PixelSequence(PixelFragmentSequence::new(
-            Vec::<u32>::new(),
-            vec![fragment],
-        )),
+        Vr::OB,
+        Value::PixelSequence(PixelSequence::new(Vec::<u32>::new(), vec![fragment])),
     ));
 }
 
@@ -109,7 +113,7 @@ fn rle_frame(segments: u32) -> Vec<u8> {
 }
 
 /// A Parametric Map of 16-bit integer Pixel Data instead of float.
-fn integer_parametric_map() -> InMemDicomObject {
+fn integer_parametric_map() -> Dataset {
     edited("parametric-map", |object| {
         object.remove_element(tags::FLOAT_PIXEL_DATA);
         put_us(object, tags::BITS_ALLOCATED, 16);
@@ -181,12 +185,7 @@ fn every_shared_rule_passes_every_valid_fixture_and_runs_where_the_catalog_says(
 }
 
 /// One edit of a fixture, the rule it breaks and the message expected.
-type Case = (
-    &'static str,
-    &'static str,
-    fn(&mut InMemDicomObject),
-    &'static str,
-);
+type Case = (&'static str, &'static str, fn(&mut Dataset), &'static str);
 
 #[test]
 fn breaking_a_shared_statement_fails_its_rule_in_each_iod_family() {
@@ -198,19 +197,19 @@ fn breaking_a_shared_statement_fails_its_rule_in_each_iod_family() {
             "Pixel Representation (0028,0103) is 2"),
         // PS3.3 Table C.7-5a, Table 10-3 and C.7-9.
         ("annotations", RELATIONS, |object| {
-            put_text(object, tags::OPERATORS_NAME, VR::PN, "One^A\\Two^B");
+            put_text(object, tags::OPERATORS_NAME, Vr::PN, "One^A\\Two^B");
             object.put(sq(tags::OPERATOR_IDENTIFICATION_SEQUENCE, vec![
                 item(vec![]), item(vec![]), item(vec![]),
             ]));
         }, "their number and order shall correspond"),
         ("segmentation", RELATIONS, |object| {
             object.put(sq(tags::REFERENCED_IMAGE_SEQUENCE, vec![item(vec![
-                text(tags::REFERENCED_FRAME_NUMBER, VR::IS, "0"),
+                text(tags::REFERENCED_FRAME_NUMBER, Vr::IS, "0"),
             ])]));
         }, "Referenced Frame Number (0008,1160) 0 is below 1"),
         ("parametric-map", RELATIONS, |object| {
-            put_text(object, tags::LATERALITY, VR::CS, "R");
-            put_text(object, tags::IMAGE_LATERALITY, VR::CS, "L");
+            put_text(object, tags::LATERALITY, Vr::CS, "R");
+            put_text(object, tags::IMAGE_LATERALITY, Vr::CS, "L");
         }, "Image Laterality (0020,0062) is L but Laterality (0020,0060) is R"),
         // PS3.3 C.7.5.1.1.2 and C.7.6.1.1.6.
         ("segmentation", PIXEL_ATTRIBUTES, |object| put_us(object, tags::PIXEL_PADDING_VALUE, 5),
@@ -243,30 +242,30 @@ fn breaking_a_shared_statement_fails_its_rule_in_each_iod_family() {
         }, "shall not name Frame Content Sequence or Dimension Index Values"),
         // PS3.3 C.7.6.1.1.5.1 and C.7.6.1.1.5.2.
         ("segmentation", LOSSY, |object| {
-            put_text(object, tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01");
-            put_text(object, tags::LOSSY_IMAGE_COMPRESSION_METHOD, VR::CS, "ISO_10918_1\\ISO_10918_1");
-            put_text(object, tags::LOSSY_IMAGE_COMPRESSION_RATIO, VR::DS, "10");
+            put_text(object, tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "01");
+            put_text(object, tags::LOSSY_IMAGE_COMPRESSION_METHOD, Vr::CS, "ISO_10918_1\\ISO_10918_1");
+            put_text(object, tags::LOSSY_IMAGE_COMPRESSION_RATIO, Vr::DS, "10");
         }, "lossy method and ratio histories have different value multiplicities"),
         ("parametric-map", LOSSY, |object| {
-            put_text(object, tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01");
-            put_text(object, tags::LOSSY_IMAGE_COMPRESSION_METHOD, VR::CS, "ISO_10918_1");
-            put_text(object, tags::LOSSY_IMAGE_COMPRESSION_RATIO, VR::DS, "0");
+            put_text(object, tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "01");
+            put_text(object, tags::LOSSY_IMAGE_COMPRESSION_METHOD, Vr::CS, "ISO_10918_1");
+            put_text(object, tags::LOSSY_IMAGE_COMPRESSION_RATIO, Vr::DS, "0");
         }, "must contain positive finite values"),
         // PS3.3 C.7.4.1.1.2, 10.7.1.3, C.7.6.16-2 and C.7.6.1.1.5.
         ("annotations", WSI_IMAGE, |object| {
-            put_text(object, tags::POSITION_REFERENCE_INDICATOR, VR::LO, "XY");
+            put_text(object, tags::POSITION_REFERENCE_INDICATOR, Vr::LO, "XY");
         }, "a slide-related Frame of Reference is identified by SLIDE_CORNER"),
         ("segmentation", WSI_IMAGE, |object| {
             first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, |shared| {
                 shared.put(sq(tags::PIXEL_MEASURES_SEQUENCE, vec![item(vec![
-                    text(tags::SPACING_BETWEEN_SLICES, VR::DS, "-1"),
+                    text(tags::SPACING_BETWEEN_SLICES, Vr::DS, "-1"),
                 ])]));
             });
         }, "Spacing Between Slices (0018,0088) is -1; it shall not be negative"),
         ("segmentation", WSI_IMAGE, |object| {
             first_item(object, tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE, |shared| {
                 shared.put(sq(tags::PIXEL_MEASURES_SEQUENCE, vec![item(vec![
-                    text(tags::PIXEL_SPACING, VR::DS, "0\\0.5"),
+                    text(tags::PIXEL_SPACING, Vr::DS, "0\\0.5"),
                 ])]));
             });
         }, "Pixel Spacing (0028,0030) Value 1 is 0; pixel spacing shall be positive"),
@@ -276,11 +275,11 @@ fn breaking_a_shared_statement_fails_its_rule_in_each_iod_family() {
         ("parametric-map", WSI_IMAGE, |object| {
             let own = object.element(tags::SOP_INSTANCE_UID).unwrap().to_str().unwrap().to_string();
             object.put(sq(tags::SOURCE_IMAGE_SEQUENCE, vec![item(vec![
-                text(tags::REFERENCED_SOP_INSTANCE_UID, VR::UI, &own),
+                text(tags::REFERENCED_SOP_INSTANCE_UID, Vr::UI, &own),
             ])]));
         }, "names this SOP Instance as its own source"),
         ("annotations", WSI_IMAGE, |object| {
-            put_text(object, tags::POSITION_REFERENCE_INDICATOR, VR::LO, "PATIENT");
+            put_text(object, tags::POSITION_REFERENCE_INDICATOR, Vr::LO, "PATIENT");
         }, "is \"PATIENT\"; a slide-related Frame of Reference"),
     ];
     let tmp = tempfile::tempdir().unwrap();
@@ -417,7 +416,7 @@ fn a_segmentation_or_parametric_map_in_a_video_syntax_is_an_advisory() {
     // A FRACTIONAL Segmentation of 8-bit samples holds the attributes MPEG2
     // MP@ML fixes for single component data, so only the advisory remains.
     let mut segmentation = edited("segmentation", |object| {
-        put_text(object, tags::SEGMENTATION_TYPE, VR::CS, "FRACTIONAL");
+        put_text(object, tags::SEGMENTATION_TYPE, Vr::CS, "FRACTIONAL");
         put_us(object, tags::BITS_ALLOCATED, 8);
         put_us(object, tags::BITS_STORED, 8);
         put_us(object, tags::HIGH_BIT, 7);
@@ -472,13 +471,13 @@ fn a_segmentation_or_parametric_map_in_a_video_syntax_is_an_advisory() {
 
 /// Writes fixture `name` twice into `dir` as two objects of one set, the
 /// second with a new SOP Instance UID and `edit` applied.
-fn pair(dir: &Path, name: &str, edit: impl FnOnce(&mut InMemDicomObject)) {
+fn pair(dir: &Path, name: &str, edit: impl FnOnce(&mut Dataset)) {
     write(dir, &format!("{name}-1"), fixture(name), |_| {});
     let mut second = fixture(name);
     put_text(
         &mut second,
         tags::SOP_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         "1.2.826.0.1.3680043.10.999.77.9",
     );
     edit(&mut second);
@@ -511,7 +510,7 @@ fn assert_set_fails(dir: &Path, rule: &str, expected: &str) {
 
 /// A fixture, the edit of its second copy, and the series-set failure the
 /// pair causes.
-type SeriesCase = (&'static str, fn(&mut InMemDicomObject), &'static str);
+type SeriesCase = (&'static str, fn(&mut Dataset), &'static str);
 
 #[test]
 fn the_series_relations_hold_in_each_iod_family() {
@@ -523,10 +522,10 @@ fn the_series_relations_hold_in_each_iod_family() {
                 put_text(
                     object,
                     tags::FRAME_OF_REFERENCE_UID,
-                    VR::UI,
+                    Vr::UI,
                     "1.2.826.0.1.3680043.10.999.77.5",
                 );
-                put_text(object, tags::INSTANCE_NUMBER, VR::IS, "2");
+                put_text(object, tags::INSTANCE_NUMBER, Vr::IS, "2");
             },
             "each Series has a single one",
         ),
@@ -539,8 +538,8 @@ fn the_series_relations_hold_in_each_iod_family() {
                     .to_str()
                     .unwrap()
                     .to_string();
-                put_text(object, tags::SOP_INSTANCE_UID, VR::UI, &series);
-                put_text(object, tags::INSTANCE_NUMBER, VR::IS, "2");
+                put_text(object, tags::SOP_INSTANCE_UID, Vr::UI, &series);
+                put_text(object, tags::INSTANCE_NUMBER, Vr::IS, "2");
             },
             "UIDs identify one entity",
         ),
@@ -550,17 +549,17 @@ fn the_series_relations_hold_in_each_iod_family() {
                 put_text(
                     object,
                     tags::STUDY_INSTANCE_UID,
-                    VR::UI,
+                    Vr::UI,
                     "1.2.826.0.1.3680043.10.999.77.1",
                 );
-                put_text(object, tags::INSTANCE_NUMBER, VR::IS, "2");
+                put_text(object, tags::INSTANCE_NUMBER, Vr::IS, "2");
             },
             "belongs to Studies",
         ),
         (
             "parametric-map",
             |object| {
-                put_text(object, tags::INSTANCE_NUMBER, VR::IS, "1");
+                put_text(object, tags::INSTANCE_NUMBER, Vr::IS, "1");
             },
             "Instance Number 1 is used by",
         ),
@@ -580,10 +579,10 @@ fn a_specimen_uid_names_one_specimen_in_each_iod_family() {
         sq(
             tags::SPECIMEN_DESCRIPTION_SEQUENCE,
             vec![item(vec![
-                text(tags::SPECIMEN_IDENTIFIER, VR::LO, identifier),
+                text(tags::SPECIMEN_IDENTIFIER, Vr::LO, identifier),
                 text(
                     tags::SPECIMEN_UID,
-                    VR::UI,
+                    Vr::UI,
                     "1.2.826.0.1.3680043.10.999.77.2",
                 ),
                 sq(tags::ISSUER_OF_THE_SPECIMEN_IDENTIFIER_SEQUENCE, vec![]),
@@ -601,10 +600,10 @@ fn a_specimen_uid_names_one_specimen_in_each_iod_family() {
         put_text(
             &mut second,
             tags::SOP_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.77.9",
         );
-        put_text(&mut second, tags::INSTANCE_NUMBER, VR::IS, "2");
+        put_text(&mut second, tags::INSTANCE_NUMBER, Vr::IS, "2");
         second.put(specimen("SPECIMEN-B"));
         write(&dir, "second", second, |_| {});
         assert_set_fails(
@@ -622,21 +621,21 @@ fn derived_from_lossy_source(dir: &Path, name: &str) {
     put_text(
         &mut source,
         tags::SOP_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         "1.2.826.0.1.3680043.10.999.77.7",
     );
-    put_text(&mut source, tags::INSTANCE_NUMBER, VR::IS, "7");
-    put_text(&mut source, tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01");
+    put_text(&mut source, tags::INSTANCE_NUMBER, Vr::IS, "7");
+    put_text(&mut source, tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "01");
     put_text(
         &mut source,
         tags::LOSSY_IMAGE_COMPRESSION_METHOD,
-        VR::CS,
+        Vr::CS,
         "ISO_10918_1",
     );
     put_text(
         &mut source,
         tags::LOSSY_IMAGE_COMPRESSION_RATIO,
-        VR::DS,
+        Vr::DS,
         "10",
     );
     write(dir, "source", source, |_| {});
@@ -646,12 +645,12 @@ fn derived_from_lossy_source(dir: &Path, name: &str) {
         vec![item(vec![
             text(
                 tags::REFERENCED_SOP_CLASS_UID,
-                VR::UI,
+                Vr::UI,
                 "1.2.840.10008.5.1.4.1.1.30",
             ),
             text(
                 tags::REFERENCED_SOP_INSTANCE_UID,
-                VR::UI,
+                Vr::UI,
                 "1.2.826.0.1.3680043.10.999.77.7",
             ),
         ])],
@@ -680,7 +679,7 @@ fn a_segmentation_or_parametric_map_of_a_lossy_source_is_lossy() {
 #[test]
 fn files_of_one_sop_instance_are_copies_or_conflicts() {
     let tmp = tempfile::tempdir().unwrap();
-    let case = |name: &str, edit: fn(&mut InMemDicomObject)| {
+    let case = |name: &str, edit: fn(&mut Dataset)| {
         let dir = tmp.path().join(name);
         std::fs::create_dir(&dir).unwrap();
         write(&dir, "first", fixture("segmentation"), |_| {});
@@ -704,7 +703,7 @@ fn files_of_one_sop_instance_are_copies_or_conflicts() {
         put_text(
             object,
             tags::SOP_CLASS_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.840.10008.5.1.4.1.1.66.7",
         );
     });
@@ -733,7 +732,7 @@ fn files_of_one_sop_instance_are_copies_or_conflicts() {
     );
 
     let coerced = case("coerced", |object| {
-        put_text(object, tags::PATIENT_ID, VR::LO, "P2");
+        put_text(object, tags::PATIENT_ID, Vr::LO, "P2");
     });
     assert_eq!(
         coerced.status,

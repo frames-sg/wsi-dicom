@@ -6,8 +6,8 @@
 //! A motion syntax fixes the Pixel Data attributes it encodes (PS3.5 8.2.5 to
 //! 8.2.11).
 
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::DefaultDicomObject;
+use wsi_dicom_core::DicomFile;
+use wsi_dicom_core::{tags, uids};
 
 use super::fields::{optional_string, optional_u64};
 use crate::validation::iod::EDITION;
@@ -305,7 +305,7 @@ fn motion(uid: &str) -> Option<Motion> {
 /// The frame rates an object declares, in frames per second: its Cine Rate
 /// (0018,0040), and those its Frame Time (0018,1063) or Frame Time Vector
 /// (0018,1065) give, in ms.
-fn frame_rates(object: &DefaultDicomObject) -> Vec<f64> {
+fn frame_rates(object: &DicomFile) -> Vec<f64> {
     let numbers = |tag| {
         object
             .get(tag)
@@ -457,7 +457,7 @@ pub(super) fn is_motion_syntax(uid: &str) -> bool {
 }
 
 pub(super) fn motion_departures(
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     uid: &str,
 ) -> Option<(&'static str, Vec<String>)> {
     let motion = motion(uid)?;
@@ -541,7 +541,7 @@ pub(super) fn motion_departures(
 /// PS3.3 C.8.12.4.1.5 excludes YBR_PARTIAL_420, not every motion syntax:
 /// single-component MPEG2 uses MONOCHROME2 (PS3.5 Table 8.2.5-1). Its fixed
 /// attributes must still conform to the syntax's own PS3.5 rules.
-pub(super) fn validate_motion_syntax(object: &DefaultDicomObject, uid: &str) -> Result<(), String> {
+pub(super) fn validate_motion_syntax(object: &DicomFile, uid: &str) -> Result<(), String> {
     let Some((section, departures)) = motion_departures(object, uid) else {
         return Ok(());
     };

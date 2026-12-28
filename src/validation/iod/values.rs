@@ -1,10 +1,10 @@
 //! PS3.6 VR/VM and PS3.5 6.2 Value format checks over every Data Element.
 
-use dicom_core::value::Value;
-use dicom_core::{PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::{tags, StandardDataDictionary};
-use dicom_object::mem::InMemElement;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Element;
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{keyword, tags};
+use wsi_dicom_core::{PrimitiveValue, Tag, Vr};
 
 use super::dictionary::{DICTIONARY, DICTIONARY_REPEATING};
 use super::file_meta::long_length;
@@ -15,15 +15,14 @@ use super::scope::{declared_length, is_private, is_private_creator, raw_tag};
 use super::MAX_NESTING;
 use crate::uid::is_valid_dicom_uid;
 use crate::validation::disclosure::{Nesting, Shown};
-use dicom_core::dictionary::{DataDictionary, DataDictionaryEntry};
 
 const VM_1: ValueMultiplicity = ValueMultiplicity {
     min: 1,
     max: Some(1),
     step: 1,
 };
-const GROUP_LENGTH: &[VR] = &[VR::UL];
-const PRIVATE_CREATOR: &[VR] = &[VR::LO];
+const GROUP_LENGTH: &[Vr] = &[Vr::UL];
+const PRIVATE_CREATOR: &[Vr] = &[Vr::LO];
 const ESC: char = '\u{1b}';
 /// Longest Value quoted in a message.
 const MAX_VALUE_EXCERPT: usize = 48;
@@ -58,11 +57,11 @@ impl<'f> ValueChecks<'f> {
     }
 
     /// Checks every Data Element of the top-level Data Set `object`.
-    pub(super) fn data_set(&mut self, object: &InMemDicomObject) {
+    pub(super) fn data_set(&mut self, object: &Dataset) {
         self.nested(object, "", 0, Nesting::default());
     }
 
-    fn nested(&mut self, object: &InMemDicomObject, path: &str, depth: usize, nesting: Nesting) {
+    fn nested(&mut self, object: &Dataset, path: &str, depth: usize, nesting: Nesting) {
         for element in object.iter() {
             let tag = element.header().tag;
             let label = Label {
@@ -87,7 +86,7 @@ impl<'f> ValueChecks<'f> {
         }
     }
 
-    fn element(&mut self, element: &InMemElement, label: Label<'_>, nesting: Nesting) {
+    fn element(&mut self, element: &Element, label: Label<'_>, nesting: Nesting) {
         let vr = element.vr();
         if let Some((allowed, vm, retired)) = expected(label.tag) {
             let label = Label { retired, ..label };
@@ -128,13 +127,19 @@ impl<'f> ValueChecks<'f> {
         }
         self.length(element, label);
         if let Value::Primitive(primitive) = element.value() {
-            self.format_values(vr, primitive, label, nesting);
+            self.format_values(
+                vr,
+                primitive,
+                label,
+                nesting,
+                element.code_extension_multiplicity().is_some(),
+            );
         }
         self.value_rules(element, label);
     }
 
     /// Value rules of particular Attributes that their VR does not give.
-    fn value_rules(&mut self, element: &InMemElement, label: Label<'_>) {
+    fn value_rules(&mut self, element: &Element, label: Label<'_>) {
         match label.tag {
             tags::ICC_PROFILE => {
                 if let Ok(bytes) = element.to_bytes() {
@@ -157,7 +162,7 @@ impl<'f> ValueChecks<'f> {
         }
     }
 
-    fn length(&mut self, element: &InMemElement, label: Label<'_>) {
+    fn length(&mut self, element: &Element, label: Label<'_>) {
         let Some(length) = declared_length(element) else {
             return;
         };
@@ -186,10 +191,11 @@ impl<'f> ValueChecks<'f> {
 
     fn format_values(
         &mut self,
-        vr: VR,
+        vr: Vr,
         primitive: &PrimitiveValue,
         label: Label<'_>,
         nesting: Nesting,
+        code_extension: bool,
     ) {
         let values: &[String] = match primitive {
             PrimitiveValue::Strs(values) => values,
@@ -203,7 +209,21 @@ impl<'f> ValueChecks<'f> {
             } else {
                 raw
             };
-            if let Err(defect) = check_value(vr, value, self.encoding.extended_characters) {
+            // WHY: PS3.5 counts code-extension characters in the encoded stream
+            // without the escape sequences. The byte-level check owns that limit.
+            let result = if code_extension
+                && matches!(vr, Vr::LO | Vr::SH | Vr::UC | Vr::ST | Vr::LT | Vr::UT)
+            {
+                text(
+                    value,
+                    usize::MAX,
+                    self.encoding.extended_characters,
+                    matches!(vr, Vr::ST | Vr::LT | Vr::UT),
+                )
+            } else {
+                check_value(vr, value, self.encoding.extended_characters)
+            };
+            if let Err(defect) = result {
                 let which = if values.len() > 1 {
                     format!(" Value {}", index + 1)
                 } else {
@@ -223,23 +243,23 @@ impl<'f> ValueChecks<'f> {
 }
 
 /// Calls `predicate` on every text Value whose repertoire Specific Character Set governs.
-pub(super) fn any_text(object: &InMemDicomObject, predicate: impl Fn(&str) -> bool + Copy) -> bool {
+pub(super) fn any_text(object: &Dataset, predicate: impl Fn(&str) -> bool + Copy) -> bool {
     any_text_bounded(object, predicate, 0)
 }
 
 fn any_text_bounded(
-    object: &InMemDicomObject,
+    object: &Dataset,
     predicate: impl Fn(&str) -> bool + Copy,
     depth: usize,
 ) -> bool {
     object.iter().any(|element| match element.value() {
         Value::Primitive(PrimitiveValue::Strs(values))
-            if matches!(element.vr(), VR::SH | VR::LO | VR::PN | VR::UC) =>
+            if matches!(element.vr(), Vr::SH | Vr::LO | Vr::PN | Vr::UC) =>
         {
             values.iter().any(|value| predicate(value))
         }
         Value::Primitive(PrimitiveValue::Str(value))
-            if matches!(element.vr(), VR::ST | VR::LT | VR::UT) =>
+            if matches!(element.vr(), Vr::ST | Vr::LT | Vr::UT) =>
         {
             predicate(value)
         }
@@ -253,8 +273,8 @@ fn any_text_bounded(
 
 /// PS3.5 6.2.2: a Standard Data Element whose VR has a 16-bit Value Length
 /// Field is encoded as UN in Explicit VR once its Value exceeds 65534 bytes.
-fn unknown_for_long_value(vr: VR, allowed: &[VR], element: &InMemElement) -> bool {
-    vr == VR::UN
+fn unknown_for_long_value(vr: Vr, allowed: &[Vr], element: &Element) -> bool {
+    vr == Vr::UN
         && allowed.iter().all(|allowed| !long_length(*allowed))
         && declared_length(element).is_some_and(|length| length > 65534)
 }
@@ -281,8 +301,8 @@ struct Label<'a> {
 impl std::fmt::Display for Label<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.path)?;
-        if let Some(entry) = StandardDataDictionary.by_tag(self.tag) {
-            write!(f, "{} ", entry.alias())?;
+        if let Some(alias) = keyword(self.tag) {
+            write!(f, "{alias} ")?;
         }
         f.write_str(&tag_text(raw_tag(self.tag)))?;
         if self.retired {
@@ -293,7 +313,7 @@ impl std::fmt::Display for Label<'_> {
 }
 
 /// VR alternatives, VM and retirement from PS3.6 for a public tag or Private Creator.
-fn expected(tag: Tag) -> Option<(&'static [VR], ValueMultiplicity, bool)> {
+fn expected(tag: Tag) -> Option<(&'static [Vr], ValueMultiplicity, bool)> {
     if is_private(tag) {
         return is_private_creator(tag).then_some((PRIVATE_CREATOR, VM_1, false));
     }
@@ -305,7 +325,7 @@ fn expected(tag: Tag) -> Option<(&'static [VR], ValueMultiplicity, bool)> {
 }
 
 /// The PS3.6 VR alternatives of a public tag (an Implicit VR element's VR).
-pub(in crate::validation) fn dictionary_vrs(tag: Tag) -> Option<&'static [VR]> {
+pub(in crate::validation) fn dictionary_vrs(tag: Tag) -> Option<&'static [Vr]> {
     entry(tag).map(|entry| entry.vr)
 }
 
@@ -322,29 +342,33 @@ pub(super) fn entry(tag: Tag) -> Option<&'static DictionaryEntry> {
         })
 }
 
-fn value_count(element: &InMemElement) -> Option<u32> {
+fn value_count(element: &Element) -> Option<u32> {
     match element.vr() {
-        VR::OB | VR::OW | VR::OD | VR::OF | VR::OL | VR::OV | VR::UN | VR::SQ => None,
+        Vr::OB | Vr::OW | Vr::OD | Vr::OF | Vr::OL | Vr::OV | Vr::UN | Vr::SQ => None,
         _ => match element.value() {
-            Value::Primitive(primitive) => Some(primitive.multiplicity()),
+            Value::Primitive(primitive) => Some(
+                element
+                    .code_extension_multiplicity()
+                    .unwrap_or_else(|| primitive.multiplicity()),
+            ),
             _ => None,
         },
     }
 }
 
-fn binary_size(vr: VR) -> Option<u32> {
+fn binary_size(vr: Vr) -> Option<u32> {
     match vr {
-        VR::US | VR::SS | VR::OW => Some(2),
-        VR::UL | VR::SL | VR::FL | VR::AT | VR::OF | VR::OL => Some(4),
-        VR::FD | VR::SV | VR::UV | VR::OD | VR::OV => Some(8),
+        Vr::US | Vr::SS | Vr::OW => Some(2),
+        Vr::UL | Vr::SL | Vr::FL | Vr::AT | Vr::OF | Vr::OL => Some(4),
+        Vr::FD | Vr::SV | Vr::UV | Vr::OD | Vr::OV => Some(8),
         _ => None,
     }
 }
 
 /// Removes the single character PS3.5 6.2 appends to reach even length.
-fn strip_padding(vr: VR, value: &str) -> &str {
+fn strip_padding(vr: Vr, value: &str) -> &str {
     match vr {
-        VR::UI => value.strip_suffix('\0').unwrap_or(value),
+        Vr::UI => value.strip_suffix('\0').unwrap_or(value),
         _ => value.strip_suffix(' ').unwrap_or(value),
     }
 }
@@ -393,9 +417,9 @@ impl From<&str> for Defect {
     }
 }
 
-pub(super) fn check_value(vr: VR, value: &str, extended: bool) -> Result<(), Defect> {
+pub(super) fn check_value(vr: Vr, value: &str, extended: bool) -> Result<(), Defect> {
     match vr {
-        VR::AE => {
+        Vr::AE => {
             max_bytes(value, 16)?;
             repertoire(value, |c| (' '..='~').contains(&c) && c != '\\')?;
             if !value.is_empty() && value.trim_matches(' ').is_empty() {
@@ -403,7 +427,7 @@ pub(super) fn check_value(vr: VR, value: &str, extended: bool) -> Result<(), Def
             }
             Ok(())
         }
-        VR::AS => {
+        Vr::AS => {
             let bytes = value.as_bytes();
             if bytes.len() == 4
                 && bytes[..3].iter().all(u8::is_ascii_digit)
@@ -414,25 +438,25 @@ pub(super) fn check_value(vr: VR, value: &str, extended: bool) -> Result<(), Def
                 Err("not of the form nnnD, nnnW, nnnM or nnnY".into())
             }
         }
-        VR::CS => {
+        Vr::CS => {
             max_bytes(value, 16)?;
             repertoire(value, |c| {
                 c.is_ascii_uppercase() || c.is_ascii_digit() || c == ' ' || c == '_'
             })
         }
-        VR::DA => date(value),
-        VR::DS => decimal(value),
-        VR::DT => date_time(value),
-        VR::IS => integer(value),
-        VR::LO => text(value, 64, extended, false),
-        VR::SH => text(value, 16, extended, false),
-        VR::UC => text(value, usize::MAX, extended, false),
-        VR::ST => text(value, 1024, extended, true),
-        VR::LT => text(value, 10240, extended, true),
-        VR::UT => text(value, usize::MAX, extended, true),
-        VR::PN => person_name(value, extended),
-        VR::TM => time(value.trim_end_matches(' ')),
-        VR::UI => {
+        Vr::DA => date(value),
+        Vr::DS => decimal(value),
+        Vr::DT => date_time(value),
+        Vr::IS => integer(value),
+        Vr::LO => text(value, 64, extended, false),
+        Vr::SH => text(value, 16, extended, false),
+        Vr::UC => text(value, usize::MAX, extended, false),
+        Vr::ST => text(value, 1024, extended, true),
+        Vr::LT => text(value, 10240, extended, true),
+        Vr::UT => text(value, usize::MAX, extended, true),
+        Vr::PN => person_name(value, extended),
+        Vr::TM => time(value.trim_end_matches(' ')),
+        Vr::UI => {
             if !value.is_empty() && !is_valid_dicom_uid(value) {
                 Err(
                     "not a UID of at most 64 digits and periods without leading-zero components"
@@ -448,7 +472,7 @@ pub(super) fn check_value(vr: VR, value: &str, extended: bool) -> Result<(), Def
                 Ok(())
             }
         }
-        VR::UR => uri(value),
+        Vr::UR => uri(value),
         _ => Ok(()),
     }
 }
@@ -484,10 +508,6 @@ fn repertoire(value: &str, allowed: impl Fn(char) -> bool) -> Result<(), Defect>
 /// SH, LO, UC, ST, LT, UT: Default Repertoire unless Specific Character Set is
 /// present; control characters only as PS3.5 6.2 permits.
 fn text(value: &str, limit: usize, extended: bool, paragraphs: bool) -> Result<(), Defect> {
-    // A Value with Code Extension is decoded by Value 1 of Specific Character
-    // Set alone, so its escape sequences and multi-byte characters miscount
-    // here; the encoding check counts it from the encoded bytes, without the
-    // escape sequences (PS3.5 6.2).
     if !value.contains(ESC) {
         max_chars(value, limit)?;
     }

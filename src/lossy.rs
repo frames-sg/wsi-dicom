@@ -1,4 +1,4 @@
-use dicom_dictionary_std::uids;
+use wsi_dicom_core::uids;
 use wsi_rs::Compression;
 
 use crate::validation::unpadded;

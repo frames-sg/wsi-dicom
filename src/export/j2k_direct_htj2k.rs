@@ -195,8 +195,8 @@ fn to_wsi_error(source: j2k::J2kError) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use dicom_dictionary_std::tags;
     use j2k::J2kLosslessSamples;
+    use wsi_dicom_core::tags;
 
     use crate::encode::encode_dicom_lossless;
     use crate::metadata::MetadataSource;
@@ -262,9 +262,9 @@ mod tests {
         assert_eq!(report.metrics.routes.gpu_encode_frames, 0);
         assert_eq!(report.metrics.routes.cpu_fallback_frames, 0);
 
-        let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+        let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
         assert_eq!(
-            object.meta().transfer_syntax.trim_end_matches('\0'),
+            object.meta().transfer_syntax_uid.trim_end_matches('\0'),
             TransferSyntax::Htj2kLosslessRpcl.uid()
         );
         let fragments = object

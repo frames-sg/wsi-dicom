@@ -2,8 +2,8 @@
 //! it breaks; where dciodvfy's WG26SP2025 profile and the connectathon
 //! document state the same requirement, both fail.
 
-use dicom_core::VR;
-use dicom_dictionary_std::{tags, uids};
+use wsi_dicom_core::Vr;
+use wsi_dicom_core::{tags, uids};
 
 use super::fixture::{self, code, item, sq, text, Image};
 use super::*;
@@ -12,7 +12,7 @@ use crate::validation::conventions::wg26 as profile;
 
 const P: &[ConventionProfile] = &[ConventionProfile::Wg26];
 
-fn image_in(scan: &Scan, image: Image) -> DefaultDicomObject {
+fn image_in(scan: &Scan, image: Image) -> DicomFile {
     image.object(&scan.slide)
 }
 
@@ -21,7 +21,7 @@ fn a_tiled_sparse_image_fails_both_tiled_full_checks() {
     let scan = Scan::conformant(10).edit(VOLUME_1, |object| {
         object.put(text(
             tags::DIMENSION_ORGANIZATION_TYPE,
-            VR::CS,
+            Vr::CS,
             "TILED_SPARSE",
         ));
     });
@@ -95,9 +95,9 @@ fn layers_at_different_depths_fail_the_single_z_plane_check() {
         object.put(sq(
             tags::TOTAL_PIXEL_MATRIX_ORIGIN_SEQUENCE,
             vec![item(vec![
-                text(tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, VR::DS, "20"),
-                text(tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, VR::DS, "10"),
-                text(tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, VR::DS, "2.5"),
+                text(tags::X_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, Vr::DS, "20"),
+                text(tags::Y_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, Vr::DS, "10"),
+                text(tags::Z_OFFSET_IN_SLIDE_COORDINATE_SYSTEM, Vr::DS, "2.5"),
             ])],
         ));
     });
@@ -145,7 +145,7 @@ fn a_concatenation_fails_both_concatenation_checks() {
     let scan = Scan::conformant(16).edit(VOLUME_3, |object| {
         object.put(text(
             tags::CONCATENATION_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.8.16.9",
         ));
     });
@@ -262,7 +262,7 @@ fn text_entries_do_not_describe_fixation_embedding_or_staining() {
                 vec![fixture::content(
                     "TEXT",
                     code("SCT", "430864009", "Tissue Fixative"),
-                    text(tags::TEXT_VALUE, VR::UT, "Formalin"),
+                    text(tags::TEXT_VALUE, Vr::UT, "Formalin"),
                 )],
             );
             specimen.put(steps);
@@ -336,7 +336,7 @@ fn an_hl7_specimen_type_fails_the_snomed_check() {
 #[test]
 fn a_series_with_two_slides_or_scans_fails_the_one_series_check() {
     let two_slides = Scan::conformant(24).edit(VOLUME_3, |object| {
-        object.put(text(tags::CONTAINER_IDENTIFIER, VR::LO, "SLIDE-2"));
+        object.put(text(tags::CONTAINER_IDENTIFIER, Vr::LO, "SLIDE-2"));
     });
     let report = assert_outcome(
         "wg26-two-slides",
@@ -359,7 +359,7 @@ fn a_series_with_two_slides_or_scans_fails_the_one_series_check() {
         .without(ANNOTATION)
         .without(COMPLETION)
         .edit_images(|object| {
-            object.put(text(tags::ACQUISITION_UID, VR::UI, &acquisition));
+            object.put(text(tags::ACQUISITION_UID, Vr::UI, &acquisition));
         });
     let split = first.and(second);
     assert_outcome(
@@ -386,7 +386,7 @@ fn a_series_without_a_label_image_or_barcode_fails() {
         ["convention-wg26-barcode-value".to_string()].into()
     );
     let no_barcode = Scan::conformant(28).edit(LABEL, |object| {
-        object.put(text(tags::BARCODE_VALUE, VR::LT, ""));
+        object.put(text(tags::BARCODE_VALUE, Vr::LT, ""));
     });
     assert_outcome(
         "wg26-no-barcode",
@@ -501,7 +501,7 @@ fn the_icc_profile_belongs_in_the_single_optical_path() {
 #[test]
 fn an_object_is_held_as_the_sop_class_it_is_validated_as() {
     let undeclared = Scan::conformant(42).edit(ANNOTATION, |object| {
-        object.put(text(tags::ANNOTATION_COORDINATE_TYPE, VR::CS, "3D"));
+        object.put(text(tags::ANNOTATION_COORDINATE_TYPE, Vr::CS, "3D"));
         object.remove_element(tags::SOP_CLASS_UID);
     });
     assert_outcome(
@@ -516,7 +516,7 @@ fn an_object_is_held_as_the_sop_class_it_is_validated_as() {
 #[test]
 fn annotations_are_two_dimensional_and_share_the_patient() {
     let three_d = Scan::conformant(36).edit(ANNOTATION, |object| {
-        object.put(text(tags::ANNOTATION_COORDINATE_TYPE, VR::CS, "3D"));
+        object.put(text(tags::ANNOTATION_COORDINATE_TYPE, Vr::CS, "3D"));
     });
     assert_outcome(
         "wg26-3d-annotation",
@@ -526,7 +526,7 @@ fn annotations_are_two_dimensional_and_share_the_patient() {
         &[],
     );
     let other_patient = Scan::conformant(37).edit(ANNOTATION, |object| {
-        object.put(text(tags::PATIENT_ID, VR::LO, "SOMEONE-ELSE"));
+        object.put(text(tags::PATIENT_ID, Vr::LO, "SOMEONE-ELSE"));
     });
     let report = assert_outcome(
         "wg26-annotation-patient",
@@ -551,11 +551,11 @@ fn annotations_are_two_dimensional_and_share_the_patient() {
     let other_study = Scan::conformant(38).edit(ANNOTATION, |object| {
         object.put(text(
             tags::STUDY_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.8.38.99",
         ));
-        object.put(text(tags::MANUFACTURER, VR::LO, "Fixture Scanner Co"));
-        object.put(text(tags::MANUFACTURER_MODEL_NAME, VR::LO, "F1"));
+        object.put(text(tags::MANUFACTURER, Vr::LO, "Fixture Scanner Co"));
+        object.put(text(tags::MANUFACTURER_MODEL_NAME, Vr::LO, "F1"));
     });
     assert_outcome(
         "wg26-annotation-study",
@@ -574,12 +574,12 @@ fn annotations_are_two_dimensional_and_share_the_patient() {
             vec![item(vec![
                 text(
                     tags::REFERENCED_SOP_CLASS_UID,
-                    VR::UI,
+                    Vr::UI,
                     crate::VL_WSI_SOP_CLASS_UID,
                 ),
                 text(
                     tags::REFERENCED_SOP_INSTANCE_UID,
-                    VR::UI,
+                    Vr::UI,
                     "1.2.826.0.1.3680043.10.999.8.39.98",
                 ),
             ])],
@@ -602,10 +602,7 @@ fn a_label_image_needs_no_frame_of_reference_for_wg26() {
 }
 
 /// Applies `edit` to every Specimen Description Item of `object`.
-pub(super) fn edit_specimen(
-    object: &mut DefaultDicomObject,
-    edit: impl Fn(&mut dicom_object::InMemDicomObject),
-) {
+pub(super) fn edit_specimen(object: &mut DicomFile, edit: impl Fn(&mut wsi_dicom_core::Dataset)) {
     let mut specimens = object
         .take(tags::SPECIMEN_DESCRIPTION_SEQUENCE)
         .expect("specimen description");

@@ -11,7 +11,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 serde_json = "1"
-wsi-rs = "0.9.3"
+wsi-rs = "0.9.4"
 wsi-dicom = { path = "..", features = ["bench-internals"] }
 
 [workspace]
@@ -43,12 +43,3 @@ path = "fuzz_targets/dicom_validation_fragment.rs"
 test = false
 doc = false
 bench = false
-
-[patch.crates-io]
-# Keep all DICOM crates on the same Chrono-free calendar.
-dicom-core = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
-dicom-dictionary-std = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
-dicom-encoding = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
-dicom-object = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
-dicom-parser = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }
-dicom-transfer-syntax-registry = { git = "https://github.com/frames-sg/dicom-rs", branch = "frames/core-0.9.1" }

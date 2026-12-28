@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 
 use std::cmp::Ordering;
 
-use dicom_core::value::{PixelFragmentSequence, Value};
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
 use sha2::{Digest, Sha256};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Element;
+use wsi_dicom_core::Tag;
+use wsi_dicom_core::{Dataset, DicomFile};
+use wsi_dicom_core::{PixelSequence, Value};
 
 use crate::validation::iod::{element_label, unpadded, PIXEL_DATA_TAGS};
 use crate::validation::pixel_structure::visit_object_frames;
@@ -47,7 +47,7 @@ pub(super) struct CopyFacts {
 }
 
 impl CopyFacts {
-    pub(super) fn of(path: &Path, object: &DefaultDicomObject, origin: Origin) -> Self {
+    pub(super) fn of(path: &Path, object: &DicomFile, origin: Origin) -> Self {
         Self {
             path: path.to_path_buf(),
             origin,
@@ -130,19 +130,19 @@ struct Content {
 impl Content {
     /// The digests of `object`; a file's, read with `max_input_bytes`,
     /// include its File Meta Information and Pixel Data.
-    fn of(object: &DefaultDicomObject, max_input_bytes: Option<u64>) -> Self {
+    fn of(object: &DicomFile, max_input_bytes: Option<u64>) -> Self {
         let file = max_input_bytes.is_some();
-        let root: &InMemDicomObject = object;
+        let root: &Dataset = object;
         let mut attributes: Vec<(Tag, [u8; 32])> = root
             .iter()
             .filter(|element| !PIXEL_DATA_TAGS.contains(&element.header().tag))
             .map(|element| (element.header().tag, element_digest(element)))
             .collect();
         let meta = object.meta();
-        let transfer_syntax = file.then(|| trimmed(&meta.transfer_syntax));
+        let transfer_syntax = file.then(|| trimmed(meta.transfer_syntax()));
         if file {
             for (tag, value) in [
-                (tags::TRANSFER_SYNTAX_UID, meta.transfer_syntax.as_str()),
+                (tags::TRANSFER_SYNTAX_UID, meta.transfer_syntax()),
                 (
                     tags::IMPLEMENTATION_CLASS_UID,
                     meta.implementation_class_uid.as_str(),
@@ -187,11 +187,15 @@ fn trimmed(value: &str) -> String {
 }
 
 /// A digest of an element's VR and Value, Items included.
-fn element_digest(element: &InMemElement) -> [u8; 32] {
+fn element_digest(element: &Element) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(format!("{:?}", element.header().vr).as_bytes());
     match element.value() {
-        Value::Primitive(primitive) => hash.update(primitive.to_bytes()),
+        Value::Primitive(primitive) => hash.update(
+            primitive
+                .to_bytes()
+                .expect("every materialized primitive has a canonical byte form"),
+        ),
         Value::Sequence(sequence) => {
             for item in sequence.items() {
                 hash.update(b"item");
@@ -213,11 +217,7 @@ fn element_digest(element: &InMemElement) -> [u8; 32] {
 /// mapping the pixel structure check validates, so neither the offset
 /// tables nor how the Frames are split into Fragments count; or the Native
 /// bytes. Fragments that map to no Frames are digested as one payload.
-fn pixel_digest(
-    object: &DefaultDicomObject,
-    element: &InMemElement,
-    max_frame_bytes: usize,
-) -> [u8; 32] {
+fn pixel_digest(object: &DicomFile, element: &Element, max_frame_bytes: usize) -> [u8; 32] {
     let mut hash = Sha256::new();
     match element.value() {
         Value::PixelSequence(sequence) => {
@@ -227,7 +227,11 @@ fn pixel_digest(
         }
         Value::Primitive(primitive) => {
             hash.update(b"native");
-            hash.update(primitive.to_bytes());
+            hash.update(
+                primitive
+                    .to_bytes()
+                    .expect("every materialized primitive has a canonical byte form"),
+            );
         }
         Value::Sequence(_) => hash.update(b"sequence"),
     }
@@ -235,8 +239,8 @@ fn pixel_digest(
 }
 
 fn frames_digest(
-    object: &DefaultDicomObject,
-    sequence: &PixelFragmentSequence<Vec<u8>>,
+    object: &DicomFile,
+    sequence: &PixelSequence,
     max_frame_bytes: usize,
     hash: &mut Sha256,
 ) -> Result<(), String> {
@@ -254,7 +258,7 @@ fn frames_digest(
 }
 
 /// A digest of the Fragments' payloads as one byte string.
-fn fragments_digest(sequence: &PixelFragmentSequence<Vec<u8>>) -> [u8; 32] {
+fn fragments_digest(sequence: &PixelSequence) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(b"fragments");
     for fragment in sequence.fragments() {
@@ -346,12 +350,12 @@ fn load(facts: &CopyFacts) -> Result<std::borrow::Cow<'_, Content>, String> {
     }
 }
 
-fn read(path: &Path, max_input_bytes: u64) -> Result<DefaultDicomObject, String> {
+fn read(path: &Path, max_input_bytes: u64) -> Result<DicomFile, String> {
     let file =
         File::open(path).map_err(|err| format!("cannot reopen {}: {err}", path.display()))?;
-    dicom_object::OpenFileOptions::new()
-        .read_preamble(dicom_object::file::ReadPreamble::Auto)
-        .from_reader(file.take(max_input_bytes))
+    wsi_dicom_core::OpenFileOptions::new()
+        .read_preamble(wsi_dicom_core::Preamble::Auto)
+        .from_limited_file(file, max_input_bytes)
         .map_err(|err| format!("cannot read {} again: {err}", path.display()))
 }
 
@@ -395,9 +399,9 @@ fn fill(reader: &mut impl Read, chunk: &mut [u8]) -> std::io::Result<usize> {
 
 #[cfg(test)]
 mod tests {
-    use dicom_core::value::PixelFragmentSequence;
-    use dicom_core::{DataElement, PrimitiveValue, VR};
-    use dicom_object::meta::FileMetaTableBuilder;
+    use wsi_dicom_core::FileMetaBuilder;
+    use wsi_dicom_core::PixelSequence;
+    use wsi_dicom_core::{Element, PrimitiveValue, Vr};
 
     use super::*;
 
@@ -414,29 +418,29 @@ mod tests {
         offsets: Vec<u32>,
         fragments: Vec<Vec<u8>>,
     ) -> CopyFacts {
-        let mut object = InMemDicomObject::new_empty();
+        let mut object = Dataset::new();
         for (tag, vr, value) in [
-            (tags::SOP_CLASS_UID, VR::UI, "1.2.840.10008.5.1.4.1.1.66.4"),
+            (tags::SOP_CLASS_UID, Vr::UI, "1.2.840.10008.5.1.4.1.1.66.4"),
             (
                 tags::SOP_INSTANCE_UID,
-                VR::UI,
+                Vr::UI,
                 "1.2.826.0.1.3680043.10.999.71",
             ),
-            (tags::NUMBER_OF_FRAMES, VR::IS, &frames.to_string()),
+            (tags::NUMBER_OF_FRAMES, Vr::IS, &frames.to_string()),
         ] {
-            object.put(DataElement::new(tag, vr, PrimitiveValue::from(value)));
+            object.put(Element::new(tag, vr, PrimitiveValue::from(value)));
         }
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::PIXEL_DATA,
-            VR::OB,
-            PixelFragmentSequence::new(offsets, fragments),
+            Vr::OB,
+            PixelSequence::new(offsets, fragments),
         ));
         let object = object
             .with_meta(
-                FileMetaTableBuilder::new()
+                FileMetaBuilder::new()
                     .media_storage_sop_class_uid("1.2.840.10008.5.1.4.1.1.66.4")
                     .media_storage_sop_instance_uid("1.2.826.0.1.3680043.10.999.71")
-                    .transfer_syntax(dicom_dictionary_std::uids::RLE_LOSSLESS),
+                    .transfer_syntax(wsi_dicom_core::uids::RLE_LOSSLESS),
             )
             .unwrap();
         let path = dir.join(name);

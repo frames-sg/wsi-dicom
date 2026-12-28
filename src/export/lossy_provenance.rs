@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use dicom_core::{header::Header, Tag};
-use dicom_dictionary_std::tags;
-use dicom_object::DefaultDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::DicomFile;
+use wsi_dicom_core::Tag;
 
 use wsi_rs::{Compression, Slide, SourceEncoding};
 
@@ -236,8 +236,8 @@ pub(super) fn reported_encoding_history(
 fn read_dicom_header(
     path: &Path,
     level_optical_path: &mut Option<String>,
-) -> Result<DefaultDicomObject, Error> {
-    let mut header = dicom_object::OpenFileOptions::new()
+) -> Result<DicomFile, Error> {
+    let mut header = wsi_dicom_core::OpenFileOptions::new()
         .read_until(HEADER_END)
         .open_file(path)
         .map_err(|err| Error::Metadata {
@@ -295,7 +295,7 @@ fn read_dicom_header(
 /// The stages a header declares with Lossy Image Compression "01"; empty for
 /// "00" or an absent flag, whose transfer syntax the reader reports instead.
 fn declared_lossy_history(
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     source_path: &Path,
 ) -> Result<LossyCompressionHistory, Error> {
     let flag = object
@@ -371,7 +371,7 @@ fn declared_lossy_history(
     Ok(history)
 }
 
-fn decoded_bytes(object: &DefaultDicomObject, source_path: &Path) -> Result<u64, Error> {
+fn decoded_bytes(object: &DicomFile, source_path: &Path) -> Result<u64, Error> {
     let rows = required_u64(object, source_path, tags::ROWS, "Rows")?;
     let columns = required_u64(object, source_path, tags::COLUMNS, "Columns")?;
     let samples_per_pixel = required_u64(
@@ -412,9 +412,9 @@ fn decoded_bytes(object: &DefaultDicomObject, source_path: &Path) -> Result<u64,
 }
 
 fn required_u64(
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     source_path: &Path,
-    tag: dicom_core::Tag,
+    tag: wsi_dicom_core::Tag,
     name: &str,
 ) -> Result<u64, Error> {
     object
@@ -436,10 +436,10 @@ fn required_u64(
 
 #[cfg(test)]
 mod tests {
-    use dicom_core::value::{PixelFragmentSequence, Value};
-    use dicom_core::{DataElement, PrimitiveValue, VR};
-    use dicom_dictionary_std::{tags, uids};
-    use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
+    use wsi_dicom_core::{tags, uids};
+    use wsi_dicom_core::{Dataset, FileMetaBuilder};
+    use wsi_dicom_core::{Element, PrimitiveValue, Vr};
+    use wsi_dicom_core::{PixelSequence, Value};
 
     use super::*;
 
@@ -449,39 +449,39 @@ mod tests {
 
     /// A 2x2 RGB header of `frames` frames declaring `methods` with `ratios`.
     fn write_declared_history_part(path: &Path, methods: &[&str], ratios: &[f64], frames: u32) {
-        let mut object = InMemDicomObject::new_empty();
+        let mut object = Dataset::new();
         for (tag, value) in [
             (tags::ROWS, 2_u16),
             (tags::COLUMNS, 2),
             (tags::SAMPLES_PER_PIXEL, 3),
             (tags::BITS_ALLOCATED, 8),
         ] {
-            object.put(DataElement::new(tag, VR::US, PrimitiveValue::from(value)));
+            object.put(Element::new(tag, Vr::US, PrimitiveValue::from(value)));
         }
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::NUMBER_OF_FRAMES,
-            VR::IS,
+            Vr::IS,
             frames.to_string(),
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::SOP_CLASS_UID,
-            VR::UI,
+            Vr::UI,
             uids::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE,
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::SOP_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.802",
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::LOSSY_IMAGE_COMPRESSION,
-            VR::CS,
+            Vr::CS,
             if ratios.is_empty() { "00" } else { "01" },
         ));
         if !ratios.is_empty() {
-            object.put(DataElement::new(
+            object.put(Element::new(
                 tags::LOSSY_IMAGE_COMPRESSION_METHOD,
-                VR::CS,
+                Vr::CS,
                 methods
                     .iter()
                     .cycle()
@@ -490,9 +490,9 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join("\\"),
             ));
-            object.put(DataElement::new(
+            object.put(Element::new(
                 tags::LOSSY_IMAGE_COMPRESSION_RATIO,
-                VR::DS,
+                Vr::DS,
                 ratios
                     .iter()
                     .map(ToString::to_string)
@@ -571,16 +571,16 @@ mod tests {
         for id in ["A", "B"] {
             let path = dir.path().join(format!("{id}.dcm"));
             write_declared_history_source(&path, &[4.0]);
-            let mut object = dicom_object::open_file(&path).unwrap();
-            let item = InMemDicomObject::from_element_iter([DataElement::new(
+            let mut object = wsi_dicom_core::open_file(&path).unwrap();
+            let item = Dataset::from_element_iter([Element::new(
                 tags::OPTICAL_PATH_IDENTIFIER,
-                VR::SH,
+                Vr::SH,
                 id,
             )]);
-            object.put(DataElement::new(
+            object.put(Element::new(
                 tags::OPTICAL_PATH_SEQUENCE,
-                VR::SQ,
-                dicom_core::value::DataSetSequence::from(vec![item]),
+                Vr::SQ,
+                wsi_dicom_core::Sequence::from(vec![item]),
             ));
             object.write_to_file(&path).unwrap();
             paths.push(path);
@@ -607,7 +607,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(dicom_object::open_file(&path).is_err());
+        assert!(wsi_dicom_core::open_file(&path).is_err());
         let history = declared_lossy_history_for_parts(&[path]).unwrap();
         assert_eq!(history.stages().len(), 1);
         assert_eq!(history.stages()[0].ratio(), 8.5);
@@ -629,22 +629,23 @@ mod tests {
     fn undeclared_parts_leave_lossy_transfer_syntaxes_to_the_reader() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("lossy-source.dcm");
-        let mut object = InMemDicomObject::new_empty();
-        object.put(DataElement::new(
+        let mut object = Dataset::new();
+        object.put(Element::new(
             tags::SOP_INSTANCE_UID,
-            VR::UI,
+            Vr::UI,
             "1.2.826.0.1.3680043.10.999.801",
         ));
-        object.put(DataElement::<InMemDicomObject>::new(
+        object.put(Element::new(
             tags::PIXEL_DATA,
-            VR::OB,
-            Value::PixelSequence(PixelFragmentSequence::new_fragments(vec![vec![
-                0xFF, 0xD8, 0xFF, 0xD9,
-            ]])),
+            Vr::OB,
+            Value::PixelSequence(PixelSequence::new(
+                Vec::new(),
+                vec![vec![0xFF, 0xD8, 0xFF, 0xD9]],
+            )),
         ));
         object
             .with_meta(
-                FileMetaTableBuilder::new()
+                FileMetaBuilder::new()
                     .media_storage_sop_class_uid(uids::VL_WHOLE_SLIDE_MICROSCOPY_IMAGE_STORAGE)
                     .media_storage_sop_instance_uid("1.2.826.0.1.3680043.10.999.801")
                     .transfer_syntax(uids::JPEG_BASELINE8_BIT),

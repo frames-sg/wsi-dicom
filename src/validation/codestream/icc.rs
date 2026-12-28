@@ -3,8 +3,8 @@
 
 use std::borrow::Cow;
 
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
 
 use super::FrameReport;
 use crate::validation::iod::items;
@@ -89,7 +89,7 @@ pub(super) fn compare(chunks: &[Chunk<'_>], profile: &Profile<'_>, report: &mut 
 /// Where each Frame's ICC Profile is: the Item of the Optical Path the Frame
 /// belongs to, else the top-level attribute.
 pub(super) struct FrameProfiles<'a> {
-    object: &'a InMemDicomObject,
+    object: &'a Dataset,
     top_level: Option<Cow<'a, [u8]>>,
     paths: Vec<OpticalPath<'a>>,
     shared_path: Option<String>,
@@ -99,9 +99,9 @@ pub(super) struct FrameProfiles<'a> {
 }
 
 impl<'a> FrameProfiles<'a> {
-    pub(super) fn read(object: &'a InMemDicomObject) -> Self {
+    pub(super) fn read(object: &'a Dataset) -> Self {
         // A zero-length ICC Profile is absent (PS3.5 7.4.5).
-        let bytes = |item: &'a InMemDicomObject| {
+        let bytes = |item: &'a Dataset| {
             item.get(tags::ICC_PROFILE)
                 .and_then(|element| element.to_bytes().ok())
                 .filter(|bytes| !bytes.is_empty())
@@ -169,14 +169,14 @@ struct OpticalPath<'a> {
     profile: Option<Cow<'a, [u8]>>,
 }
 
-fn optical_path_identifier(group: &InMemDicomObject) -> Option<String> {
+fn optical_path_identifier(group: &Dataset) -> Option<String> {
     items(group, tags::OPTICAL_PATH_IDENTIFICATION_SEQUENCE)
         .first()
         .and_then(|item| text(item, tags::OPTICAL_PATH_IDENTIFIER))
 }
 
 /// Tiles across, times tiles down, times focal planes (PS3.3 C.7.6.17.3).
-fn tiled_full_frames_per_path(object: &InMemDicomObject) -> Option<usize> {
+fn tiled_full_frames_per_path(object: &Dataset) -> Option<usize> {
     if text(object, tags::DIMENSION_ORGANIZATION_TYPE).as_deref() != Some("TILED_FULL") {
         return None;
     }
@@ -193,7 +193,7 @@ fn tiled_full_frames_per_path(object: &InMemDicomObject) -> Option<usize> {
         .filter(|frames| *frames > 0)
 }
 
-fn text(object: &InMemDicomObject, tag: dicom_core::Tag) -> Option<String> {
+fn text(object: &Dataset, tag: wsi_dicom_core::Tag) -> Option<String> {
     object
         .get(tag)
         .and_then(|element| element.to_str().ok())
@@ -201,7 +201,7 @@ fn text(object: &InMemDicomObject, tag: dicom_core::Tag) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn unsigned(object: &InMemDicomObject, tag: dicom_core::Tag) -> Option<usize> {
+fn unsigned(object: &Dataset, tag: wsi_dicom_core::Tag) -> Option<usize> {
     object
         .get(tag)
         .and_then(|element| element.to_int::<usize>().ok())

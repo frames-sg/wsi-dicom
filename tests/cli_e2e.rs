@@ -2,11 +2,11 @@
 
 use std::{path::Path, process::Command};
 
-use dicom_core::{DataElement, PrimitiveValue, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::{Dataset, FileMetaBuilder};
+use wsi_dicom_core::{Element, PrimitiveValue, Vr};
 
 fn run_self_test(workspace: &Path) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_wsi-dicom"))
@@ -295,7 +295,7 @@ fn calibration_bundle_cli_flow_embeds_verified_profile_without_leaking_local_pat
     assert_eq!(instance["icc_conflict_decision"], "no_conflict");
 
     let dicom_path = path_from_json(&instance["path"]);
-    let object = dicom_object::open_file(dicom_path).unwrap();
+    let object = wsi_dicom_core::open_file(dicom_path).unwrap();
     let optical_paths = object
         .element(tags::OPTICAL_PATH_SEQUENCE)
         .unwrap()
@@ -319,30 +319,30 @@ fn calibration_bundle_cli_flow_embeds_verified_profile_without_leaking_local_pat
 fn write_compressed_transfer_syntax_with_primitive_pixel_data(path: &Path) {
     let sop_class = "1.2.840.10008.5.1.4.1.1.77.1.6";
     let sop_instance = "1.2.826.0.1.3680043.10.999.991";
-    let mut object = InMemDicomObject::new_empty();
-    object.put(DataElement::<InMemDicomObject>::new(
+    let mut object = Dataset::new();
+    object.put(Element::new(
         tags::SOP_CLASS_UID,
-        VR::UI,
+        Vr::UI,
         PrimitiveValue::from(sop_class),
     ));
-    object.put(DataElement::<InMemDicomObject>::new(
+    object.put(Element::new(
         tags::SOP_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         PrimitiveValue::from(sop_instance),
     ));
-    object.put(DataElement::<InMemDicomObject>::new(
+    object.put(Element::new(
         tags::NUMBER_OF_FRAMES,
-        VR::IS,
+        Vr::IS,
         PrimitiveValue::from("1"),
     ));
-    object.put(DataElement::<InMemDicomObject>::new(
+    object.put(Element::new(
         tags::PIXEL_DATA,
-        VR::OB,
-        PrimitiveValue::U8(vec![1, 2, 3, 4].into()),
+        Vr::OB,
+        PrimitiveValue::U8(vec![1, 2, 3, 4]),
     ));
     object
         .with_meta(
-            FileMetaTableBuilder::new()
+            FileMetaBuilder::new()
                 .media_storage_sop_class_uid(sop_class)
                 .media_storage_sop_instance_uid(sop_instance)
                 .transfer_syntax("1.2.840.10008.1.2.4.50"),

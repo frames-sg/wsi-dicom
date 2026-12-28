@@ -128,15 +128,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
-name = "byteordered"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbf2cd9424f5ff404aba1959c835cbc448ee8b689b870a9981c76c0fd46280e6"
-dependencies = [
- "byteorder",
-]
-
-[[package]]
 name = "cc"
 version = "1.2.66"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -304,84 +295,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
-]
-
-[[package]]
-name = "dicom-core"
-version = "0.9.1"
-source = "git+https://github.com/frames-sg/dicom-rs?branch=frames%2Fcore-0.9.1#493fe0a85bec4d69cce7dd910fd156db17b4809f"
-dependencies = [
- "either",
- "itertools",
- "jiff",
- "num-traits",
- "safe-transmute",
- "smallvec",
- "snafu",
-]
-
-[[package]]
-name = "dicom-dictionary-std"
-version = "0.9.0"
-source = "git+https://github.com/frames-sg/dicom-rs?branch=frames%2Fcore-0.9.1#493fe0a85bec4d69cce7dd910fd156db17b4809f"
-dependencies = [
- "dicom-core",
- "once_cell",
-]
-
-[[package]]
-name = "dicom-encoding"
-version = "0.9.1"
-source = "git+https://github.com/frames-sg/dicom-rs?branch=frames%2Fcore-0.9.1#493fe0a85bec4d69cce7dd910fd156db17b4809f"
-dependencies = [
- "byteordered",
- "dicom-core",
- "dicom-dictionary-std",
- "encoding",
- "snafu",
-]
-
-[[package]]
-name = "dicom-object"
-version = "0.9.1"
-source = "git+https://github.com/frames-sg/dicom-rs?branch=frames%2Fcore-0.9.1#493fe0a85bec4d69cce7dd910fd156db17b4809f"
-dependencies = [
- "byteordered",
- "dicom-core",
- "dicom-dictionary-std",
- "dicom-encoding",
- "dicom-parser",
- "dicom-transfer-syntax-registry",
- "itertools",
- "smallvec",
- "snafu",
- "tracing",
-]
-
-[[package]]
-name = "dicom-parser"
-version = "0.9.1"
-source = "git+https://github.com/frames-sg/dicom-rs?branch=frames%2Fcore-0.9.1#493fe0a85bec4d69cce7dd910fd156db17b4809f"
-dependencies = [
- "dicom-core",
- "dicom-dictionary-std",
- "dicom-encoding",
- "smallvec",
- "snafu",
- "tracing",
-]
-
-[[package]]
-name = "dicom-transfer-syntax-registry"
-version = "0.9.1"
-source = "git+https://github.com/frames-sg/dicom-rs?branch=frames%2Fcore-0.9.1#493fe0a85bec4d69cce7dd910fd156db17b4809f"
-dependencies = [
- "byteordered",
- "dicom-core",
- "dicom-encoding",
- "flate2",
- "lazy_static",
- "tracing",
 ]
 
 [[package]]
@@ -619,15 +532,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
-name = "itertools"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
-dependencies = [
- "either",
-]
-
-[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -824,9 +728,9 @@ dependencies = [
 
 [[package]]
 name = "jxr"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a6a14c86b5504713923d233dcfe4e9463efc73a7739d289f3d95ee8e313f213"
+checksum = "91c79f20c45e4643af2e7e8e8416eecdf17860714005e0e1d5bd710de1405d6c"
 dependencies = [
  "jxr-core",
  "jxr-native",
@@ -851,9 +755,9 @@ checksum = "b24234c8ebcf37523036973859f2cf7cbb931a654ff1d24fcb72e30e1ff0591a"
 
 [[package]]
 name = "jxr-native"
-version = "0.6.0"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "150b99823eaf650400b73b88e222a6fd114098c420429483f6cca5910c5aac1d"
+checksum = "3dbbfca41c085ad175157adfb82f7970dde53dd55aea7642bb7e527e8dce52a0"
 dependencies = [
  "fearless_simd",
  "jxr-core",
@@ -1239,12 +1143,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "safe-transmute"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3944826ff8fa8093089aba3acb4ef44b9446a99a16f3bf4e74af3f77d340ab7d"
-
-[[package]]
 name = "serde"
 version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1362,27 +1260,6 @@ name = "smallvec"
 version = "1.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
-
-[[package]]
-name = "snafu"
-version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e84b3f4eacbf3a1ce05eac6763b4d629d60cbc94d632e4092c54ade71f1e1a2"
-dependencies = [
- "snafu-derive",
-]
-
-[[package]]
-name = "snafu-derive"
-version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1c97747dbf44bb1ca44a561ece23508e99cb592e862f22222dcf42f51d1e451"
-dependencies = [
- "heck",
- "proc-macro2",
- "quote",
- "syn",
-]
 
 [[package]]
 name = "spin"
@@ -1613,11 +1490,6 @@ dependencies = [
  "clap",
  "cms",
  "der",
- "dicom-core",
- "dicom-dictionary-std",
- "dicom-encoding",
- "dicom-object",
- "dicom-parser",
  "flate2",
  "getrandom",
  "j2k",
@@ -1639,28 +1511,35 @@ dependencies = [
  "tempfile",
  "thiserror",
  "wsi-dicom-annotations",
+ "wsi-dicom-core",
  "wsi-rs",
  "x509-cert",
 ]
 
 [[package]]
 name = "wsi-dicom-annotations"
-version = "0.2.2"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "430444680ad5f47893df55eeac0ca9d10495f4dbc4831decf542c91f88d4f621"
+checksum = "3ead76d41d7046edb3853d670080ed10cc1992221aa6042168491a1364d93c5e"
 dependencies = [
- "dicom-core",
- "dicom-dictionary-std",
- "dicom-encoding",
- "dicom-object",
- "dicom-parser",
- "dicom-transfer-syntax-registry",
+ "jiff",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "thiserror",
  "uuid",
+ "wsi-dicom-core",
+]
+
+[[package]]
+name = "wsi-dicom-core"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a91ac2b39b0bd9b78ed62be1d7172a9c1a4b611ca61eefb764f77332623ec1ed"
+dependencies = [
+ "encoding",
+ "flate2",
 ]
 
 [[package]]
@@ -1675,18 +1554,13 @@ dependencies = [
 
 [[package]]
 name = "wsi-rs"
-version = "0.9.3"
+version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb22cd3d8fa8f5decfc13837fe8a235823287a5395057056018f2a1668b6380b"
+checksum = "c8a10ce1d74ad52dc55fbd0e59d56e30b76497b04c880e854a309e7c81ba8ecf"
 dependencies = [
  "base64",
  "byteorder",
  "cfb",
- "dicom-core",
- "dicom-dictionary-std",
- "dicom-object",
- "dicom-parser",
- "dicom-transfer-syntax-registry",
  "image",
  "j2k",
  "j2k-core",
@@ -1704,6 +1578,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+ "wsi-dicom-core",
  "zstd",
 ]
 

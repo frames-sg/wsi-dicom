@@ -22,7 +22,7 @@ fn export_jpeg_lossless(
     .unwrap()
 }
 
-fn decode_jpeg_lossless_fragments(object: &dicom_object::DefaultDicomObject) -> Vec<Vec<u8>> {
+fn decode_jpeg_lossless_fragments(object: &wsi_dicom_core::DicomFile) -> Vec<Vec<u8>> {
     object
         .element(tags::PIXEL_DATA)
         .unwrap()
@@ -79,9 +79,9 @@ fn export_jpeg_lossless_sv1_reproduces_source_pixels_exactly() {
     assert_eq!(report.metrics.routes.cpu_fallback_frames, 2);
     assert_eq!(report.metrics.routes.gpu_encode_frames, 0);
     assert_eq!(report.metrics.route_unclassified_frames(), 0);
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
-        object.meta().transfer_syntax.trim_end_matches('\0'),
+        object.meta().transfer_syntax_uid.trim_end_matches('\0'),
         TransferSyntax::JpegLosslessSv1.uid()
     );
     for (tag, expected) in [
@@ -115,7 +115,7 @@ fn export_jpeg_lossless_sv1_records_lossy_jpeg_source_history() {
     let report = export_jpeg_lossless(&source, tmp.path().join("out"), 16);
 
     assert_eq!(report.instances[0].frame_count, 2);
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(
         object
             .element(tags::LOSSY_IMAGE_COMPRESSION)
@@ -180,7 +180,7 @@ fn sparse_exports_omit_absent_tiles_but_keep_acquired_black_tiles() {
         .unwrap();
         assert_eq!(report.instances[0].frame_count, 3, "{transfer_syntax:?}");
         assert_eq!(report.metrics.routes.total_frames, 3);
-        let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+        let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
         assert_eq!(
             object
                 .element(tags::DIMENSION_ORGANIZATION_TYPE)
@@ -326,7 +326,7 @@ fn export_jpeg_lossless_preserves_sparse_tiff_pixels_across_native_tiles() {
     let report = export_jpeg_lossless(&source, tmp.path().join("out"), 32);
 
     assert_eq!(report.instances[0].frame_count, 1);
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     assert_eq!(decode_jpeg_lossless_fragments(&object), [expected]);
 }
 
@@ -373,7 +373,7 @@ fn export_jpeg_lossless_sv1_preserves_16_bit_grayscale_samples() {
 
     let report = export_jpeg_lossless(&source, tmp.path().join("out"), 16);
 
-    let object = dicom_object::open_file(&report.instances[0].path).unwrap();
+    let object = wsi_dicom_core::open_file(&report.instances[0].path).unwrap();
     for (tag, expected) in [
         (tags::PHOTOMETRIC_INTERPRETATION, "MONOCHROME2"),
         (tags::BITS_STORED, "16"),
@@ -401,7 +401,7 @@ fn export_jpeg_lossless_sv1_preserves_16_bit_grayscale_samples() {
 
 #[test]
 fn sixteen_bit_dicom_pyramid_round_trips_through_lossless_export() {
-    use dicom_core::{DataElement, PrimitiveValue};
+    use wsi_dicom_core::{Element, PrimitiveValue};
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("source");
     std::fs::create_dir(&source).unwrap();
@@ -417,18 +417,18 @@ fn sixteen_bit_dicom_pyramid_round_trips_through_lossless_export() {
         let values: Vec<u16> = (0..size * size * 3)
             .map(|index| (index as u16).wrapping_mul(4099) ^ 0x8001)
             .collect();
-        let mut object = dicom_object::open_file(&path).unwrap();
+        let mut object = wsi_dicom_core::open_file(&path).unwrap();
         for (tag, value) in [
             (tags::BITS_ALLOCATED, 16_u16),
             (tags::BITS_STORED, 16),
             (tags::HIGH_BIT, 15),
         ] {
-            object.put(DataElement::new(tag, VR::US, PrimitiveValue::from(value)));
+            object.put(Element::new(tag, Vr::US, PrimitiveValue::from(value)));
         }
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::PIXEL_DATA,
-            VR::OW,
-            PrimitiveValue::U16(values.clone().into()),
+            Vr::OW,
+            PrimitiveValue::U16(values.clone()),
         ));
         object.write_to_file(&path).unwrap();
         levels.push((size, values));

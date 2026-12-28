@@ -16,7 +16,7 @@ and HTJ2K. `wsi-dicom` validates metadata, selects the transfer syntax, writes
 instances, and reports errors. For QuPath and GeoJSON, `wsi-dicom-annotations`
 maps terminology and produces DICOM ANN, SEG, and SR objects.
 
-DICOM parsing and serialization use [dicom-rs](https://github.com/Enet4/dicom-rs).
+DICOM parsing and serialization use [wsi-dicom-core](https://github.com/frames-sg/wsi-rs/tree/main/wsi-dicom-core).
 ICC validation uses `moxcms`. The reader uses `j2k-tilecodec` for LZW, DEFLATE,
 Zstd, PackBits and DICOM RLE. `wsi-rs` reads CZI natively and uses the `image`
 crate for PNG/BMP decoding, public RGB/RGBA display buffers, and image saving.
@@ -45,9 +45,8 @@ wsi-dicom = { version = "0.9.0", features = ["metal"] } # macOS
 wsi-dicom = { version = "0.9.0", features = ["cuda"] } # CUDA-capable Linux
 ```
 
-This source tree requires Rust 1.99.0. It uses J2K 0.15.1, wsi-rs 0.9.3
-and wsi-dicom-annotations 0.2.2 from crates.io. The workspace lockfile
-pins the shared DICOM libraries to the Frames fork.
+This source tree requires Rust 1.99.0. It uses J2K 0.15.1, wsi-dicom-core 0.1.0,
+wsi-rs 0.9.4 and wsi-dicom-annotations 0.3.0.
 
 ```sh
 cargo build --release --locked
@@ -174,7 +173,7 @@ opt into full source-content/configuration identity with
 more expensive on large slides. The deterministic identity also includes the
 SHA-256 digest of the effective ICC profile for each generated instance. It
 covers the WSI instances only: the objects under `annotations/` get fresh UIDs
-and creation times on every run, because `wsi-dicom-annotations` 0.2.2 assigns
+and creation times on every run, because `wsi-dicom-annotations` assigns
 them itself.
 
 `DicomMetadata::specimen_uid` preserves a supplied Specimen UID. Otherwise,

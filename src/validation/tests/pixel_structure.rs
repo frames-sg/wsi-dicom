@@ -3,27 +3,27 @@
 
 use super::*;
 use crate::validation::ValidationCheck;
-use dicom_dictionary_std::uids;
-use dicom_object::mem::InMemElement;
+use wsi_dicom_core::uids;
+use wsi_dicom_core::Element;
 
 const SECONDARY_CAPTURE: &str = "1.2.840.10008.5.1.4.1.1.7";
 
-fn unsigned(tag: dicom_core::Tag, value: u16) -> InMemElement {
-    DataElement::new(tag, VR::US, PrimitiveValue::from(value))
+fn unsigned(tag: wsi_dicom_core::Tag, value: u16) -> Element {
+    Element::new(tag, Vr::US, PrimitiveValue::from(value))
 }
 
 /// 1 x `columns` single-sample 8-bit Frames.
-fn image_pixel(frames: u32, columns: u16) -> Vec<InMemElement> {
+fn image_pixel(frames: u32, columns: u16) -> Vec<Element> {
     vec![
         unsigned(tags::SAMPLES_PER_PIXEL, 1),
-        DataElement::new(
+        Element::new(
             tags::PHOTOMETRIC_INTERPRETATION,
-            VR::CS,
+            Vr::CS,
             PrimitiveValue::from("MONOCHROME2"),
         ),
-        DataElement::new(
+        Element::new(
             tags::NUMBER_OF_FRAMES,
-            VR::IS,
+            Vr::IS,
             PrimitiveValue::from(frames.to_string()),
         ),
         unsigned(tags::ROWS, 1),
@@ -40,24 +40,24 @@ fn write_raw(
     root: &Path,
     name: &str,
     transfer_syntax: &str,
-    elements: Vec<InMemElement>,
+    elements: Vec<Element>,
     tail: &[u8],
 ) -> PathBuf {
-    let mut object = InMemDicomObject::from_element_iter(elements);
-    object.put(DataElement::new(
+    let mut object = Dataset::from_element_iter(elements);
+    object.put(Element::new(
         tags::SOP_CLASS_UID,
-        VR::UI,
+        Vr::UI,
         PrimitiveValue::from(SECONDARY_CAPTURE),
     ));
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::SOP_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         PrimitiveValue::from("1.2.826.0.1.3680043.10.999.500"),
     ));
     let mut bytes = Vec::new();
     object
         .with_meta(
-            FileMetaTableBuilder::new()
+            FileMetaBuilder::new()
                 .media_storage_sop_class_uid(SECONDARY_CAPTURE)
                 .media_storage_sop_instance_uid("1.2.826.0.1.3680043.10.999.500")
                 .transfer_syntax(transfer_syntax),
@@ -360,15 +360,15 @@ fn extended_offset_table_needs_an_empty_basic_offset_table_and_whole_frames() {
     let tmp = tempfile::tempdir().unwrap();
     let with_table = |offsets: &[u64], lengths: &[u64]| {
         let mut elements = image_pixel(2, 4);
-        elements.push(DataElement::new(
+        elements.push(Element::new(
             tags::EXTENDED_OFFSET_TABLE,
-            VR::OV,
-            PrimitiveValue::U64(offsets.iter().copied().collect()),
+            Vr::OV,
+            PrimitiveValue::U64(offsets.to_vec()),
         ));
-        elements.push(DataElement::new(
+        elements.push(Element::new(
             tags::EXTENDED_OFFSET_TABLE_LENGTHS,
-            VR::OV,
-            PrimitiveValue::U64(lengths.iter().copied().collect()),
+            Vr::OV,
+            PrimitiveValue::U64(lengths.to_vec()),
         ));
         elements
     };
@@ -522,20 +522,20 @@ fn native_pixel_data_holds_exactly_the_frames_padded_to_even_length() {
 fn pixel_elements_follow_the_transfer_syntax() {
     let tmp = tempfile::tempdir().unwrap();
     let float = || {
-        DataElement::new(
+        Element::new(
             tags::FLOAT_PIXEL_DATA,
-            VR::OF,
-            PrimitiveValue::F32(vec![0.0f32; 1].into()),
+            Vr::OF,
+            PrimitiveValue::F32(vec![0.0f32; 1]),
         )
     };
     let url = |value: &str| {
-        DataElement::new(
+        Element::new(
             tags::PIXEL_DATA_PROVIDER_URL,
-            VR::UR,
+            Vr::UR,
             PrimitiveValue::from(value),
         )
     };
-    let with = |extra: Vec<InMemElement>| {
+    let with = |extra: Vec<Element>| {
         let mut elements = image_pixel(1, 1);
         elements.extend(extra);
         elements
@@ -631,9 +631,9 @@ fn data_sets_not_encoded_in_the_declared_transfer_syntax_fail() {
 fn deflated_data_sets_inflate_and_undeflated_bytes_fail() {
     let tmp = tempfile::tempdir().unwrap();
     let mut elements = image_pixel(1, 2);
-    elements.push(DataElement::new(
+    elements.push(Element::new(
         tags::PIXEL_DATA,
-        VR::OB,
+        Vr::OB,
         PrimitiveValue::from(vec![1u8, 2]),
     ));
     let deflated = write_raw(
@@ -646,7 +646,7 @@ fn deflated_data_sets_inflate_and_undeflated_bytes_fail() {
     assert_passes(&deflated);
     // Explicit VR Little Endian bytes after a File Meta group that declares
     // the deflated syntax: they are not an RFC 1951 stream.
-    let meta = FileMetaTableBuilder::new()
+    let meta = FileMetaBuilder::new()
         .media_storage_sop_class_uid(SECONDARY_CAPTURE)
         .media_storage_sop_instance_uid("1.2.826.0.1.3680043.10.999.501")
         .transfer_syntax(uids::DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN)
@@ -654,7 +654,7 @@ fn deflated_data_sets_inflate_and_undeflated_bytes_fail() {
         .unwrap();
     let mut bytes = vec![0u8; 128];
     bytes.extend_from_slice(b"DICM");
-    meta.write(&mut bytes).unwrap();
+    wsi_dicom_core::write_meta(&mut bytes, &meta).unwrap();
     bytes.extend(native(b"OB", &[1, 2]));
     let undeflated = tmp.path().join("undeflated.dcm");
     std::fs::write(&undeflated, bytes).unwrap();
@@ -679,9 +679,9 @@ fn objects_without_image_pixels_or_multiple_frames_are_not_failed_for_them() {
     // An SR or RT object has no Image Pixel Module and no Pixel Data.
     assert_passes(&write(
         "document.dcm",
-        vec![DataElement::new(
+        vec![Element::new(
             tags::MODALITY,
-            VR::CS,
+            Vr::CS,
             PrimitiveValue::from("SR"),
         )],
         &[],

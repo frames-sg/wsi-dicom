@@ -21,10 +21,10 @@ mod tests;
 
 use std::path::Path;
 
-use dicom_core::value::Value;
-use dicom_core::Tag;
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::{DefaultDicomObject, InMemDicomObject};
+use wsi_dicom_core::Tag;
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile};
 
 use super::iod::{Family, EDITION};
 use super::pixel_structure::{dicom_frame_count, optional_u64_values, visit_encapsulated_frames};
@@ -43,10 +43,10 @@ pub(super) use jpeg_ls::first_scan_near as jpeg_ls_first_scan_near;
 /// itself is the pixel-structure and image-metadata checks' to judge.
 pub(super) fn run_codestream_check(
     path: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     max_frame_bytes: usize,
 ) -> ValidationCheck {
-    let syntax = object.meta().transfer_syntax.trim_end_matches('\0');
+    let syntax = object.meta().transfer_syntax().trim_end_matches('\0');
     let Some(codec) = Codec::of(syntax).map(|codec| codec.limited_to(max_frame_bytes)) else {
         return intrinsic_check(
             CODESTREAM_RULE,
@@ -73,7 +73,7 @@ pub(super) fn run_codestream_check(
 /// `syntax` encapsulates no codestream this rule parses.
 pub(crate) fn check_retrieved_frames(
     path: &Path,
-    object: &InMemDicomObject,
+    object: &Dataset,
     syntax: &str,
     frames: &[(usize, &[u8])],
     max_frame_bytes: usize,
@@ -103,7 +103,7 @@ pub(crate) fn check_retrieved_frames(
 }
 
 fn check_frames(
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     syntax: &str,
     codec: Codec,
     max_frame_bytes: usize,
@@ -296,7 +296,7 @@ struct Declared {
 }
 
 impl Declared {
-    fn read(object: &InMemDicomObject, syntax: &str) -> Self {
+    fn read(object: &Dataset, syntax: &str) -> Self {
         let attribute = |tag: Tag, name: &'static str| Attribute {
             name,
             value: object

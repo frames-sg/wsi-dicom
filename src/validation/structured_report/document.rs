@@ -9,9 +9,9 @@
 
 use std::collections::BTreeMap;
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Tag;
 
 use super::tree::{with_accompanying, Tree};
 use super::{
@@ -23,8 +23,6 @@ use crate::validation::iod::structured_report::DocumentConstraints;
 use crate::validation::iod::{code_identifier, is_code, items, string_value};
 use crate::validation::transfer_syntaxes::smpte_st2110;
 
-/// Display URI (0040,E012), which the standard dictionary of dicom-rs 0.9
-/// predates.
 const DISPLAY_URI: Tag = Tag(0x0040, 0xE012);
 /// The SR Document Storage SOP Classes a Predecessor Document may be
 /// (PS3.4 Table B.5-1).
@@ -36,7 +34,7 @@ const MANIFEST_WITH_DESCRIPTION: (&str, &str) = ("DCM", "131560");
 const IMAGE_LIBRARY: (&str, &str) = ("DCM", "111028");
 
 pub(super) fn check(
-    root: &InMemDicomObject,
+    root: &Dataset,
     tree: &Tree<'_>,
     constraints: &DocumentConstraints,
     findings: &mut Findings,
@@ -61,7 +59,7 @@ pub(super) fn check(
 
 /// Table C.17-2: "A Value of \"VERIFIED\" shall be used only when the Value
 /// of Completion Flag (0040,A491) is \"COMPLETE\"."
-fn verification(root: &InMemDicomObject, findings: &mut Findings) {
+fn verification(root: &Dataset, findings: &mut Findings) {
     let verification = string_value(root, tags::VERIFICATION_FLAG, 1);
     let completion = string_value(root, tags::COMPLETION_FLAG, 1);
     if verification.as_deref() == Some("VERIFIED") && completion.as_deref() != Some("COMPLETE") {
@@ -83,7 +81,7 @@ struct Person {
 }
 
 impl Person {
-    fn of(item: &InMemDicomObject, name: Tag, codes: Tag) -> Self {
+    fn of(item: &Dataset, name: Tag, codes: Tag) -> Self {
         let code = items(item, codes).first().and_then(|code| {
             Some((
                 string_value(code, tags::CODING_SCHEME_DESIGNATOR, 1)?,
@@ -106,7 +104,7 @@ impl Person {
 /// C.17.2.5: "An individual shall not be identified in both the Verifying
 /// Observer Sequence (as the legal authenticator) and in the Participant
 /// Sequence as an Attestor."
-fn attestors(root: &InMemDicomObject, findings: &mut Findings) {
+fn attestors(root: &Dataset, findings: &mut Findings) {
     let verifiers: Vec<Person> = items(root, tags::VERIFYING_OBSERVER_SEQUENCE)
         .iter()
         .map(|item| {
@@ -190,7 +188,7 @@ struct Evidence {
 }
 
 impl Evidence {
-    fn of(root: &InMemDicomObject, (tag, name): (Tag, &'static str)) -> Self {
+    fn of(root: &Dataset, (tag, name): (Tag, &'static str)) -> Self {
         let mut instances = BTreeMap::new();
         let mut studies = Vec::new();
         for (position, study) in items(root, tag).iter().enumerate() {
@@ -320,7 +318,7 @@ fn descendants(tree: &Tree<'_>, index: usize) -> Vec<usize> {
     found
 }
 
-fn concept_is(object: &InMemDicomObject, (scheme, value): (&str, &str)) -> bool {
+fn concept_is(object: &Dataset, (scheme, value): (&str, &str)) -> bool {
     items(object, tags::CONCEPT_NAME_CODE_SEQUENCE)
         .first()
         .is_some_and(|code| is_code(code, scheme, value))
@@ -348,7 +346,7 @@ fn classes(referenced: &References, current: &Evidence, findings: &mut Findings)
 }
 
 /// The document's own Study Instance UID.
-fn own_study(root: &InMemDicomObject) -> Option<String> {
+fn own_study(root: &Dataset) -> Option<String> {
     string_value(root, tags::STUDY_INSTANCE_UID, 1)
 }
 
@@ -357,7 +355,7 @@ fn own_study(root: &InMemDicomObject) -> Option<String> {
 /// or more other Studies, this document shall be duplicated into each of
 /// those other Studies, and the duplicates shall be referenced in the
 /// Identical Documents Sequence (0040,A525)."
-fn identical_studies(root: &InMemDicomObject, current: &Evidence, findings: &mut Findings) {
+fn identical_studies(root: &Dataset, current: &Evidence, findings: &mut Findings) {
     let Some(own) = own_study(root) else {
         return;
     };
@@ -387,7 +385,7 @@ fn identical_studies(root: &InMemDicomObject, current: &Evidence, findings: &mut
 /// TID 2010: "When the Row 1 Concept Name is (131560, DCM, \"Manifest with
 /// Description\") then all referenced instances shall be in the same Study
 /// as the KOS."
-fn manifest_study(root: &InMemDicomObject, current: &Evidence, findings: &mut Findings) {
+fn manifest_study(root: &Dataset, current: &Evidence, findings: &mut Findings) {
     if !concept_is(root, MANIFEST_WITH_DESCRIPTION) {
         return;
     }
@@ -413,7 +411,7 @@ fn manifest_study(root: &InMemDicomObject, current: &Evidence, findings: &mut Fi
 /// Table C.17-2: Predecessor Documents "Shall refer to SR SOP Instances ...
 /// whose content has been wholly or partially included in this document",
 /// which is another document than this one.
-fn predecessors(root: &InMemDicomObject, findings: &mut Findings) {
+fn predecessors(root: &Dataset, findings: &mut Findings) {
     let own = string_value(root, tags::SOP_INSTANCE_UID, 1);
     for sop in listed_instances(root, tags::PREDECESSOR_DOCUMENTS_SEQUENCE) {
         let Some(uid) = string_value(sop, tags::REFERENCED_SOP_INSTANCE_UID, 1) else {
@@ -441,7 +439,7 @@ fn predecessors(root: &InMemDicomObject, findings: &mut Findings) {
 
 /// C.17.2.2: the Identical Documents Sequence references "all other
 /// duplicate SOP Instances", "stored with different SOP Instance UIDs".
-fn own_duplicate(root: &InMemDicomObject, findings: &mut Findings) {
+fn own_duplicate(root: &Dataset, findings: &mut Findings) {
     let Some(own) = string_value(root, tags::SOP_INSTANCE_UID, 1) else {
         return;
     };
@@ -462,7 +460,7 @@ fn own_duplicate(root: &InMemDicomObject, findings: &mut Findings) {
 /// authority, path, and query components in accordance with RFC 3986";
 /// Table C.17-3a: "When computing the MAC, only Transfer Syntaxes that
 /// explicitly include the VR and use Little Endian encoding shall be used."
-fn hierarchical_references(root: &InMemDicomObject, findings: &mut Findings) {
+fn hierarchical_references(root: &Dataset, findings: &mut Findings) {
     for (tag, name) in HIERARCHICAL_SEQUENCES {
         for (position, study) in items(root, tag).iter().enumerate() {
             let place = || format!("{name}[{}]", position + 1);
@@ -486,11 +484,7 @@ fn hierarchical_references(root: &InMemDicomObject, findings: &mut Findings) {
     }
 }
 
-fn mac_transfer_syntax(
-    mac: &InMemDicomObject,
-    place: &dyn Fn() -> String,
-    findings: &mut Findings,
-) {
+fn mac_transfer_syntax(mac: &Dataset, place: &dyn Fn() -> String, findings: &mut Findings) {
     let Some(uid) = string_value(mac, tags::MAC_CALCULATION_TRANSFER_SYNTAX_UID, 1) else {
         return;
     };

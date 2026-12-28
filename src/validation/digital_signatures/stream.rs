@@ -7,16 +7,13 @@
 
 use std::io::{self, BufWriter, Write};
 
-use dicom_core::value::Value;
-use dicom_core::{DataElementHeader, Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_encoding::encode::explicit_le::ExplicitVRLittleEndianEncoder;
-use dicom_encoding::encode::EncoderFor;
-use dicom_encoding::text::SpecificCharacterSet;
-use dicom_object::mem::InMemElement;
-use dicom_object::InMemDicomObject;
-use dicom_parser::stateful::encode::StatefulEncoder;
 use sha2::digest::DynDigest;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Element;
+use wsi_dicom_core::Value;
+use wsi_dicom_core::{write_primitive_value, CharacterSet, Encoding};
+use wsi_dicom_core::{ElementHeader, Tag, Vr};
 
 use super::{character_set, excluded_from_signature, EDITION, MAX_NESTING};
 use crate::validation::iod::element_label;
@@ -62,7 +59,7 @@ impl MacSyntax<'_> {
     /// Pixel Data is hashed as the file encodes it, which is how the MAC
     /// Calculation Transfer Syntax encodes it when the two are the same, or
     /// when both leave it native.
-    fn pixel_data(&self, element: &InMemElement) -> Result<(), String> {
+    fn pixel_data(&self, element: &Element) -> Result<(), String> {
         let encapsulated = matches!(element.value(), Value::PixelSequence(_));
         if self.uid == self.file || !(encapsulated || self.encapsulated) {
             return Ok(());
@@ -99,9 +96,9 @@ impl<'s, W: Write> MacStream<'s, W> {
     /// Data Set order, except those no MAC includes (C.12.1.1.3.1.1).
     pub(super) fn signed(
         &mut self,
-        data_set: &InMemDicomObject,
+        data_set: &Dataset,
         signed: &[Tag],
-        charset: &SpecificCharacterSet,
+        charset: &CharacterSet,
     ) -> Result<(), String> {
         for element in data_set
             .iter()
@@ -116,10 +113,10 @@ impl<'s, W: Write> MacStream<'s, W> {
     /// of Signer, Signature, Certified Timestamp Type and Certified Timestamp.
     pub(super) fn signature_item(
         &mut self,
-        item: &InMemDicomObject,
-        inherited: &SpecificCharacterSet,
+        item: &Dataset,
+        inherited: &CharacterSet,
     ) -> Result<(), String> {
-        let charset = character_set(item).unwrap_or_else(|| inherited.clone());
+        let charset = character_set(item).unwrap_or(*inherited);
         for element in item
             .iter()
             .filter(|element| !UNSIGNED.contains(&element.header().tag) && signable(element))
@@ -135,8 +132,8 @@ impl<'s, W: Write> MacStream<'s, W> {
 
     fn element(
         &mut self,
-        element: &InMemElement,
-        charset: &SpecificCharacterSet,
+        element: &Element,
+        charset: &CharacterSet,
         depth: usize,
     ) -> Result<(), String> {
         let header = element.header();
@@ -145,15 +142,17 @@ impl<'s, W: Write> MacStream<'s, W> {
         }
         match element.value() {
             Value::Sequence(sequence) => self.sequence(header, sequence.items(), charset, depth),
-            Value::Primitive(_) if header.vr == VR::SQ => {
+            Value::Primitive(_) if header.vr == Vr::SQ => {
                 self.sequence(header, &[], charset, depth)
             }
-            Value::Primitive(value) => StatefulEncoder::new(
+            Value::Primitive(value) => write_primitive_value(
                 &mut self.out,
-                EncoderFor::new(ExplicitVRLittleEndianEncoder::default()),
-                charset.clone(),
+                header.tag,
+                header.vr,
+                value,
+                Encoding::ExplicitLittle,
+                charset,
             )
-            .encode_primitive_element(header, value)
             .map_err(|error| {
                 format!(
                     "{} cannot be encoded for its MAC: {error} (PS3.3 {EDITION} C.12.1.1.3.1.2)",
@@ -178,9 +177,9 @@ impl<'s, W: Write> MacStream<'s, W> {
     /// A Sequence and, recursively, every signable Data Element of its Items.
     fn sequence(
         &mut self,
-        header: &DataElementHeader,
-        items: &[InMemDicomObject],
-        charset: &SpecificCharacterSet,
+        header: &ElementHeader,
+        items: &[Dataset],
+        charset: &CharacterSet,
         depth: usize,
     ) -> Result<(), String> {
         if depth >= MAX_NESTING {
@@ -192,7 +191,7 @@ impl<'s, W: Write> MacStream<'s, W> {
         self.head(header)?;
         for item in items {
             self.raw(&ITEM)?;
-            let charset = character_set(item).unwrap_or_else(|| charset.clone());
+            let charset = character_set(item).unwrap_or(*charset);
             for element in item.iter().filter(|element| signable(element)) {
                 self.element(element, &charset, depth + 1)?;
             }
@@ -201,7 +200,7 @@ impl<'s, W: Write> MacStream<'s, W> {
     }
 
     /// The Tag, VR and reserved field, without the Value Length.
-    fn head(&mut self, header: &DataElementHeader) -> Result<(), String> {
+    fn head(&mut self, header: &ElementHeader) -> Result<(), String> {
         let [group_low, group_high] = header.tag.group().to_le_bytes();
         let [element_low, element_high] = header.tag.element().to_le_bytes();
         let [vr_first, vr_second] = header.vr.to_bytes();
@@ -228,7 +227,7 @@ impl<'s, W: Write> MacStream<'s, W> {
     }
 }
 
-fn signable(element: &InMemElement) -> bool {
+fn signable(element: &Element) -> bool {
     excluded_from_signature(element.header().tag, Some(element)).is_none()
 }
 

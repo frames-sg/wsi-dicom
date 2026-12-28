@@ -5,9 +5,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use dicom_core::{Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::{Tag, Vr};
 
 use super::client::{Exchange, Method, Redirects, Request};
 use super::instance::{only_instance, stage_file, ANY_SYNTAX_ACCEPT};
@@ -29,22 +29,22 @@ const COERCION: u16 = 0xB000;
 const DISCARDED: u16 = 0xB006;
 /// The VRs whose Values the Metadata holds as the Strings the file holds,
 /// compared to find coerced Attributes.
-const COMPARED_VRS: [VR; 15] = [
-    VR::AE,
-    VR::AS,
-    VR::CS,
-    VR::DA,
-    VR::DT,
-    VR::LO,
-    VR::LT,
-    VR::PN,
-    VR::SH,
-    VR::ST,
-    VR::TM,
-    VR::UC,
-    VR::UI,
-    VR::UR,
-    VR::UT,
+const COMPARED_VRS: [Vr; 15] = [
+    Vr::AE,
+    Vr::AS,
+    Vr::CS,
+    Vr::DA,
+    Vr::DT,
+    Vr::LO,
+    Vr::LT,
+    Vr::PN,
+    Vr::SH,
+    Vr::ST,
+    Vr::TM,
+    Vr::UC,
+    Vr::UI,
+    Vr::UR,
+    Vr::UT,
 ];
 
 /// STOW-RS of the file the user named (10.5): one application/dicom part
@@ -110,7 +110,7 @@ pub(super) fn run(session: &mut Session<'_>) {
 /// The file to store: its bytes, its Data Set before Pixel Data, its UIDs.
 struct Staged {
     bytes: Vec<u8>,
-    object: InMemDicomObject,
+    object: Dataset,
     study: String,
     series: String,
     instance: String,
@@ -122,9 +122,9 @@ fn stage(path: &Path, max_bytes: u64) -> Result<Staged, String> {
         .and_then(|file| read_at_most(file, max_bytes))
         .map_err(|err| format!("cannot read {}: {err}", path.display()))?
         .ok_or_else(|| format!("{} exceeds max_input_bytes={max_bytes}", path.display()))?;
-    let object = dicom_object::OpenFileOptions::new()
+    let object = wsi_dicom_core::OpenFileOptions::new()
         .read_until(tags::PIXEL_DATA)
-        .from_reader(bytes.as_slice())
+        .from_bytes(bytes.as_slice())
         .map_err(|err| format!("{} is not a PS3.10 file: {err}", path.display()))?;
     let uid = |tag, name: &str| {
         text(&object, tag).ok_or_else(|| format!("{} has no {name}", path.display()))
@@ -161,7 +161,7 @@ struct Stored {
 }
 
 /// The Items of Sequence `tag`, or none.
-fn items(object: &InMemDicomObject, tag: Tag) -> &[InMemDicomObject] {
+fn items(object: &Dataset, tag: Tag) -> &[Dataset] {
     object
         .get(tag)
         .and_then(|element| element.items())
@@ -270,7 +270,7 @@ fn appropriate_status(
     exchange: &Exchange,
     failed: usize,
     warned: bool,
-    module: &InMemDicomObject,
+    module: &Dataset,
 ) {
     let line = exchange.request_line();
     let other_failures = !items(module, tags::OTHER_FAILURES_SEQUENCE).is_empty();
@@ -291,7 +291,7 @@ fn appropriate_status(
 /// The stored Instance's Item: its SOP Class, Retrieve URL, and each
 /// Original Attributes Sequence Item's one Modified Attributes Sequence
 /// Item (I.1: "Only a single Item shall be included in this sequence").
-fn referenced_item(verdict: &mut Verdict, line: &str, item: &InMemDicomObject, staged: &Staged) {
+fn referenced_item(verdict: &mut Verdict, line: &str, item: &Dataset, staged: &Staged) {
     if text(item, tags::REFERENCED_SOP_CLASS_UID).as_deref() != Some(staged.class.as_str()) {
         verdict.fail(format!(
             "{line}: the Referenced SOP Sequence Item's Referenced SOP Class UID is not {} ({})",
@@ -369,7 +369,7 @@ fn coercion(
     verdict: &mut Verdict,
     exchange: &Exchange,
     staged: &Staged,
-    stored: &InMemDicomObject,
+    stored: &Dataset,
     outcome: &Stored,
 ) {
     let line = exchange.request_line();

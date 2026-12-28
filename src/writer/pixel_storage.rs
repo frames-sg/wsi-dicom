@@ -7,11 +7,11 @@ use std::path::Path;
 use std::path::PathBuf;
 
 #[cfg(test)]
-use dicom_core::{DataElement, PrimitiveValue, VR};
+use wsi_dicom_core::tags;
 #[cfg(test)]
-use dicom_dictionary_std::tags;
+use wsi_dicom_core::{Dataset, FileMetaBuilder};
 #[cfg(test)]
-use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
+use wsi_dicom_core::{Element, PrimitiveValue, Vr};
 
 use super::frame_index::FrameIndexSpool;
 use super::pixel_data::{
@@ -136,8 +136,8 @@ impl Drop for PixelDataSpool {
 #[cfg(test)]
 pub(crate) fn write_dicom_object_with_spooled_pixel_data(
     path: &Path,
-    mut object: InMemDicomObject,
-    meta: FileMetaTableBuilder,
+    mut object: Dataset,
+    meta: FileMetaBuilder,
     overwrite: bool,
     spool: &mut PixelDataSpool,
 ) -> Result<(), Error> {
@@ -154,15 +154,15 @@ pub(crate) fn write_dicom_object_with_spooled_pixel_data(
         lengths.push(record.raw_len);
         Ok(())
     })?;
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::EXTENDED_OFFSET_TABLE,
-        VR::OV,
-        PrimitiveValue::U64(offsets.into()),
+        Vr::OV,
+        PrimitiveValue::U64(offsets),
     ));
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::EXTENDED_OFFSET_TABLE_LENGTHS,
-        VR::OV,
-        PrimitiveValue::U64(lengths.into()),
+        Vr::OV,
+        PrimitiveValue::U64(lengths),
     ));
 
     write_dicom_object_with_pixel_data(path, object, meta, overwrite, |file| {

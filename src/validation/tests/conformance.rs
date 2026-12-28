@@ -4,7 +4,7 @@ use super::*;
 fn intrinsic_wsi_icc_rule_fails_even_when_external_validators_pass() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = export_valid_color_wsi_for_validation(tmp.path(), "invalid-icc");
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     let mut optical_path_sequence = object.take(tags::OPTICAL_PATH_SEQUENCE).unwrap();
     let optical_paths = optical_path_sequence.items_mut().unwrap();
     let mut profile = optical_paths[0]
@@ -14,9 +14,9 @@ fn intrinsic_wsi_icc_rule_fails_even_when_external_validators_pass() {
         .unwrap()
         .into_owned();
     profile[12..16].copy_from_slice(b"mntr");
-    optical_paths[0].put(DataElement::new(
+    optical_paths[0].put(Element::new(
         tags::ICC_PROFILE,
-        VR::OB,
+        Vr::OB,
         PrimitiveValue::from(profile),
     ));
     object.put(optical_path_sequence);
@@ -104,7 +104,7 @@ fn corrected_producer_output_passes_all_versioned_intrinsic_wsi_rules() {
 fn core_image_profile_rule_rejects_missing_acquisition_datetime() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = export_valid_color_wsi_for_validation(tmp.path(), "missing-acquisition-datetime");
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     object.take(tags::ACQUISITION_DATE_TIME).unwrap();
     object.write_to_file(&path).unwrap();
 
@@ -115,7 +115,7 @@ fn core_image_profile_rule_rejects_missing_acquisition_datetime() {
 fn core_image_profile_rule_rejects_missing_type_two_acquisition_context() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = export_valid_color_wsi_for_validation(tmp.path(), "missing-acquisition-context");
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     object.take(tags::ACQUISITION_CONTEXT_SEQUENCE).unwrap();
     object.write_to_file(&path).unwrap();
 
@@ -126,7 +126,7 @@ fn core_image_profile_rule_rejects_missing_type_two_acquisition_context() {
 fn core_image_profile_rule_rejects_missing_enhanced_equipment_identity() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = export_valid_color_wsi_for_validation(tmp.path(), "missing-manufacturer");
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     object.take(tags::MANUFACTURER).unwrap();
     object.write_to_file(&path).unwrap();
 
@@ -137,7 +137,7 @@ fn core_image_profile_rule_rejects_missing_enhanced_equipment_identity() {
 fn slide_coordinate_system_rule_rejects_missing_origin() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = export_valid_color_wsi_for_validation(tmp.path(), "missing-origin");
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     object
         .take(tags::TOTAL_PIXEL_MATRIX_ORIGIN_SEQUENCE)
         .unwrap();
@@ -150,10 +150,10 @@ fn slide_coordinate_system_rule_rejects_missing_origin() {
 fn optical_path_structure_rule_rejects_count_mismatch() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = export_valid_color_wsi_for_validation(tmp.path(), "optical-path-count");
-    let mut object = dicom_object::open_file(&path).unwrap();
-    object.put(DataElement::new(
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
+    object.put(Element::new(
         tags::NUMBER_OF_OPTICAL_PATHS,
-        VR::UL,
+        Vr::UL,
         PrimitiveValue::from(2_u32),
     ));
     object.write_to_file(&path).unwrap();
@@ -165,7 +165,7 @@ fn optical_path_structure_rule_rejects_count_mismatch() {
 fn specimen_container_rule_rejects_missing_type_two_preparation_sequence() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = export_valid_color_wsi_for_validation(tmp.path(), "missing-preparation");
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     let mut descriptions = object.take(tags::SPECIMEN_DESCRIPTION_SEQUENCE).unwrap();
     descriptions.items_mut().unwrap()[0]
         .take(tags::SPECIMEN_PREPARATION_SEQUENCE)
@@ -182,14 +182,14 @@ fn specimen_container_rule_rejects_missing_type_two_preparation_sequence() {
 #[test]
 fn specimen_container_rule_reads_the_container_type_from_any_code_value_attribute() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let container_type = |identifier: Tag, vr: VR, value: &str| {
-        DataElement::new(
+    let container_type = |identifier: Tag, vr: Vr, value: &str| {
+        Element::new(
             tags::CONTAINER_TYPE_CODE_SEQUENCE,
-            VR::SQ,
-            DataSetSequence::from(vec![item(vec![
+            Vr::SQ,
+            Sequence::from(vec![item(vec![
                 text(identifier, vr, value),
-                text(tags::CODING_SCHEME_DESIGNATOR, VR::SH, "SCT"),
-                text(tags::CODE_MEANING, VR::LO, "Microscope slide"),
+                text(tags::CODING_SCHEME_DESIGNATOR, Vr::SH, "SCT"),
+                text(tags::CODE_MEANING, Vr::LO, "Microscope slide"),
             ])]),
         )
     };
@@ -213,7 +213,7 @@ fn specimen_container_rule_reads_the_container_type_from_any_code_value_attribut
             .clone()
     };
     let slide = edited_wsi(tmp.path(), "long-coded-slide", |object| {
-        object.put(container_type(tags::LONG_CODE_VALUE, VR::UC, "433466003"));
+        object.put(container_type(tags::LONG_CODE_VALUE, Vr::UC, "433466003"));
     });
     let report = core(&slide);
     let container = check(&report, "intrinsic-wsi-dicom-specimen-container");
@@ -230,7 +230,7 @@ fn specimen_container_rule_reads_the_container_type_from_any_code_value_attribut
         presence.message
     );
     let other = edited_wsi(tmp.path(), "long-coded-other", |object| {
-        object.put(container_type(tags::LONG_CODE_VALUE, VR::UC, "434711009"));
+        object.put(container_type(tags::LONG_CODE_VALUE, Vr::UC, "434711009"));
     });
     let container = check(&core(&other), "intrinsic-wsi-dicom-specimen-container");
     assert_eq!(container.status, ValidationStatus::Failed);
@@ -255,22 +255,18 @@ fn clinical_identity_set_rule_rejects_patient_conflict_within_study() {
     std::fs::copy(first_source, &first).unwrap();
     std::fs::copy(second_source, &second).unwrap();
 
-    let first_object = dicom_object::open_file(&first).unwrap();
+    let first_object = wsi_dicom_core::open_file(&first).unwrap();
     let study_uid = first_object
         .element(tags::STUDY_INSTANCE_UID)
         .unwrap()
         .to_str()
         .unwrap()
         .into_owned();
-    let mut object = dicom_object::open_file(&second).unwrap();
-    object.put(DataElement::new(
-        tags::STUDY_INSTANCE_UID,
-        VR::UI,
-        study_uid,
-    ));
-    object.put(DataElement::new(
+    let mut object = wsi_dicom_core::open_file(&second).unwrap();
+    object.put(Element::new(tags::STUDY_INSTANCE_UID, Vr::UI, study_uid));
+    object.put(Element::new(
         tags::PATIENT_ID,
-        VR::LO,
+        Vr::LO,
         "CONFLICTING-PATIENT",
     ));
     object.write_to_file(&second).unwrap();
@@ -295,7 +291,7 @@ fn clinical_identity_set_rule_rejects_patient_conflict_within_study() {
 fn clinical_identity_set_rule_rejects_missing_patient_type_two_attribute() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = export_valid_color_wsi_for_validation(tmp.path(), "missing-birth-date");
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     object.take(tags::PATIENT_BIRTH_DATE).unwrap();
     object.write_to_file(&path).unwrap();
 
@@ -306,7 +302,7 @@ fn clinical_identity_set_rule_rejects_missing_patient_type_two_attribute() {
 fn tile_geometry_rule_rejects_duplicate_tiled_full_position() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = export_valid_color_wsi_grid_for_validation(tmp.path(), "duplicate-tile", 4, 4, 2);
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     let mut per_frame = object
         .take(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE)
         .unwrap();
@@ -331,15 +327,15 @@ fn tile_geometry_rule_rejects_duplicate_tiled_full_position() {
 fn tile_geometry_rule_requires_imaged_volume_only_for_volume_images() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = export_valid_color_wsi_for_validation(tmp.path(), "no-imaged-volume");
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     object.take(tags::IMAGED_VOLUME_WIDTH).unwrap();
     object.write_to_file(&path).unwrap();
     assert_intrinsic_rule_fails(&path, "intrinsic-wsi-dicom-tile-geometry");
 
     // PS3.3 C.8.12.4 requires Imaged Volume Width only for VOLUME images.
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::IMAGE_TYPE,
-        VR::CS,
+        Vr::CS,
         "ORIGINAL\\PRIMARY\\LABEL\\NONE",
     ));
     object.write_to_file(&path).unwrap();
@@ -366,13 +362,13 @@ fn tile_geometry_rule_requires_imaged_volume_only_for_volume_images() {
 fn identity_set_rule_rejects_file_meta_and_dataset_sop_mismatch() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = export_valid_color_wsi_for_validation(tmp.path(), "sop-mismatch");
-    let mut object = dicom_object::open_file(&path).unwrap();
-    object.put(DataElement::new(
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
+    object.put(Element::new(
         tags::SOP_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         "1.2.826.0.1.3680043.10.999.399",
     ));
-    object.write_to_file(&path).unwrap();
+    object.write_to_file_structural(&path).unwrap();
 
     assert_intrinsic_rule_fails(&path, "intrinsic-wsi-dicom-identity-set");
 }
@@ -381,10 +377,10 @@ fn identity_set_rule_rejects_file_meta_and_dataset_sop_mismatch() {
 fn image_metadata_rule_rejects_samples_and_photometric_contradiction() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = export_valid_color_wsi_for_validation(tmp.path(), "samples-mismatch");
-    let mut object = dicom_object::open_file(&path).unwrap();
-    object.put(DataElement::new(
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
+    object.put(Element::new(
         tags::SAMPLES_PER_PIXEL,
-        VR::US,
+        Vr::US,
         PrimitiveValue::from(1_u16),
     ));
     object.write_to_file(&path).unwrap();
@@ -397,39 +393,31 @@ fn versioned_intrinsic_wsi_rules_reject_targeted_metadata_mutations() {
     let tmp = tempfile::tempdir().expect("tempdir");
 
     let monochrome = export_valid_color_wsi_for_validation(tmp.path(), "monochrome");
-    let mut object = dicom_object::open_file(&monochrome).unwrap();
-    object.put(DataElement::new(
+    let mut object = wsi_dicom_core::open_file(&monochrome).unwrap();
+    object.put(Element::new(
         tags::PHOTOMETRIC_INTERPRETATION,
-        VR::CS,
+        Vr::CS,
         "MONOCHROME2",
     ));
     object.write_to_file(&monochrome).unwrap();
     assert_intrinsic_rule_fails(&monochrome, "intrinsic-wsi-dicom-monochrome-presentation");
 
     let lossy = export_valid_color_wsi_for_validation(tmp.path(), "lossy");
-    let mut object = dicom_object::open_file(&lossy).unwrap();
-    object.put(DataElement::new(
-        tags::LOSSY_IMAGE_COMPRESSION,
-        VR::CS,
-        "01",
-    ));
+    let mut object = wsi_dicom_core::open_file(&lossy).unwrap();
+    object.put(Element::new(tags::LOSSY_IMAGE_COMPRESSION, Vr::CS, "01"));
     object.write_to_file(&lossy).unwrap();
     assert_intrinsic_rule_fails(&lossy, "intrinsic-wsi-dicom-lossy-history");
 
     let specimen = export_valid_color_wsi_for_validation(tmp.path(), "specimen");
-    let mut object = dicom_object::open_file(&specimen).unwrap();
+    let mut object = wsi_dicom_core::open_file(&specimen).unwrap();
     let mut sequence = object.take(tags::SPECIMEN_DESCRIPTION_SEQUENCE).unwrap();
-    sequence.items_mut().unwrap()[0].put(DataElement::new(
-        tags::SPECIMEN_UID,
-        VR::UI,
-        "invalid-uid",
-    ));
+    sequence.items_mut().unwrap()[0].put(Element::new(tags::SPECIMEN_UID, Vr::UI, "invalid-uid"));
     object.put(sequence);
-    object.write_to_file(&specimen).unwrap();
+    object.write_to_file_structural(&specimen).unwrap();
     assert_intrinsic_rule_fails(&specimen, "intrinsic-wsi-dicom-specimen-identity");
 
     let dimension = export_valid_color_wsi_for_validation(tmp.path(), "dimension");
-    let mut object = dicom_object::open_file(&dimension).unwrap();
+    let mut object = wsi_dicom_core::open_file(&dimension).unwrap();
     let mut sequence = object.take(tags::DIMENSION_INDEX_SEQUENCE).unwrap();
     sequence.items_mut().unwrap().pop();
     object.put(sequence);
@@ -448,11 +436,11 @@ fn specimen_uid_set_rule_rejects_conflicting_identifier_scope() {
     std::fs::copy(&first, &first_copy).unwrap();
     std::fs::copy(&first, &second_copy).unwrap();
 
-    let mut second = dicom_object::open_file(&second_copy).unwrap();
+    let mut second = wsi_dicom_core::open_file(&second_copy).unwrap();
     let mut sequence = second.take(tags::SPECIMEN_DESCRIPTION_SEQUENCE).unwrap();
-    sequence.items_mut().unwrap()[0].put(DataElement::new(
+    sequence.items_mut().unwrap()[0].put(Element::new(
         tags::SPECIMEN_IDENTIFIER,
-        VR::LO,
+        Vr::LO,
         "CONFLICTING-SPECIMEN",
     ));
     second.put(sequence);
@@ -485,15 +473,15 @@ fn pyramid_geometry_rule_rejects_inconsistent_physical_extent() {
     std::fs::copy(&source, &first).unwrap();
     std::fs::copy(&source, &second).unwrap();
 
-    let mut object = dicom_object::open_file(&second).unwrap();
+    let mut object = wsi_dicom_core::open_file(&second).unwrap();
     let mut shared = object
         .take(tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE)
         .unwrap();
     let shared_item = &mut shared.items_mut().unwrap()[0];
     let mut pixel_measures = shared_item.take(tags::PIXEL_MEASURES_SEQUENCE).unwrap();
-    pixel_measures.items_mut().unwrap()[0].put(DataElement::new(
+    pixel_measures.items_mut().unwrap()[0].put(Element::new(
         tags::PIXEL_SPACING,
-        VR::DS,
+        Vr::DS,
         "0.01\\0.01",
     ));
     shared_item.put(pixel_measures);
@@ -520,7 +508,7 @@ fn pyramid_geometry_rule_rejects_inconsistent_physical_extent() {
 fn source_relationship_rule_rejects_self_reference() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let path = export_valid_color_wsi_for_validation(tmp.path(), "self-source");
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     let sop_class = object
         .element(tags::SOP_CLASS_UID)
         .unwrap()
@@ -533,21 +521,21 @@ fn source_relationship_rule_rejects_self_reference() {
         .to_str()
         .unwrap()
         .into_owned();
-    let mut reference = InMemDicomObject::new_empty();
-    reference.put(DataElement::new(
+    let mut reference = Dataset::new();
+    reference.put(Element::new(
         tags::REFERENCED_SOP_CLASS_UID,
-        VR::UI,
+        Vr::UI,
         sop_class,
     ));
-    reference.put(DataElement::new(
+    reference.put(Element::new(
         tags::REFERENCED_SOP_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         sop_instance,
     ));
-    object.put(DataElement::new(
+    object.put(Element::new(
         tags::SOURCE_IMAGE_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![reference]),
+        Vr::SQ,
+        Sequence::from(vec![reference]),
     ));
     object.write_to_file(&path).unwrap();
 
@@ -566,29 +554,29 @@ fn source_relationship_rule_rejects_present_target_with_wrong_class() {
     std::fs::copy(owner_source, &owner_path).unwrap();
     std::fs::copy(target_source, &target_path).unwrap();
 
-    let target = dicom_object::open_file(&target_path).unwrap();
+    let target = wsi_dicom_core::open_file(&target_path).unwrap();
     let target_uid = target
         .element(tags::SOP_INSTANCE_UID)
         .unwrap()
         .to_str()
         .unwrap()
         .into_owned();
-    let mut owner = dicom_object::open_file(&owner_path).unwrap();
-    let mut reference = InMemDicomObject::new_empty();
-    reference.put(DataElement::new(
+    let mut owner = wsi_dicom_core::open_file(&owner_path).unwrap();
+    let mut reference = Dataset::new();
+    reference.put(Element::new(
         tags::REFERENCED_SOP_CLASS_UID,
-        VR::UI,
+        Vr::UI,
         "1.2.840.10008.5.1.4.1.1.2",
     ));
-    reference.put(DataElement::new(
+    reference.put(Element::new(
         tags::REFERENCED_SOP_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         target_uid,
     ));
-    owner.put(DataElement::new(
+    owner.put(Element::new(
         tags::SOURCE_IMAGE_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![reference]),
+        Vr::SQ,
+        Sequence::from(vec![reference]),
     ));
     owner.write_to_file(&owner_path).unwrap();
 
@@ -619,7 +607,7 @@ fn applicable_source_relationship_is_reported_after_other_corpus_checks() {
     std::fs::copy(owner_source, &owner_path).unwrap();
     std::fs::copy(target_source, &target_path).unwrap();
 
-    let target = dicom_object::open_file(&target_path).unwrap();
+    let target = wsi_dicom_core::open_file(&target_path).unwrap();
     let target_class = target
         .element(tags::SOP_CLASS_UID)
         .unwrap()
@@ -632,22 +620,22 @@ fn applicable_source_relationship_is_reported_after_other_corpus_checks() {
         .to_str()
         .unwrap()
         .into_owned();
-    let mut owner = dicom_object::open_file(&owner_path).unwrap();
-    let mut reference = InMemDicomObject::new_empty();
-    reference.put(DataElement::new(
+    let mut owner = wsi_dicom_core::open_file(&owner_path).unwrap();
+    let mut reference = Dataset::new();
+    reference.put(Element::new(
         tags::REFERENCED_SOP_CLASS_UID,
-        VR::UI,
+        Vr::UI,
         target_class,
     ));
-    reference.put(DataElement::new(
+    reference.put(Element::new(
         tags::REFERENCED_SOP_INSTANCE_UID,
-        VR::UI,
+        Vr::UI,
         target_uid,
     ));
-    owner.put(DataElement::new(
+    owner.put(Element::new(
         tags::SOURCE_IMAGE_SEQUENCE,
-        VR::SQ,
-        DataSetSequence::from(vec![reference]),
+        Vr::SQ,
+        Sequence::from(vec![reference]),
     ));
     owner.write_to_file(&owner_path).unwrap();
 
@@ -800,11 +788,8 @@ fn fragment_payload_ending_in_zero_is_preserved_for_validation() {
 
 #[test]
 fn encapsulated_frame_assembly_uses_offsets_and_extended_lengths() {
-    let sequence = dicom_core::value::PixelFragmentSequence::new_fragments(vec![
-        vec![1, 2],
-        vec![3, 0],
-        vec![4, 5],
-    ]);
+    let sequence =
+        wsi_dicom_core::PixelSequence::new_fragments(vec![vec![1, 2], vec![3, 0], vec![4, 5]]);
     let frames = super::assemble_encapsulated_frames(
         "1.2.840.10008.1.2.4.90",
         &sequence,
@@ -824,7 +809,7 @@ fn encapsulated_frame_assembly_rejects_extended_length_including_item_header() {
     const PRESERVED_FRAME_PAYLOAD_BYTES: usize = 116_106;
     const ITEM_HEADER_BYTES: u64 = 8;
 
-    let sequence = dicom_core::value::PixelFragmentSequence::new_fragments(vec![
+    let sequence = wsi_dicom_core::PixelSequence::new_fragments(vec![
         vec![0xA5; PRESERVED_FRAME_PAYLOAD_BYTES],
         vec![0x5A; 2],
     ]);
@@ -850,14 +835,14 @@ fn jpeg2000_frames_can_span_fragments_with_an_empty_offset_table() {
         0xff, 0x4f, 0xff, 0x64, 0, 9, 0, 0, 0xff, 0xd9, 0xff, 0x4f, 0, 0xff, 0xd9, 0,
     ];
     let second = vec![0xff, 0x4f, 0xff, 0xd9];
-    let sequence = dicom_core::value::PixelFragmentSequence::new_fragments(vec![
+    let sequence = wsi_dicom_core::PixelSequence::new_fragments(vec![
         first[..10].to_vec(),
         first[10..14].to_vec(),
         first[14..].to_vec(),
         second.clone(),
     ]);
     let frames = super::assemble_encapsulated_frames(
-        dicom_dictionary_std::uids::JPEG2000_LOSSLESS,
+        wsi_dicom_core::uids::JPEG2000_LOSSLESS,
         &sequence,
         2,
         None,
@@ -868,7 +853,7 @@ fn jpeg2000_frames_can_span_fragments_with_an_empty_offset_table() {
     .unwrap();
     assert_eq!(frames, vec![first, second]);
     assert!(super::assemble_encapsulated_frames(
-        dicom_dictionary_std::uids::HTJ2K_LOSSLESS,
+        wsi_dicom_core::uids::HTJ2K_LOSSLESS,
         &sequence,
         2,
         None,
@@ -881,8 +866,7 @@ fn jpeg2000_frames_can_span_fragments_with_an_empty_offset_table() {
 
 #[test]
 fn encapsulated_frame_assembly_rejects_ambiguous_fragment_mapping() {
-    let sequence =
-        dicom_core::value::PixelFragmentSequence::new_fragments(vec![vec![1], vec![2], vec![3]]);
+    let sequence = wsi_dicom_core::PixelSequence::new_fragments(vec![vec![1], vec![2], vec![3]]);
     let error = super::assemble_encapsulated_frames(
         "1.2.840.10008.1.2.4.90",
         &sequence,

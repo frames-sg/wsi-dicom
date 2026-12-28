@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use dicom_dictionary_std::{tags, uids};
-use dicom_object::{DefaultDicomObject, FileMetaTableBuilder, InMemDicomObject};
+use wsi_dicom_core::{tags, uids};
+use wsi_dicom_core::{Dataset, DicomFile, FileMetaBuilder};
 
 use super::json::Json;
 use super::model::{BulkReference, Stand};
@@ -65,7 +65,7 @@ pub(super) struct Evaluated {
     pub(super) notes: Option<OptionalConformance>,
     /// The object with its first candidate Transfer Syntax, for the set
     /// checks.
-    pub(super) reference: Option<DefaultDicomObject>,
+    pub(super) reference: Option<DicomFile>,
     pub(super) bulk: Vec<BulkReference>,
     /// Whether the Transfer Syntax is known, from the options, the run, the
     /// document or a single Available Transfer Syntax UID.
@@ -164,20 +164,20 @@ pub(super) fn instance(
     }
 }
 
-fn trimmed(object: &InMemDicomObject, tag: dicom_core::Tag) -> Option<String> {
+fn trimmed(object: &Dataset, tag: wsi_dicom_core::Tag) -> Option<String> {
     object
         .get(tag)
         .and_then(|element| element.to_str().ok())
         .map(|value| unpadded(&value).to_string())
 }
 
-fn sop_instance_uid(object: &InMemDicomObject) -> Option<String> {
+fn sop_instance_uid(object: &Dataset) -> Option<String> {
     trimmed(object, tags::SOP_INSTANCE_UID)
 }
 
 /// A single Available Transfer Syntax UID (0008,3002) names the one Transfer
 /// Syntax the origin server assures (PS3.4 C.6.1.1.5.2).
-fn available_transfer_syntax(object: &InMemDicomObject) -> Option<String> {
+fn available_transfer_syntax(object: &Dataset) -> Option<String> {
     let values = object
         .get(tags::AVAILABLE_TRANSFER_SYNTAX_UID)?
         .to_multi_str()
@@ -190,7 +190,7 @@ fn available_transfer_syntax(object: &InMemDicomObject) -> Option<String> {
 
 /// Table 8.7.3-2: an image's Transfer Syntaxes; Explicit VR Little Endian,
 /// the only one for Text and Other, for any other SOP Class.
-fn candidate_syntaxes(object: &InMemDicomObject) -> Vec<String> {
+fn candidate_syntaxes(object: &Dataset) -> Vec<String> {
     let sop_class = trimmed(object, tags::SOP_CLASS_UID).unwrap_or_default();
     if is_image_storage_sop_class(&sop_class) {
         IMAGE_TRANSFER_SYNTAXES
@@ -204,8 +204,8 @@ fn candidate_syntaxes(object: &InMemDicomObject) -> Vec<String> {
 
 /// `object` with File Meta Information naming `syntax` and the Data Set's
 /// SOP Class and Instance, which the File Meta checks are not shown.
-fn with_meta(object: &InMemDicomObject, syntax: &str) -> DefaultDicomObject {
-    let meta = FileMetaTableBuilder::new()
+fn with_meta(object: &Dataset, syntax: &str) -> DicomFile {
+    let meta = FileMetaBuilder::new()
         .media_storage_sop_class_uid(trimmed(object, tags::SOP_CLASS_UID).unwrap_or_default())
         .media_storage_sop_instance_uid(sop_instance_uid(object).unwrap_or_default())
         .transfer_syntax(syntax)
@@ -222,7 +222,7 @@ fn with_meta(object: &InMemDicomObject, syntax: &str) -> DefaultDicomObject {
 /// skipped, and none reads `path`, the document's label.
 fn object_checks(
     path: &Path,
-    object: &DefaultDicomObject,
+    object: &DicomFile,
     unavailable: &Unavailable,
     options: &ValidationOptions,
 ) -> (Vec<ValidationCheck>, Option<OptionalNotes>) {
@@ -379,7 +379,7 @@ fn mark_codestream_dependence(checks: &mut [ValidationCheck]) {
 fn override_unencoded(
     checks: &mut Vec<ValidationCheck>,
     path: &Path,
-    object: &InMemDicomObject,
+    object: &Dataset,
     bulk: &[BulkReference],
     fetched: &BTreeMap<String, Vec<u8>>,
     referenced: bool,
@@ -446,7 +446,7 @@ fn override_unencoded(
 
 /// Whether a Digital Signatures Sequence (FFFA,FFFA) is in `object` or any
 /// of its Items.
-fn holds_signatures(object: &InMemDicomObject, depth: usize) -> bool {
+fn holds_signatures(object: &Dataset, depth: usize) -> bool {
     object.iter().any(|element| {
         element.header().tag == tags::DIGITAL_SIGNATURES_SEQUENCE
             || (depth < MAX_NESTING

@@ -2,9 +2,9 @@
 //! 1500): rows, conditions, counts, extensibility, order, Value Sets, and
 //! the declaration itself.
 
-use dicom_core::VR;
-use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Vr;
 
 use super::fixtures::*;
 use super::{assert_fails, assert_passes, check};
@@ -53,7 +53,7 @@ fn a_kos_title_is_from_cid_7010() {
         check.message
     );
     let mut title = code("DCM", "126000", "Imaging Measurement Report");
-    title.put(text(tags::CONTEXT_GROUP_EXTENSION_FLAG, VR::CS, "Y"));
+    title.put(text(tags::CONTEXT_GROUP_EXTENSION_FLAG, Vr::CS, "Y"));
     object.put(sq(tags::CONCEPT_NAME_CODE_SEQUENCE, vec![title]));
     let check = assert_passes(object);
     assert!(!check.message.contains("CID 7010"), "{}", check.message);
@@ -61,7 +61,7 @@ fn a_kos_title_is_from_cid_7010() {
 
 #[test]
 fn kos_references_carry_no_purpose_of_reference() {
-    let named = |purpose: InMemDicomObject| {
+    let named = |purpose: Dataset| {
         let mut object = key_object_selection();
         put_at(
             &mut object,
@@ -102,7 +102,7 @@ fn nothing_may_be_added_to_tid_2010() {
             "HAS ACQ CONTEXT",
             "TEXT",
             Some(code("DCM", "121106", "Comment")),
-            vec![text(tags::TEXT_VALUE, VR::UT, "scanner")],
+            vec![text(tags::TEXT_VALUE, Vr::UT, "scanner")],
         )
     };
     let mut object = key_object_selection();
@@ -195,7 +195,7 @@ fn a_report_without_a_declared_template_is_reported_as_such() {
 #[test]
 fn a_measurement_report_has_a_measurements_container() {
     let mut object = measurement_report(COMPREHENSIVE_SR);
-    let mut children: Vec<InMemDicomObject> = object
+    let mut children: Vec<Dataset> = object
         .get(tags::CONTENT_SEQUENCE)
         .and_then(|element| element.items())
         .unwrap()
@@ -255,10 +255,10 @@ fn a_planar_roi_has_one_region() {
             vec![
                 text(
                     tags::REFERENCED_FRAME_OF_REFERENCE_UID,
-                    VR::UI,
+                    Vr::UI,
                     "1.2.826.0.1.3680043.10.999.60.40",
                 ),
-                text(tags::GRAPHIC_TYPE, VR::CS, "POINT"),
+                text(tags::GRAPHIC_TYPE, Vr::CS, "POINT"),
                 floats(tags::GRAPHIC_DATA, &[1.0, 2.0, 3.0]),
             ],
         ),
@@ -300,10 +300,10 @@ fn observer_context_items_follow_their_template_order() {
         "HAS OBS CONTEXT",
         "TEXT",
         Some(code("DCM", "121013", "Device Observer Name")),
-        vec![text(tags::TEXT_VALUE, VR::UT, "Scanner")],
+        vec![text(tags::TEXT_VALUE, Vr::UT, "Scanner")],
     );
     let mut object = measurement_report(COMPREHENSIVE_SR);
-    let mut children: Vec<InMemDicomObject> = object
+    let mut children: Vec<Dataset> = object
         .get(tags::CONTENT_SEQUENCE)
         .and_then(|element| element.items())
         .unwrap()
@@ -325,7 +325,7 @@ fn a_device_observer_has_its_uid() {
     // TID 1002 Row 3: IFF Row 1 value is Device, TID 1004, whose Row 1
     // Device Observer UID is Mandatory.
     let mut object = measurement_report(COMPREHENSIVE_SR);
-    let mut children: Vec<InMemDicomObject> = object
+    let mut children: Vec<Dataset> = object
         .get(tags::CONTENT_SEQUENCE)
         .and_then(|element| element.items())
         .unwrap()

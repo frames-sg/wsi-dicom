@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use dicom_core::Tag;
+use wsi_dicom_core::Tag;
 
 use super::records::{Directory, Record, DIRECTORY_RECORD_TYPE};
 use crate::validation::disclosure::shown;

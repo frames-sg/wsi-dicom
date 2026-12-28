@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use dicom_core::Tag;
-use dicom_dictionary_std::tags;
-use dicom_object::mem::InMemElement;
-use dicom_object::InMemDicomObject;
+use wsi_dicom_core::tags;
+use wsi_dicom_core::Dataset;
+use wsi_dicom_core::Element;
+use wsi_dicom_core::Tag;
 
 use super::client::{Exchange, Request};
 use super::multipart::Part;
@@ -96,9 +96,9 @@ fn instance_part(
         .as_ref()
         .and_then(|media| media.parameter("transfer-syntax"))
         .map(str::to_string);
-    if let Ok(object) = dicom_object::OpenFileOptions::new()
+    if let Ok(object) = wsi_dicom_core::OpenFileOptions::new()
         .read_until(tags::PIXEL_DATA)
-        .from_reader(part.body)
+        .from_bytes(part.body)
     {
         if let Some(uid) = target.instance.as_deref() {
             held_to_instance(verdict, &line, object.into_inner(), uid, held);
@@ -150,7 +150,7 @@ fn validate_file(
             return;
         }
     };
-    if let Ok(object) = dicom_object::OpenFileOptions::new()
+    if let Ok(object) = wsi_dicom_core::OpenFileOptions::new()
         .read_until(tags::PIXEL_DATA)
         .open_file(file.path())
     {
@@ -166,7 +166,7 @@ fn validate_file(
                 sec("10.4.3.3.1")
             ));
         }
-        let syntax = meta.transfer_syntax.trim_end_matches('\0');
+        let syntax = meta.transfer_syntax_uid.trim_end_matches('\0');
         session.audit.forbidden_syntax(
             &format!("{}: the Instance's File Meta Information", label.display()),
             syntax,
@@ -219,7 +219,7 @@ pub(super) fn stage_file(bytes: &[u8]) -> std::io::Result<tempfile::NamedTempFil
 fn held_to_instance(
     verdict: &mut Verdict,
     line: &str,
-    instance: InMemDicomObject,
+    instance: Dataset,
     uid: &str,
     held: &Held<'_>,
 ) {
@@ -279,7 +279,7 @@ fn held_to_instance(
 
 /// The element a JSON Pointer's segments below a Data Set name: tags, and
 /// "Value" with an Item index for each Sequence on the way.
-fn element_at<'o>(object: &'o InMemDicomObject, segments: &[&str]) -> Option<&'o InMemElement> {
+fn element_at<'o>(object: &'o Dataset, segments: &[&str]) -> Option<&'o Element> {
     let (first, rest) = segments.split_first()?;
     let element = object.get(hex_tag(first)?)?;
     match rest {

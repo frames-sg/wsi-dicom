@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use dicom_core::Tag;
+use wsi_dicom_core::Tag;
 
 use super::records::{Record, Value, ICON_IMAGE_SEQUENCE};
 use crate::validation::disclosure::shown;

@@ -312,11 +312,11 @@ fn the_error_response_probes_run_only_when_asked_for() {
 /// not have fails the readback.
 #[test]
 fn a_non_conformant_stored_file_is_noted_not_failed() {
-    use dicom_dictionary_std::tags;
+    use wsi_dicom_core::tags;
     let (root, slide) = slide();
     let path = root.path().join("non-conformant.dcm");
     std::fs::write(&path, &slide.file).unwrap();
-    let mut object = dicom_object::open_file(&path).unwrap();
+    let mut object = wsi_dicom_core::open_file(&path).unwrap();
     object.remove_element(tags::IMAGE_TYPE);
     object.write_to_file(&path).unwrap();
     for (broken, status, reason) in [

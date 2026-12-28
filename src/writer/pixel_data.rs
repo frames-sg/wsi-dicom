@@ -3,9 +3,9 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use dicom_core::{header::Header, DataElement, PrimitiveValue, Tag, VR};
-use dicom_dictionary_std::tags;
-use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
+use wsi_dicom_core::tags;
+use wsi_dicom_core::{Dataset, FileMetaBuilder};
+use wsi_dicom_core::{Element, PrimitiveValue, Tag, Vr};
 
 use super::encoding::{
     format_ds, write_item_header, write_long_element_header, write_sequence_delimiter,
@@ -219,8 +219,8 @@ impl StreamingPixelDataFrameWriter<'_> {
 }
 
 pub(crate) struct StreamedDicomWritePlan {
-    pub(crate) object: InMemDicomObject,
-    pub(crate) meta: FileMetaTableBuilder,
+    pub(crate) object: Dataset,
+    pub(crate) meta: FileMetaBuilder,
     pub(crate) overwrite: bool,
     pub(crate) per_frame_plan: PerFrameFunctionalGroupsPlan,
     pub(crate) max_instance_metadata_bytes: u64,
@@ -306,19 +306,19 @@ pub(crate) fn write_dicom_object_with_streamed_pixel_data(
     object.remove_element(tags::EXTENDED_OFFSET_TABLE_LENGTHS);
     object.remove_element(tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE);
     if let Some(deferred) = deferred_lossy_compression.as_ref() {
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::LOSSY_IMAGE_COMPRESSION,
-            VR::CS,
+            Vr::CS,
             PrimitiveValue::from("01"),
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::LOSSY_IMAGE_COMPRESSION_RATIO,
-            VR::DS,
+            Vr::DS,
             PrimitiveValue::from(DEFERRED_LOSSY_RATIO_PLACEHOLDER),
         ));
-        object.put(DataElement::new(
+        object.put(Element::new(
             tags::LOSSY_IMAGE_COMPRESSION_METHOD,
-            VR::CS,
+            Vr::CS,
             PrimitiveValue::from(deferred.method),
         ));
     }
@@ -413,8 +413,8 @@ pub(crate) fn write_dicom_object_with_streamed_pixel_data(
 
 pub(super) fn write_dicom_object_with_pixel_data(
     path: &Path,
-    object: InMemDicomObject,
-    meta: FileMetaTableBuilder,
+    object: Dataset,
+    meta: FileMetaBuilder,
     overwrite: bool,
     write_pixel_data: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
 ) -> Result<(), Error> {
@@ -432,8 +432,8 @@ pub(super) fn write_dicom_object_with_pixel_data(
 /// Table, publishing the file only once it is complete and synced.
 pub(crate) fn write_single_frame_dicom_object(
     path: &Path,
-    object: InMemDicomObject,
-    meta: FileMetaTableBuilder,
+    object: Dataset,
+    meta: FileMetaBuilder,
     overwrite: bool,
     frame: &[u8],
 ) -> Result<(), Error> {
@@ -449,8 +449,8 @@ pub(crate) fn write_single_frame_dicom_object(
 /// Writes the File Meta Information and the Data Set of `object`.
 fn write_data_set(
     path: &Path,
-    object: InMemDicomObject,
-    meta: FileMetaTableBuilder,
+    object: Dataset,
+    meta: FileMetaBuilder,
     output: &mut impl Write,
 ) -> Result<(), Error> {
     let failed = |message: String| Error::DicomWrite {
